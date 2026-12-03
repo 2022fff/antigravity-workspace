@@ -35,8 +35,7 @@
     return `${date.year}/${m}/${d}`;
   }
 
-  // ====== 職制（Position / 独自職名）ヘルパー ======
-
+  // ====== 職制（Position）ヘルパー ======
   function sortPositions(org) {
     org.positions.sort((a, b) => b.grade - a.grade || b.salaryMult - a.salaryMult);
   }
@@ -55,7 +54,8 @@
     let bestDiff = 999;
     for (let i = 0; i < org.positions.length; i++) {
       const p = org.positions[i];
-      const diff = Math.abs(p.grade - g) * 10 + (preferredRole && p.roleType === preferredRole ? 0 : 2) + (p.isCustom ? 1 : 0);
+      const diff =
+        Math.abs(p.grade - g) * 10 + (preferredRole && p.roleType === preferredRole ? 0 : 3) + (p.isCustom ? 1 : 0);
       if (diff < bestDiff) {
         bestDiff = diff;
         best = p;
@@ -64,14 +64,13 @@
     return best || org.positions[org.positions.length - 1];
   }
 
-  // 独自職名の新規創設
   function createPositionAction(state, org, params) {
     const name = String(params.name || '').trim();
     if (!name) return { ok: false, error: '職名を入力してください。' };
     if (org.positions.some((p) => p.name === name)) {
       return { ok: false, error: '同名の職がすでに存在します。' };
     }
-    const grade = clamp(parseInt(params.grade, 10) || 5, 1, 10);
+    const grade = clamp(parseInt(params.grade, 10) || 6, 1, 10);
     const roleType = ['line_manager', 'specialist', 'general'].indexOf(params.roleType) !== -1 ? params.roleType : 'specialist';
     const defaultMult = Number((0.68 + grade * 0.135).toFixed(2));
     const salaryMult = clamp(parseFloat(params.salaryMult) || defaultMult, 0.60, 3.00);
@@ -92,15 +91,14 @@
     addHistory(state, org, {
       category: 'hr',
       subType: 'position_create',
-      title: `【職制創設】新職名「${name}」（${grade}級・${roleLabel}・給与倍率×${newPos.salaryMult}）を制定`,
-      detail: '職員カルテおよび人事ボードから職員をこの職に任命できるようになりました。'
+      title: `【職制創設】独自職「${name}」（${grade}級・${roleLabel}・給与倍率×${newPos.salaryMult}）を創設`,
+      detail: grade >= 5 ? '課・部・局などの上位部署ポストとして任命可能です。' : '係・班などの現場ポストとして任命可能です。'
     });
 
     if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
     return { ok: true, position: newPos };
   }
 
-  // 既存職名の改称・級・倍率変更
   function updatePositionAction(state, org, posId, params) {
     const pos = getPositionById(org, posId);
     if (!pos) return { ok: false, error: '対象の職が見つかりません。' };
@@ -124,7 +122,7 @@
       title:
         oldName !== newName
           ? `【職名改称】「${oldName}」を「${newName}」（${pos.grade}級）へ改定`
-          : `【職制改定】「${pos.name}」の処遇・級（${pos.grade}級・×${pos.salaryMult}）を改定`,
+          : `【職制改定】「${pos.name}」（${pos.grade}級・×${pos.salaryMult}）を改定`,
       detail: ''
     });
 
@@ -132,15 +130,9 @@
     return { ok: true, position: pos };
   }
 
-  // 独自創設職の廃止
   function deletePositionAction(state, org, posId) {
     const pos = getPositionById(org, posId);
-    if (!pos || !pos.isCustom) {
-      return { ok: false, error: '基本標準職は削除できません（名称変更は可能です）。' };
-    }
-    if (org.positions.length <= 3) {
-      return { ok: false, error: 'これ以上職制を減らすことはできません。' };
-    }
+    if (!pos || !pos.isCustom) return { ok: false, error: '基本標準職は削除できません（名称変更は可能です）。' };
     org.positions = org.positions.filter((p) => p.id !== posId);
     const fallback = findDefaultPositionForGrade(org, pos.grade, 'general');
     let reassigned = 0;
@@ -150,19 +142,16 @@
         reassigned++;
       }
     });
-
     addHistory(state, org, {
       category: 'hr',
       subType: 'position_delete',
       title: `【職制廃止】独自職「${pos.name}」を廃止`,
       detail: reassigned > 0 ? `在職者 ${reassigned}名を「${fallback.name}」へ移行しました。` : ''
     });
-
     if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
     return { ok: true };
   }
 
-  // 個別職員への職名任命（補職・昇格・降格発令）
   function assignStaffPositionAction(state, org, staffId, positionId) {
     const st = org.staff.find((s) => s.id === staffId);
     const pos = getPositionById(org, positionId);
@@ -171,24 +160,37 @@
 
     const oldPos = getPositionById(org, st.positionId);
     st.positionId = pos.id;
+
+    // もし係・班にいる職員が5級以上の管理職（課長補佐・課長・参事等）に昇任発令された場合、自動的に親の課・部へ引き上げる！（Point 6：係に管理職が残らない自然さ）
+    let promotedMoveNote = '';
+    if (pos.grade >= 5 && st.unitId) {
+      const curU = getUnitById(org, st.unitId);
+      if (curU && getUnitRoleLevel(org, curU) === 'section' && curU.parentId) {
+        const parentDiv = getUnitById(org, curU.parentId);
+        if (parentDiv) {
+          st.unitId = parentDiv.id;
+          promotedMoveNote = `（上位「${parentDiv.name}」直属ポストへ昇格配置）`;
+        }
+      }
+    }
+
     st.careerLog.push({
       dateStr: formatYearMonth(state.date),
-      text: `職名を「${oldPos ? oldPos.name : '旧職'}」から「${pos.name}」（${pos.grade}級）へ発令`
+      text: `「${oldPos ? oldPos.name : '旧職'}」から「${pos.name}」（${pos.grade}級）へ発令${promotedMoveNote}`
     });
 
     addHistory(state, org, {
       category: 'hr',
       subType: 'appoint',
       title: `【補職発令】${st.name} を「${pos.name}」（${pos.grade}級）に任命`,
-      detail: `所属：${getUnitNameById(org, st.unitId)}`
+      detail: `配属：${getUnitNameById(org, st.unitId)}${promotedMoveNote}`
     });
 
     if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
     return { ok: true, staff: st };
   }
 
-  // ====== 部署・ツリー操作ヘルパー ======
-
+  // ====== 部署階層・役割レベル判定（Point 6：管理職配置ルール用） ======
   function getUnitById(org, unitId) {
     if (!unitId) return null;
     for (let i = 0; i < org.units.length; i++) {
@@ -242,46 +244,93 @@
     return result;
   }
 
+  // 部署が「本庁トップ(top)」「局・官房(bureau)」「部(dept)」「課・室・所(division)」「係・班(section)」のどれに該当するか判定
+  function getUnitRoleLevel(org, unit) {
+    if (!unit || unit.parentId === null) return 'top';
+    const meta = Data.getUnitTypeMeta(unit.unitType);
+    if (meta.roleLevel === 'bureau' || meta.roleLevel === 'dept') return meta.roleLevel;
+    const hasChildren = getChildrenUnits(org, unit.id).length > 0;
+    if (hasChildren || meta.roleLevel === 'division') return 'division';
+    return 'section';
+  }
+
   function isOperationalUnit(org, unit) {
     if (!unit || unit.parentId === null) return false;
     if (unit.domains && unit.domains.length > 0) return true;
-    const children = getChildrenUnits(org, unit.id);
-    return children.length === 0;
+    return getChildrenUnits(org, unit.id).length === 0;
   }
 
-  // 高速集計参照（recalculateOrgでキャッシュ済みの場合はO(1)で返却）
   function getUnitAggregate(org, unitId) {
     const u = getUnitById(org, unitId);
     if (!u) return { headcount: 0, quota: 0, directHeadcount: 0, totalSalaryCost: 0 };
     if (u.agg) return u.agg;
-
-    // キャッシュ未生成時のフォールバック
-    const descIds = [unitId].concat(getDescendantUnitIds(org, unitId));
-    const idSet = {};
-    descIds.forEach((id) => {
-      idSet[id] = true;
-    });
-    let headcount = 0;
-    let directHeadcount = 0;
-    org.staff.forEach((s) => {
-      if (s.unitId && idSet[s.unitId]) {
-        headcount++;
-        if (s.unitId === unitId) directHeadcount++;
-      }
-    });
-    let quota = 0;
-    descIds.forEach((id) => {
-      const node = getUnitById(org, id);
-      if (node && isOperationalUnit(org, node)) {
-        quota += node.quota || 0;
-      } else if (node && node.quota > 0) {
-        quota += node.quota;
-      }
-    });
-    return { headcount, quota, directHeadcount, totalSalaryCost: 0 };
+    return { headcount: 0, quota: u.quota || 0, directHeadcount: 0, totalSalaryCost: 0 };
   }
 
-  // ====== 職員生成 ======
+  // 部署の具体的な分掌事務リスト＆現場の生き物感実況を生成（Point 5）
+  function getUnitDutiesAndStatus(org, unit) {
+    if (!unit) return { clauses: [], vibeText: '', vibeColor: '#64748b' };
+    const clauses = [];
+
+    if (unit.customDuties && unit.customDuties.length > 0) {
+      unit.customDuties.forEach((c) => clauses.push(c));
+    }
+
+    const uDomains = unit.domains || [];
+    if (uDomains.length > 0) {
+      uDomains.forEach((dId) => {
+        const dom = Data.DOMAIN_MAP[dId];
+        if (!dom || !dom.dutyClauses) return;
+        // 部署IDから決定論的に2〜3条文を選択しつつ部署名フレーバーを添える
+        const seed = parseInt(String(unit.id).replace(/\D/g, ''), 10) || 1;
+        const count = uDomains.length === 1 ? 3 : 2;
+        for (let i = 0; i < count && i < dom.dutyClauses.length; i++) {
+          const idx = (seed + i) % dom.dutyClauses.length;
+          if (clauses.indexOf(dom.dutyClauses[idx]) === -1) {
+            clauses.push(dom.dutyClauses[idx]);
+          }
+        }
+      });
+    } else if (unit.parentId === null) {
+      clauses.push(`${org.name}全体の行政運営の最高意思決定及び総合統括に関すること。`);
+      clauses.push('各部局間の重要政策調整及び特命事項の統理に関すること。');
+    } else {
+      const ch = getChildrenUnits(org, unit.id);
+      const chNames = ch.slice(0, 4).map((c) => c.name).join('、');
+      clauses.push(`${unit.name}内の所掌事務の総合調整、予算要求及び進行管理に関すること。`);
+      if (chNames) {
+        clauses.push(`傘下組織（${chNames}${ch.length > 4 ? ' ほか' : ''}）の業務統括、人事管理及び決裁に関すること。`);
+      }
+      clauses.push('関係行政機関・議会及び外部団体との重要折衝に関すること。');
+    }
+
+    // 現場の空気感メッセージ生成
+    const diag = unit.diagnostics || {};
+    const agg = getUnitAggregate(org, unit.id);
+    let vibeText = '🟢 順調稼働：業務量と人員のバランスが取れており、落ち着いた執務環境です。';
+    let vibeColor = '#059669';
+
+    if (agg.headcount === 0) {
+      vibeText = '🔴 職員不在：現在この部署に職員が配置されていません！早急な人事配置が必要です。';
+      vibeColor = '#dc2626';
+    } else if (!diag.hasLeader && unit.parentId !== null) {
+      vibeText = '🟠 長が不在：統括する管理監督職（課長・係長等）が空席のため、決裁書類の確認に遅れが出ています。';
+      vibeColor = '#d97706';
+    } else if (diag.avgFatigue >= 68) {
+      vibeText = '🔴 過労警報：連日の深夜残業で職員の疲労が限界に近づいています！増員・係の分割・応援異動が急務です。';
+      vibeColor = '#dc2626';
+    } else if (uDomains.some((dId) => org.domainStats[dId] && org.domainStats[dId].fulfillment < 80)) {
+      vibeText = '🟠 繁忙・案件山積：電話や窓口・審査案件がひっきりなしに舞い込み、職員たちが奔走しています。';
+      vibeColor = '#d97706';
+    } else if (getUnitRoleLevel(org, unit) === 'section' && agg.directHeadcount >= 8) {
+      vibeText = '🟡 大所帯化：1係の人数が8名を超えて手狭になっています。2つの係へ分割すると動きやすくなります。';
+      vibeColor = '#ca8a04';
+    }
+
+    return { clauses, vibeText, vibeColor };
+  }
+
+  // ====== 職員生成（採用区分・世代別氏名・名刺情報・学歴完全連動：Points 8, 9, 10） ======
   function generateStaff(state, org, opts) {
     opts = opts || {};
     const year = state.date.year;
@@ -289,58 +338,77 @@
     const isNewGrad = Boolean(opts.isNewGrad);
     const qualityBonus = opts.qualityBonus || 0;
 
-    const name = `${pick(Data.SURNAMES)} ${pick(Data.GIVEN_NAMES)}`;
-    const educationList = Data.SCHOOLS[jobType] || Data.SCHOOLS.admin;
-    const education = pick(educationList);
-    const isHighSchool = education.indexOf('高等学校') !== -1;
+    // 採用試験区分の決定
+    let examCategory = opts.examCategory;
+    if (!examCategory) {
+      if (opts.midCareer) {
+        examCategory = 'experienced';
+      } else if (opts.grade && opts.grade >= 8) {
+        examCategory = Math.random() < 0.72 ? 'upper' : 'middle';
+      } else {
+        const r = Math.random();
+        if (org.tier === 'ministry') {
+          examCategory = r < 0.26 ? 'upper' : r < 0.74 ? 'middle' : r < 0.92 ? 'lower' : 'experienced';
+        } else {
+          examCategory = r < 0.44 ? 'upper' : r < 0.72 ? 'middle' : r < 0.92 ? 'lower' : 'experienced';
+        }
+      }
+    }
+
+    // 採用区分に整合した学歴を選択
+    const schoolTierKey = examCategory === 'lower' ? 'lower' : examCategory === 'middle' ? 'middle' : 'upper';
+    const schoolPool =
+      (Data.SCHOOLS_BY_EXAM[schoolTierKey] && Data.SCHOOLS_BY_EXAM[schoolTierKey][jobType]) ||
+      Data.SCHOOLS_BY_EXAM.upper.admin;
+    const education = pick(schoolPool);
     const isGradSchool = education.indexOf('大学院') !== -1;
+    const baseJoinAge = examCategory === 'lower' ? 18 : examCategory === 'middle' ? 20 : isGradSchool ? 24 : 22;
 
     let age;
     if (isNewGrad) {
-      age = isHighSchool ? 18 : isGradSchool ? 24 : 22;
+      age = baseJoinAge;
     } else if (typeof opts.age === 'number') {
-      age = opts.age;
+      age = Math.max(baseJoinAge, opts.age);
     } else {
-      age = randInt(21, 58);
+      age = randInt(baseJoinAge, 58);
     }
 
-    const baseJoinAge = isHighSchool ? 18 : isGradSchool ? 24 : 22;
     const maxCareer = Math.max(0, age - baseJoinAge);
-    const serviceYears = isNewGrad ? 0 : opts.midCareer ? randInt(0, Math.min(5, maxCareer)) : maxCareer;
+    const serviceYears = isNewGrad ? 0 : examCategory === 'experienced' && opts.midCareer ? randInt(0, Math.min(3, maxCareer)) : maxCareer;
     const joinYear = year - serviceYears;
 
-    // 年齢・勤続に応じた級（1〜10級）を決定
-    let targetGrade = 1;
-    let prefRole = 'general';
-    if (typeof opts.grade === 'number') {
-      targetGrade = opts.grade;
-      prefRole = opts.roleType || (targetGrade >= 6 ? 'line_manager' : 'general');
-    } else if (isNewGrad) {
-      targetGrade = isGradSchool ? 2 : 1;
-    } else if (age >= 55 && serviceYears >= 26) {
-      targetGrade = Math.random() < 0.25 ? 9 : Math.random() < 0.5 ? 8 : 7;
-      prefRole = Math.random() < 0.65 ? 'line_manager' : 'specialist';
-    } else if (age >= 47 && serviceYears >= 18) {
-      targetGrade = Math.random() < 0.35 ? 7 : Math.random() < 0.6 ? 6 : 5;
-      prefRole = Math.random() < 0.55 ? 'line_manager' : 'specialist';
-    } else if (age >= 38 && serviceYears >= 11) {
-      targetGrade = Math.random() < 0.45 ? 5 : 4;
-      prefRole = Math.random() < 0.5 ? 'line_manager' : 'specialist';
-    } else if (age >= 30 && serviceYears >= 6) {
-      targetGrade = Math.random() < 0.45 ? 4 : 3;
-    } else if (age >= 25 && serviceYears >= 2) {
-      targetGrade = 2;
+    // 年齢世代に合った自然な名前・ふりがな・ローマ字を生成（Point 9）
+    const sEntry = pick(Data.SURNAME_ENTRIES);
+    const gPool =
+      age >= 48 ? Data.GIVEN_NAME_POOLS.senior : age >= 33 ? Data.GIVEN_NAME_POOLS.mid : Data.GIVEN_NAME_POOLS.young;
+    const gEntry = pick(gPool);
+    const name = `${sEntry[0]} ${gEntry[0]}`;
+    const kana = `${sEntry[1]} ${gEntry[1]}`;
+    const romaji = `${gEntry[2]} ${sEntry[2]}`;
+
+    // 職位級の決定
+    let targetGrade = typeof opts.grade === 'number' ? opts.grade : 2;
+    if (typeof opts.grade !== 'number') {
+      if (isNewGrad) {
+        targetGrade = examCategory === 'upper' && isGradSchool ? 2 : 1;
+      } else {
+        // 係配属用の標準職員は1〜4級の範囲に収める
+        const maxG = opts.maxGrade || 4;
+        if (age >= 36 && serviceYears >= 11) targetGrade = Math.min(maxG, 4);
+        else if (age >= 29 && serviceYears >= 5) targetGrade = Math.min(maxG, 3);
+        else if (age >= 24 && serviceYears >= 2) targetGrade = Math.min(maxG, 2);
+        else targetGrade = 1;
+      }
     }
 
     const pos = opts.positionId
       ? getPositionById(org, opts.positionId)
-      : findDefaultPositionForGrade(org, targetGrade, prefRole);
+      : findDefaultPositionForGrade(org, targetGrade, opts.roleType || 'general');
 
     // 得意分野
     const matchingDomains = Data.DOMAINS.filter((d) => d.jobTypes.indexOf(jobType) !== -1);
     const otherDomains = Data.DOMAINS.filter((d) => d.jobTypes.indexOf(jobType) === -1);
-    const specialties = [];
-    specialties.push((matchingDomains.length > 0 ? pick(matchingDomains) : pick(Data.DOMAINS)).id);
+    const specialties = [(matchingDomains.length > 0 ? pick(matchingDomains) : pick(Data.DOMAINS)).id];
     if (Math.random() < 0.6) {
       const pool = Math.random() < 0.7 && matchingDomains.length > 1 ? matchingDomains : otherDomains;
       const secId = pick(pool).id;
@@ -351,7 +419,8 @@
     const candidateQuals = Data.QUALIFICATIONS.filter((q) => q.jobTypes.indexOf(jobType) !== -1);
     const qualifications = [];
     const qualChance =
-      (jobType === 'medical' || jobType === 'welfare' || jobType === 'civil' ? 0.70 : 0.40) + (isGradSchool ? 0.14 : 0);
+      (jobType === 'medical' || jobType === 'welfare' || jobType === 'civil' ? 0.72 : 0.40) +
+      (examCategory === 'experienced' ? 0.22 : 0);
     if (candidateQuals.length > 0 && Math.random() < qualChance) {
       qualifications.push(pick(candidateQuals).id);
       if (age >= 31 && candidateQuals.length > 1 && Math.random() < 0.25) {
@@ -360,27 +429,33 @@
       }
     }
 
-    const expBoost = Math.min(20, Math.floor(serviceYears * 0.62));
-    const gradBoost = isGradSchool ? 5 : 0;
-    const baseMin = 42 + Math.floor(qualityBonus * 0.5);
-    const baseMax = 72 + Math.floor(qualityBonus * 0.7);
+    // 採用区分ごとの強み補正を反映した4能力
+    const expBoost = Math.min(20, Math.floor(serviceYears * 0.6));
+    const baseMin = 43 + Math.floor(qualityBonus * 0.5);
+    const baseMax = 71 + Math.floor(qualityBonus * 0.65);
 
-    const clerical = clamp(randInt(baseMin, baseMax) + expBoost, 32, 97);
-    const policy = clamp(randInt(baseMin - 4, baseMax) + gradBoost + Math.floor(expBoost * 0.8), 28, 97);
-    const coordination = clamp(randInt(baseMin - 4, baseMax - 1) + expBoost + Math.floor(pos.grade * 1.6), 28, 97);
+    const upperBoost = examCategory === 'upper' ? 8 : 0;
+    const lowerClericalBoost = examCategory === 'lower' ? 6 : 0;
+    const expSpecBoost = examCategory === 'experienced' ? 9 : 0;
+
+    const clerical = clamp(randInt(baseMin, baseMax) + expBoost + lowerClericalBoost, 34, 97);
+    const policy = clamp(randInt(baseMin - 3, baseMax) + upperBoost + Math.floor(expBoost * 0.8), 30, 97);
+    const coordination = clamp(randInt(baseMin - 3, baseMax) + Math.floor(upperBoost * 0.6) + expBoost + pos.grade, 30, 97);
     const expertise = clamp(
-      randInt(baseMin, baseMax + 4) + qualifications.length * 6 + gradBoost + Math.floor(expBoost * 0.75),
-      35,
+      randInt(baseMin, baseMax + 3) + expSpecBoost + qualifications.length * 6 + Math.floor(expBoost * 0.75),
+      36,
       98
     );
 
     const id = nextId(state, 'st');
     const unitId = opts.unitId || null;
     const unitName = unitId ? getUnitNameById(org, unitId) : '人事待機枠';
+    const examDef = Data.EXAM_MAP[examCategory] || Data.EXAM_CATEGORIES[0];
+    const examLabel = org.tier === 'ministry' ? examDef.labelMinistry : examDef.labelLocal;
 
     const careerLog = [];
     if (!isNewGrad && joinYear < year) {
-      careerLog.push({ dateStr: `${joinYear}年4月`, text: `${org.name}入庁（${Data.JOB_TYPE_MAP[jobType].name}）` });
+      careerLog.push({ dateStr: `${joinYear}年4月`, text: `${org.name}入庁（${examLabel}・${Data.JOB_TYPE_MAP[jobType].name}）` });
     }
     careerLog.push({
       dateStr: `${year}年${state.date.month}月`,
@@ -390,19 +465,23 @@
     return {
       id,
       name,
+      kana,
+      romaji,
+      extension: String(randInt(2101, 8999)), // 名刺用内線番号
       age,
       joinYear,
       serviceYears,
       jobType,
+      examCategory,
       positionId: pos.id,
-      lockedUnit: false, // trueなら自動異動対象外（専任ロック）
+      lockedUnit: false,
       education,
       qualifications,
       specialties,
       stats: { clerical, policy, coordination, expertise },
-      morale: randInt(73, 88),
-      fatigue: isNewGrad ? randInt(5, 14) : randInt(10, 24),
-      familiarity: isNewGrad || opts.midCareer ? 48 : randInt(75, 96),
+      morale: randInt(74, 89),
+      fatigue: isNewGrad ? randInt(5, 14) : randInt(9, 23),
+      familiarity: isNewGrad || opts.midCareer ? 48 : randInt(76, 96),
       tenureMonths: isNewGrad || opts.midCareer ? 0 : randInt(6, 48),
       unitId,
       careerLog
@@ -416,9 +495,11 @@
     const typeLabel = node.unitType || (parentId === null ? '本省・本庁' : hasChildren ? '課' : '係');
     const meta = Data.getUnitTypeMeta(typeLabel);
 
-    // 上位統括部局にも局長・部長・課長ポスト用の直属枠（1〜2名）を持たせるとリアル！
-    const managerSlot = parentId === null ? 2 : hasChildren ? (meta.overheadTier === 'large' ? 2 : 1) : 0;
-    const quota = hasChildren ? managerSlot : node.quota || 12;
+    // 管理職配置用の直属ポスト定員（本庁2名、局・官房2名、部2名、課・室2名、末端係は4〜6名！）
+    let quota;
+    if (parentId === null) quota = 2;
+    else if (hasChildren) quota = meta.roleLevel === 'division' ? 2 : 2;
+    else quota = clamp(node.quota || 5, 3, 7);
 
     const unit = {
       id,
@@ -428,15 +509,13 @@
       overheadTier: parentId === null ? 'root' : meta.overheadTier,
       quota,
       domains: node.domains ? node.domains.slice() : [],
+      customDuties: [],
       foundedDate: formatYearMonth(state.date),
       lineage: [
         {
           dateStr: formatYearMonth(state.date),
           type: 'create',
-          text:
-            parentId === null
-              ? `${node.name} 初期編成`
-              : `初期設置（区分:${typeLabel} ／ 直属定員:${quota}名）`
+          text: parentId === null ? `${node.name} 発足` : `初期設置（区分:${typeLabel} ／ 定員:${quota}名）`
         }
       ]
     };
@@ -545,12 +624,13 @@
     return snap;
   }
 
-  // 組織（Organization）インスタンス生成
-  function createOrganization(state, template, aiControlled) {
+  // 組織生成（管理職を課・部・局へ厳格配置、係には係長以下のみ4〜6名配置！公会計予算スケール対応！）
+  function createOrganization(state, template, aiControlled, namingStyle) {
     const presetKey = template.positionPreset || 'local';
     const basePositions = (Data.DEFAULT_POSITIONS_BY_TIER[presetKey] || Data.DEFAULT_POSITIONS_BY_TIER.local).map((p) =>
       Object.assign({}, p)
     );
+    const isShowa = state.date.year < 1985;
 
     const org = {
       id: `org_${template.tier}`,
@@ -560,24 +640,33 @@
       name: template.name,
       subtitle: template.subtitle,
       desc: template.desc,
+      namingStyle: namingStyle || 'functional',
       domainWeights: Object.assign({}, template.domainWeights),
       aiControlled: Boolean(aiControlled),
       positions: basePositions,
       automation: {
-        autoStaffAssign: true, // デフォルトON：マイクロマネジメント不要で自動適材配置！手動こだわり時はOFF可
+        autoStaffAssign: true,
         autoAnnualRecruit: true,
         autoPromote: true,
         autoQuotaTune: false
+      },
+      // 政策予算配分スライダー（歳入に対する事業費目標配分%：Point 7）
+      budgetPolicy: {
+        publicWorksPct: isShowa ? 28 : 21, // 土木・公共事業・防災インフラ費
+        welfareMedPct: isShowa ? 22 : 29, // 社会保障・医療・子育て扶助費
+        industryDxPct: isShowa ? 19 : 19 // 産業振興・環境・DX推進事業費
       },
       rootUnitId: null,
       units: [],
       abolishedUnits: [],
       staff: [],
       demandScale: 1.0,
-      baseAnnualGrant: 100000,
+      initialStaffCount: 500,
+      annualBudgetManYen: template.annualBudgetManYen || 14400000,
+      personnelBudgetUnitScale: 1.0,
       hrPolicy: {
         salaryIndex: 100,
-        annualRecruitCount: 25,
+        annualRecruitCount: 20,
         recruitFocusJob: 'auto',
         welfare: {
           housing: true,
@@ -590,17 +679,20 @@
         }
       },
       finance: {
-        fund: 50000,
+        fund: Math.round((template.annualBudgetManYen || 14400000) * 0.14), // 一般会計の約14%相当の財政調整基金
         lastMonthlyRevenue: 0,
         lastMonthlySalary: 0,
         lastMonthlyWelfare: 0,
+        lastMonthlyPublicWorks: 0,
+        lastMonthlySocialWelfare: 0,
+        lastMonthlyIndustryDx: 0,
         lastMonthlyOverhead: 0,
-        lastMonthlyOperations: 0,
         lastMonthlyBalance: 0,
+        personnelRatioPct: 17.5,
         economyGrowthBonus: 0
       },
-      dissatisfaction: 11.0,
-      trustRating: 76.0,
+      dissatisfaction: 10.5,
+      trustRating: 78.0,
       domainStats: {},
       metricsHistory: [],
       history: [],
@@ -608,56 +700,70 @@
     };
 
     sortPositions(org);
-    org.rootUnitId = buildInitialUnits(state, org, template.initialTree, null);
+    const expandedTree = Data.expandTreeWithNamingStyle(template.treeSpec, org.namingStyle);
+    org.rootUnitId = buildInitialUnits(state, org, expandedTree, null);
 
-    // 各部署（最上位・局長・部長・課長ポスト＋末端各係の係員）に初期職員を生成配置
+    // 厳格な階層別ポスト配置！
     org.units.forEach((u) => {
-      const children = getChildrenUnits(org, u.id);
-      if (u.parentId === null) {
-        // 次官・副知事・副市長クラス 2名
-        for (let i = 0; i < (u.quota || 2); i++) {
-          org.staff.push(generateStaff(state, org, { jobType: 'admin', unitId: u.id, age: randInt(54, 59), grade: 10, roleType: 'line_manager' }));
-        }
-      } else if (children.length > 0) {
-        // 局長・部長・課長・室長ポスト
-        const headGrade = u.overheadTier === 'large' ? 9 : 7;
-        const count = Math.max(1, u.quota || 1);
-        for (let i = 0; i < count; i++) {
-          const g = i === 0 ? headGrade : headGrade - 1;
-          org.staff.push(
-            generateStaff(state, org, {
-              jobType: pick(['admin', 'finance']),
-              unitId: u.id,
-              age: randInt(46, 57),
-              grade: g,
-              roleType: i === 0 ? 'line_manager' : 'specialist'
-            })
-          );
-        }
+      const roleLvl = getUnitRoleLevel(org, u);
+      if (roleLvl === 'top') {
+        // 事務次官 / 副知事・副市長 2名（10級）
+        org.staff.push(generateStaff(state, org, { jobType: 'admin', examCategory: 'upper', unitId: u.id, age: randInt(55, 60), grade: 10, roleType: 'line_manager' }));
+        org.staff.push(generateStaff(state, org, { jobType: 'civil', examCategory: 'upper', unitId: u.id, age: randInt(54, 59), grade: 10, roleType: 'line_manager' }));
+      } else if (roleLvl === 'bureau') {
+        // 官房長・局長（10級または9級）＋ 審議官・次長（9級または8級）
+        const g1 = org.tier === 'ministry' ? 10 : 9;
+        const g2 = org.tier === 'ministry' ? 9 : 8;
+        org.staff.push(generateStaff(state, org, { jobType: 'admin', examCategory: 'upper', unitId: u.id, age: randInt(52, 58), grade: g1, roleType: 'line_manager' }));
+        org.staff.push(generateStaff(state, org, { jobType: 'finance', examCategory: 'upper', unitId: u.id, age: randInt(49, 55), grade: g2, roleType: 'specialist' }));
+      } else if (roleLvl === 'dept') {
+        // 部長（9級）＋ 部次長・参事（8級）
+        org.staff.push(generateStaff(state, org, { jobType: 'admin', examCategory: 'upper', unitId: u.id, age: randInt(50, 57), grade: 9, roleType: 'line_manager' }));
+        org.staff.push(generateStaff(state, org, { jobType: 'admin', unitId: u.id, age: randInt(47, 54), grade: 8, roleType: 'line_manager' }));
+      } else if (roleLvl === 'division') {
+        // 課長・室長・所長（7〜8級）1名 ＋ 課長補佐・企画官（5〜6級）1名
+        const divHeadGrade = u.unitType === '課' ? (org.tier === 'ministry' ? 8 : 7) : (org.tier === 'ministry' ? 7 : 6);
+        const deputyGrade = org.tier === 'ministry' ? 6 : 5;
+        // 傘下係の主たる職種に合わせる
+        const childSecs = getChildrenUnits(org, u.id);
+        const sampleDomId = (childSecs[0] && childSecs[0].domains && childSecs[0].domains[0]) || 'civil_reg';
+        const sampleDom = Data.DOMAIN_MAP[sampleDomId] || Data.DOMAINS[0];
+        org.staff.push(generateStaff(state, org, { jobType: sampleDom.jobTypes[0], examCategory: 'upper', unitId: u.id, age: randInt(44, 53), grade: divHeadGrade, roleType: 'line_manager' }));
+        org.staff.push(generateStaff(state, org, { jobType: sampleDom.jobTypes[0], unitId: u.id, age: randInt(37, 45), grade: deputyGrade, roleType: 'line_manager' }));
       } else {
-        // 実働係メンバー（定員の約95〜100%を配置）
+        // 末端の係・班：必ず「係長（4級）1名 ＋ 主査/主任（3〜4級）1名 ＋ 係員（1〜2級）2〜4名」のみ！管理職（5級以上）は絶対に配置しない！
         const primaryDomainId = (u.domains && u.domains[0]) || 'civil_reg';
         const domDef = Data.DOMAIN_MAP[primaryDomainId] || Data.DOMAINS[0];
-        const count = Math.max(3, Math.round((u.quota || 12) * (0.94 + Math.random() * 0.06)));
+        const count = clamp(u.quota || 5, 3, 6);
         for (let c = 0; c < count; c++) {
-          const prefJob = c % 4 === 3 ? pick(Data.JOB_TYPES).id : pick(domDef.jobTypes);
-          // 先頭1名は係長（4級）、次1〜2名は主査・主任（4〜3級）、残りは一般職
+          const prefJob = c === count - 1 && Math.random() < 0.25 ? 'admin' : pick(domDef.jobTypes);
           let gradeOpt;
+          let roleOpt = 'general';
           let ageOpt;
           if (c === 0) {
+            // 係長・班長（4級）
             gradeOpt = 4;
-            ageOpt = randInt(34, 46);
-          } else if (c <= Math.floor(count * 0.25)) {
-            gradeOpt = Math.random() < 0.45 ? 4 : 3;
-            ageOpt = randInt(29, 42);
+            roleOpt = 'line_manager';
+            ageOpt = randInt(33, 44);
+          } else if (c === 1) {
+            // 主任または主査（3〜4級）
+            gradeOpt = Math.random() < 0.35 ? 4 : 3;
+            roleOpt = gradeOpt === 4 ? 'specialist' : 'general';
+            ageOpt = randInt(28, 38);
+          } else {
+            // 一般係員（1〜2級）
+            gradeOpt = Math.random() < 0.65 ? 2 : 1;
+            ageOpt = gradeOpt === 2 ? randInt(24, 31) : randInt(19, 24);
           }
           const st = generateStaff(state, org, {
             jobType: prefJob,
             unitId: u.id,
             grade: gradeOpt,
-            age: ageOpt
+            roleType: roleOpt,
+            age: ageOpt,
+            maxGrade: 4
           });
-          if (st.specialties.indexOf(primaryDomainId) === -1 && Math.random() < 0.72) {
+          if (st.specialties.indexOf(primaryDomainId) === -1 && Math.random() < 0.75) {
             st.specialties[0] = primaryDomainId;
           }
           org.staff.push(st);
@@ -665,13 +771,24 @@
       }
     });
 
-    // 初期人員規模に合わせて需要スケールと年間基礎財源を精密キャリブレーション
-    const initialStaffCount = org.staff.length;
-    org.demandScale = Math.round((initialStaffCount / 56) * 100) / 100;
-    // 1人あたり年間総予算（人件費＋事業費＋管理費見合い）約740万円ベース
-    org.baseAnnualGrant = Math.round(initialStaffCount * 745);
-    org.finance.fund = Math.round(org.baseAnnualGrant * 0.42);
-    org.hrPolicy.annualRecruitCount = Math.max(4, Math.round(initialStaffCount * 0.036));
+    org.initialStaffCount = org.staff.length;
+    // 実働係の職員数合計に合わせて初期需要スケールを精密キャリブレーション
+    const sectionStaffCount = org.staff.filter((s) => {
+      const u = getUnitById(org, s.unitId);
+      return u && isOperationalUnit(org, u);
+    }).length;
+    org.demandScale = Math.round((sectionStaffCount / 49) * 100) / 100;
+    org.hrPolicy.annualRecruitCount = Math.max(4, Math.round(org.staff.length * 0.036));
+
+    // 公会計における人件費比率が初期時点で歳入の約17.5%になるようスケーリング係数を算出
+    let rawSalaryUnits = 0;
+    org.staff.forEach((s) => {
+      const p = getPositionById(org, s.positionId);
+      rawSalaryUnits += p ? p.salaryMult : 1.0;
+    });
+    const monthlyBudget = org.annualBudgetManYen / 12;
+    const targetInitialSalary = monthlyBudget * 0.162; // 福利厚生約1.5%と合わせて約17.7%
+    org.personnelBudgetUnitScale = rawSalaryUnits > 0 ? targetInitialSalary / rawSalaryUnits : 45;
 
     Data.DOMAINS.forEach((d) => {
       const baseD = Math.round(d.baseDemand * (org.domainWeights[d.id] || 1) * org.demandScale);
@@ -684,35 +801,32 @@
       };
     });
 
+    const styleObj = Data.NAMING_STYLES.find((ns) => ns.id === org.namingStyle);
     addHistory(state, org, {
       category: 'event',
       subType: 'founding',
-      title: `${org.name} 運営開始（${Data.getEraForYear(state.date.year).name}）`,
-      detail: `初期職員数 ${org.staff.length.toLocaleString()}名・全 ${org.units.length - 1} 部署体制で発足しました。`
+      title: `${org.name} 運営開始（${styleObj ? styleObj.title : ''}）`,
+      detail: `初期職員数 ${org.staff.length.toLocaleString()}名・全 ${org.units.length - 1} 部署・当初年間予算規模 ${Data.formatMoney(org.annualBudgetManYen)}`
     });
 
     return org;
   }
 
-  // ====== 自由階層 組織改編アクション群 ======
+  // ====== 組織改編アクション群（個別 ＆ 一括組織改編！） ======
 
-  // 1. 新部署の設置（親部署の種別に関わらず任意の種別・独自種別を設置可能！）
   function createUnitAction(state, org, params) {
     const parent = getUnitById(org, params.parentId);
     if (!parent) return { ok: false, error: '上位部署が見つかりません。' };
     const name = String(params.name || '').trim();
     if (!name) return { ok: false, error: '部署名を入力してください。' };
-    if (getUnitDepth(org, parent.id) >= 8) {
-      return { ok: false, error: '階層が深すぎます（最大8階層まで）。' };
-    }
+    if (getUnitDepth(org, parent.id) >= 8) return { ok: false, error: '階層が深すぎます（最大8階層まで）。' };
 
     const customType = String(params.customUnitType || '').trim();
     const unitType = customType || String(params.unitType || '係').trim() || '係';
     const meta = Data.getUnitTypeMeta(unitType);
-    const overheadTier = params.overheadTier || meta.overheadTier || 'small';
     const domains = Array.isArray(params.domains) ? params.domains.slice() : [];
-    const defaultQuota = domains.length > 0 ? 12 : overheadTier === 'large' ? 2 : 1;
-    const quota = clamp(parseInt(params.quota, 10) >= 0 ? parseInt(params.quota, 10) : defaultQuota, 0, 200);
+    const defaultQuota = domains.length > 0 ? 5 : 2;
+    const quota = clamp(parseInt(params.quota, 10) >= 0 ? parseInt(params.quota, 10) : defaultQuota, 0, 50);
     const memo = String(params.memo || '').trim();
 
     const newUnit = {
@@ -720,9 +834,10 @@
       name,
       parentId: parent.id,
       unitType,
-      overheadTier,
+      overheadTier: meta.overheadTier || 'small',
       quota,
       domains,
+      customDuties: [],
       foundedDate: formatYearMonth(state.date),
       lineage: [
         {
@@ -738,13 +853,12 @@
     addHistory(state, org, {
       category: 'reorg',
       subType: 'create',
-      title: `【新設】${parent.name}の下に「${name}」（${unitType}）を設置`,
-      detail: `定員 ${quota}名${domainNames ? ' ／ 所掌：' + domainNames : '（統括・管理部署）'}`,
+      title: `【新設】${parent.name}の下に「${name}」（${unitType}・定員${quota}名）を設置`,
+      detail: domainNames ? `所掌分野：${domainNames}` : '中間統括・管理部署として設置',
       memo
     });
 
-    // 自動職員配置がONまたは即時補充指定なら適材配置を実行
-    if ((org.automation && org.automation.autoStaffAssign) || params.autoFillIdle) {
+    if (org.automation && org.automation.autoStaffAssign) {
       autoBalanceUnitStaff(state, org, newUnit.id);
     }
 
@@ -753,7 +867,6 @@
     return { ok: true, unit: newUnit };
   }
 
-  // 2. 部署の編集（名称・部署種別［係⇔室⇔課⇔部⇔局⇔独自区分］・定員・所掌業務）
   function updateUnitAction(state, org, unitId, params) {
     const unit = getUnitById(org, unitId);
     if (!unit) return { ok: false, error: '対象の部署が見つかりません。' };
@@ -769,18 +882,26 @@
       changes.push(`名称を「${oldName}」→「${newName}」へ改称`);
     }
 
+    if (params.customDutiesText !== undefined) {
+      const lines = String(params.customDutiesText)
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      unit.customDuties = lines;
+      changes.push('独自事務分掌規程を更新');
+    }
+
     if (unit.parentId !== null) {
       const customType = String(params.customUnitType || '').trim();
       const nextType = customType || (params.unitType ? String(params.unitType).trim() : unit.unitType);
       if (nextType && nextType !== unit.unitType) {
         changes.push(`組織区分を「${unit.unitType}」→「${nextType}」へ改組`);
         unit.unitType = nextType;
-        const meta = Data.getUnitTypeMeta(nextType);
-        unit.overheadTier = params.overheadTier || meta.overheadTier || 'medium';
+        unit.overheadTier = Data.getUnitTypeMeta(nextType).overheadTier || 'medium';
       }
 
       if (params.quota !== undefined) {
-        const newQuota = clamp(parseInt(params.quota, 10) || 0, 0, 250);
+        const newQuota = clamp(parseInt(params.quota, 10) || 0, 0, 50);
         if (newQuota !== unit.quota) {
           changes.push(`定員を ${unit.quota}名 → ${newQuota}名へ改定`);
           unit.quota = newQuota;
@@ -797,9 +918,6 @@
             ? newDomains.map((d) => (Data.DOMAIN_MAP[d] ? Data.DOMAIN_MAP[d].shortName : d)).join('・')
             : '所掌なし';
           changes.push(`所掌業務を［${label}］へ変更`);
-          org.staff.forEach((s) => {
-            if (s.unitId === unit.id) s.familiarity = Math.max(50, Math.round(s.familiarity * 0.9));
-          });
         }
       }
     }
@@ -831,7 +949,6 @@
     return { ok: true, unit };
   }
 
-  // 3. 部署の移管（階層縛りなし！循環参照のみ防止して自由な親子構造を実現）
   function moveUnitAction(state, org, unitId, newParentId, memo) {
     const unit = getUnitById(org, unitId);
     const newParent = getUnitById(org, newParentId);
@@ -870,12 +987,9 @@
     return { ok: true, unit };
   }
 
-  // 4. 部署の分割（1つの部署をA・Bの2部署に分割改組！）
   function splitUnitAction(state, org, unitId, params) {
     const unitA = getUnitById(org, unitId);
-    if (!unitA || unitA.parentId === null) {
-      return { ok: false, error: 'この部署は分割できません。' };
-    }
+    if (!unitA || unitA.parentId === null) return { ok: false, error: 'この部署は分割できません。' };
 
     const oldName = unitA.name;
     const nameA = String(params.nameA || '').trim() || `${oldName}第一`;
@@ -886,28 +1000,27 @@
     const unitTypeB = String(params.unitTypeB || unitA.unitType).trim();
     const domainsA = Array.isArray(params.domainsA) ? params.domainsA.slice() : [];
     const domainsB = Array.isArray(params.domainsB) ? params.domainsB.slice() : [];
-    const quotaA = clamp(parseInt(params.quotaA, 10) >= 0 ? parseInt(params.quotaA, 10) : Math.ceil(unitA.quota / 2), 0, 200);
-    const quotaB = clamp(parseInt(params.quotaB, 10) >= 0 ? parseInt(params.quotaB, 10) : Math.floor(unitA.quota / 2), 0, 200);
-    const placeUnderA = Boolean(params.placeUnderA); // trueならAの傘下にBを分離、falseなら同格並列
+    const quotaA = clamp(parseInt(params.quotaA, 10) >= 0 ? parseInt(params.quotaA, 10) : Math.ceil(unitA.quota / 2), 0, 50);
+    const quotaB = clamp(parseInt(params.quotaB, 10) >= 0 ? parseInt(params.quotaB, 10) : Math.max(2, Math.floor(unitA.quota / 2)), 0, 50);
+    const placeUnderA = Boolean(params.placeUnderA);
     const cleanMemo = String(params.memo || '').trim();
 
-    // A側を更新
     unitA.name = nameA;
     unitA.unitType = unitTypeA;
-    unitA.overheadTier = Data.getUnitTypeMeta(unitTypeA).overheadTier || 'medium';
+    unitA.overheadTier = Data.getUnitTypeMeta(unitTypeA).overheadTier || 'small';
     unitA.quota = quotaA;
     unitA.domains = domainsA;
 
-    // B側を生成
     const metaB = Data.getUnitTypeMeta(unitTypeB);
     const unitB = {
       id: nextId(state, 'u'),
       name: nameB,
       parentId: placeUnderA ? unitA.id : unitA.parentId,
       unitType: unitTypeB,
-      overheadTier: metaB.overheadTier || 'medium',
+      overheadTier: metaB.overheadTier || 'small',
       quota: quotaB,
       domains: domainsB,
+      customDuties: [],
       foundedDate: formatYearMonth(state.date),
       lineage: [
         {
@@ -919,28 +1032,19 @@
     };
     org.units.push(unitB);
 
-    // 傘下子部署の移管指定がある場合
     if (Array.isArray(params.moveChildUnitIds)) {
       params.moveChildUnitIds.forEach((cid) => {
         const ch = getUnitById(org, cid);
         if (ch && ch.parentId === unitA.id && ch.id !== unitB.id) {
           ch.parentId = unitB.id;
-          ch.lineage.push({
-            dateStr: formatYearMonth(state.date),
-            type: 'move',
-            text: `「${oldName}」分割に伴い「${nameB}」傘下へ編入`
-          });
+          ch.lineage.push({ dateStr: formatYearMonth(state.date), type: 'move', text: `「${oldName}」分割に伴い「${nameB}」傘下へ編入` });
         }
       });
     }
 
-    // 直属職員を業務適性と定員比に応じてAとBへスマート振り分け
-    const directStaff = org.staff.filter((s) => s.unitId === unitA.id);
+    const directStaff = org.staff.filter((s) => s.unitId === unitA.id && !s.lockedUnit);
     const totalQ = Math.max(1, quotaA + quotaB);
-    const targetMoveCount = Math.min(
-      directStaff.length,
-      Math.max(0, Math.round(directStaff.length * (quotaB / totalQ)))
-    );
+    const targetMoveCount = Math.min(directStaff.length, Math.max(0, Math.round(directStaff.length * (quotaB / totalQ))));
 
     const scored = directStaff.map((st) => ({
       st,
@@ -951,13 +1055,9 @@
     let movedStaffCount = 0;
     for (let i = 0; i < scored.length && movedStaffCount < targetMoveCount; i++) {
       const s = scored[i].st;
-      if (s.lockedUnit) continue;
       s.unitId = unitB.id;
-      s.familiarity = Math.max(58, Math.round(s.familiarity * 0.88));
-      s.careerLog.push({
-        dateStr: formatYearMonth(state.date),
-        text: `組織分割により旧「${oldName}」から「${nameB}」へ配属`
-      });
+      s.familiarity = Math.max(60, Math.round(s.familiarity * 0.88));
+      s.careerLog.push({ dateStr: formatYearMonth(state.date), text: `組織分割により旧「${oldName}」から「${nameB}」へ配属` });
       movedStaffCount++;
     }
 
@@ -970,8 +1070,8 @@
     addHistory(state, org, {
       category: 'reorg',
       subType: 'split',
-      title: `【分割】「${oldName}」を「${nameA}」（${unitTypeA}）と「${nameB}」（${unitTypeB}）に分割改組`,
-      detail: `定員配分：${nameA} ${quotaA}名 ／ ${nameB} ${quotaB}名（職員${movedStaffCount}名を${nameB}へ移籍）`,
+      title: `【分割】「${oldName}」を「${nameA}」と「${nameB}」に分割改組`,
+      detail: `定員：${nameA} ${quotaA}名 ／ ${nameB} ${quotaB}名（職員${movedStaffCount}名を移籍）`,
       memo: cleanMemo
     });
 
@@ -985,11 +1085,8 @@
     return { ok: true, unitA, unitB };
   }
 
-  // 5. 2部署の統合
   function mergeUnitsAction(state, org, primaryUnitId, secondaryUnitId, newName, newUnitType, memo) {
-    if (primaryUnitId === secondaryUnitId) {
-      return { ok: false, error: '同じ部署同士は統合できません。' };
-    }
+    if (primaryUnitId === secondaryUnitId) return { ok: false, error: '同じ部署同士は統合できません。' };
     const unitA = getUnitById(org, primaryUnitId);
     const unitB = getUnitById(org, secondaryUnitId);
     if (!unitA || !unitB || unitA.parentId === null || unitB.parentId === null) {
@@ -1016,27 +1113,20 @@
     unitA.unitType = finalType;
     unitA.overheadTier = Data.getUnitTypeMeta(finalType).overheadTier || unitA.overheadTier;
     unitA.domains = mergedDomains;
-    unitA.quota = clamp((unitA.quota || 0) + (unitB.quota || 0), 0, 300);
+    unitA.quota = clamp((unitA.quota || 0) + (unitB.quota || 0), 0, 50);
 
     const childrenB = getChildrenUnits(org, unitB.id);
     childrenB.forEach((child) => {
       child.parentId = unitA.id;
-      child.lineage.push({
-        dateStr: formatYearMonth(state.date),
-        type: 'move',
-        text: `「${oldNameB}」統合に伴い「${finalName}」傘下へ編入`
-      });
+      child.lineage.push({ dateStr: formatYearMonth(state.date), type: 'move', text: `「${oldNameB}」統合に伴い「${finalName}」傘下へ編入` });
     });
 
     let movedStaffCount = 0;
     org.staff.forEach((s) => {
       if (s.unitId === unitB.id) {
         s.unitId = unitA.id;
-        s.familiarity = Math.max(55, Math.round(s.familiarity * 0.88));
-        s.careerLog.push({
-          dateStr: formatYearMonth(state.date),
-          text: `組織統合により「${oldNameB}」から「${finalName}」へ配置換`
-        });
+        s.familiarity = Math.max(58, Math.round(s.familiarity * 0.88));
+        s.careerLog.push({ dateStr: formatYearMonth(state.date), text: `組織統合により「${oldNameB}」から「${finalName}」へ配置換` });
         movedStaffCount++;
       }
     });
@@ -1044,7 +1134,7 @@
     unitA.lineage.push({
       dateStr: formatYearMonth(state.date),
       type: 'merge',
-      text: `「${oldNameA}」と「${oldNameB}」（旧設:${unitB.foundedDate}）を統合し「${finalName}」（${finalType}）へ再編${cleanMemo ? ' ― ' + cleanMemo : ''}`
+      text: `「${oldNameA}」と「${oldNameB}」（旧設:${unitB.foundedDate}）を統合し「${finalName}」へ再編${cleanMemo ? ' ― ' + cleanMemo : ''}`
     });
 
     const archivedB = Object.assign({}, unitB, {
@@ -1052,16 +1142,14 @@
       abolishedReason: `「${oldNameA}」と統合し「${finalName}」へ発展的解消`,
       successorName: finalName
     });
-    archivedB.lineage = unitB.lineage.concat([
-      { dateStr: formatYearMonth(state.date), type: 'abolish', text: `「${finalName}」への統合により廃止・継承` }
-    ]);
+    archivedB.lineage = unitB.lineage.concat([{ dateStr: formatYearMonth(state.date), type: 'abolish', text: `「${finalName}」への統合により廃止` }]);
     org.abolishedUnits.unshift(archivedB);
     org.units = org.units.filter((u) => u.id !== unitB.id);
 
     addHistory(state, org, {
       category: 'reorg',
       subType: 'merge',
-      title: `【統合】「${oldNameA}」と「${oldNameB}」を統合し「${finalName}」（${finalType}）を発足`,
+      title: `【統合】「${oldNameA}」と「${oldNameB}」を統合し「${finalName}」を発足`,
       detail: `職員 ${movedStaffCount}名・傘下 ${childrenB.length}部署を継承（新定員 ${unitA.quota}名）`,
       memo: cleanMemo
     });
@@ -1071,12 +1159,9 @@
     return { ok: true, unit: unitA };
   }
 
-  // 6. 部署の廃止
   function abolishUnitAction(state, org, unitId, memo) {
     const unit = getUnitById(org, unitId);
-    if (!unit || unit.parentId === null) {
-      return { ok: false, error: '最上位機関自体は廃止できません。' };
-    }
+    if (!unit || unit.parentId === null) return { ok: false, error: '最上位機関自体は廃止できません。' };
     const targetIds = [unit.id].concat(getDescendantUnitIds(org, unit.id));
     const idSet = {};
     targetIds.forEach((id) => {
@@ -1084,9 +1169,7 @@
     });
 
     const remainingUnits = org.units.filter((u) => !idSet[u.id]);
-    if (remainingUnits.length <= 1) {
-      return { ok: false, error: 'すべての実働部署を廃止することはできません。' };
-    }
+    if (remainingUnits.length <= 1) return { ok: false, error: 'すべての部署を廃止することはできません。' };
 
     let releasedStaff = 0;
     org.staff.forEach((s) => {
@@ -1095,10 +1178,7 @@
         s.unitId = null;
         s.lockedUnit = false;
         s.tenureMonths = 0;
-        s.careerLog.push({
-          dateStr: formatYearMonth(state.date),
-          text: `「${prevName}」廃止に伴い人事待機枠へ異動`
-        });
+        s.careerLog.push({ dateStr: formatYearMonth(state.date), text: `「${prevName}」廃止に伴い待機・再配置対象へ異動` });
         releasedStaff++;
       }
     });
@@ -1112,9 +1192,7 @@
           abolishedReason: id === unit.id ? cleanMemo || '組織改編による廃止' : `上位「${unit.name}」廃止に伴う廃止`,
           successorName: '（廃止・再配置）'
         });
-        archived.lineage = u.lineage.concat([
-          { dateStr: formatYearMonth(state.date), type: 'abolish', text: `廃止${cleanMemo ? ' ― ' + cleanMemo : ''}` }
-        ]);
+        archived.lineage = u.lineage.concat([{ dateStr: formatYearMonth(state.date), type: 'abolish', text: `廃止${cleanMemo ? ' ― ' + cleanMemo : ''}` }]);
         org.abolishedUnits.unshift(archived);
       }
     });
@@ -1138,31 +1216,170 @@
     return { ok: true, releasedStaff };
   }
 
-  // ====== 人事異動・一括異動・自動配置アクション ======
+  // 一括組織改編（Point 11：全庁または指定部局配下の「係→班」一括改組、名称一括置換、一律定数査定！）
+  function bulkReorgAction(state, org, params) {
+    // params: { scopeUnitId ('all' or unitId), mode ('convert_type' | 'rename_keyword' | 'adjust_quota'), ... }
+    const scopeId = params.scopeUnitId || 'all';
+    let allowedSet = null;
+    if (scopeId !== 'all') {
+      allowedSet = {};
+      allowedSet[scopeId] = true;
+      getDescendantUnitIds(org, scopeId).forEach((id) => {
+        allowedSet[id] = true;
+      });
+    }
+
+    const scopeLabel = scopeId === 'all' ? '全庁' : `「${getUnitNameById(org, scopeId)}」傘下`;
+    const memo = String(params.memo || '').trim();
+    let changedCount = 0;
+
+    if (params.mode === 'convert_type') {
+      const fromType = String(params.fromType || '係').trim();
+      const toType = String(params.customToType || params.toType || '班').trim();
+      if (!fromType || !toType || fromType === toType) {
+        return { ok: false, error: '変換元と変換先の組織区分を異なるものにしてください。' };
+      }
+      const replaceSuffix = Boolean(params.replaceSuffix);
+      const toMeta = Data.getUnitTypeMeta(toType);
+
+      org.units.forEach((u) => {
+        if (u.parentId === null) return;
+        if (allowedSet && !allowedSet[u.id]) return;
+        if (u.unitType !== fromType) return;
+
+        const oldName = u.name;
+        u.unitType = toType;
+        u.overheadTier = toMeta.overheadTier || u.overheadTier;
+        if (replaceSuffix && u.name.endsWith(fromType)) {
+          u.name = u.name.slice(0, u.name.length - fromType.length) + toType;
+        }
+        u.lineage.push({
+          dateStr: formatYearMonth(state.date),
+          type: 'bulk',
+          text: `一括機構改革により区分「${fromType}」→「${toType}」へ改組${u.name !== oldName ? `（新称:${u.name}）` : ''}`
+        });
+        changedCount++;
+      });
+
+      if (changedCount === 0) return { ok: false, error: `指定範囲内に区分「${fromType}」の部署が見つかりませんでした。` };
+
+      addHistory(state, org, {
+        category: 'reorg',
+        subType: 'bulk_type',
+        title: `【大機構改革】${scopeLabel}の「${fromType}」計 ${changedCount} 部署を「${toType}」制へ一括改組`,
+        detail: replaceSuffix ? `部署名末尾の「〜${fromType}」も「〜${toType}」へ一括改称しました。` : '組織区分を一括変更しました。',
+        memo
+      });
+    } else if (params.mode === 'rename_keyword') {
+      const findStr = String(params.findStr || '').trim();
+      const replaceStr = String(params.replaceStr || '').trim();
+      if (!findStr) return { ok: false, error: '置換前のキーワードを入力してください。' };
+
+      org.units.forEach((u) => {
+        if (u.parentId === null) return;
+        if (allowedSet && !allowedSet[u.id]) return;
+        if (u.name.indexOf(findStr) === -1) return;
+
+        const oldName = u.name;
+        u.name = u.name.split(findStr).join(replaceStr);
+        u.lineage.push({
+          dateStr: formatYearMonth(state.date),
+          type: 'rename',
+          text: `一括名称改定により「${oldName}」→「${u.name}」へ改称`
+        });
+        changedCount++;
+      });
+
+      if (changedCount === 0) return { ok: false, error: `「${findStr}」を含む部署が見つかりませんでした。` };
+
+      addHistory(state, org, {
+        category: 'reorg',
+        subType: 'bulk_rename',
+        title: `【一括名称改定】${scopeLabel}で「${findStr}」→「${replaceStr}」へ計 ${changedCount} 部署を一括改称`,
+        detail: '',
+        memo
+      });
+    } else if (params.mode === 'adjust_quota') {
+      const delta = parseInt(params.quotaDelta, 10) || 0;
+      if (delta === 0) return { ok: false, error: '増減数を指定してください。' };
+
+      org.units.forEach((u) => {
+        if (u.parentId === null) return;
+        if (allowedSet && !allowedSet[u.id]) return;
+        if (!isOperationalUnit(org, u)) return;
+
+        const prevQ = u.quota || 4;
+        const nextQ = clamp(prevQ + delta, 2, 15);
+        if (nextQ !== prevQ) {
+          u.quota = nextQ;
+          changedCount++;
+        }
+      });
+
+      if (changedCount === 0) return { ok: false, error: '対象となる実働部署がありませんでした。' };
+
+      addHistory(state, org, {
+        category: 'reorg',
+        subType: 'bulk_quota',
+        title: `【一括定数査定】${scopeLabel}の実働 ${changedCount} 部署の定員を一律 ${delta > 0 ? '+' + delta : delta}名 改定`,
+        detail: delta < 0 ? '行財政改革シーリングによる定数スリム化を実施' : '体制強化のため一斉増員枠を設定',
+        memo
+      });
+
+      if (org.automation && org.automation.autoStaffAssign) {
+        autoAssignStaffAction(state, org, false, true);
+      }
+    }
+
+    if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
+    captureSnapshot(state, org, `一括機構改革（${changedCount}部署）`, 'reorg');
+    return { ok: true, changedCount };
+  }
+
+  // ====== 人事異動・厳格管理職階層対応オートバランス ======
+
+  function isGradeCompatibleWithUnit(org, grade, roleLvl) {
+    if (roleLvl === 'top') return grade >= 9;
+    if (roleLvl === 'bureau' || roleLvl === 'dept') return grade >= 7;
+    if (roleLvl === 'division') return grade >= 5 && grade <= 8;
+    // 'section'（係・班）には4級（係長・主査）以下のみ配置する！
+    return grade <= 4;
+  }
 
   function scoreStaffForUnit(org, staff, unit) {
-    const domains = unit.domains || [];
     const pos = getPositionById(org, staff.positionId);
     const grade = pos ? pos.grade : 2;
+    const roleLvl = getUnitRoleLevel(org, unit);
+
+    // 階層不適合（例：部長が係に入る、新人が局長席に入る）には大幅減点を与え自然な階層配置を保つ
+    let gradeFit = 0;
+    if (!isGradeCompatibleWithUnit(org, grade, roleLvl)) {
+      gradeFit = -250;
+    } else if (roleLvl === 'division' && grade >= 6 && pos.roleType === 'line_manager') {
+      gradeFit = 45;
+    } else if ((roleLvl === 'bureau' || roleLvl === 'dept') && grade >= 8) {
+      gradeFit = 50;
+    }
+
+    const domains = unit.domains || [];
     if (domains.length === 0) {
-      return staff.stats.coordination * 0.55 + staff.stats.policy * 0.45 + grade * 4;
+      return gradeFit + staff.stats.coordination * 0.55 + staff.stats.policy * 0.45;
     }
     let best = 0;
     for (let i = 0; i < domains.length; i++) {
       const dom = Data.DOMAIN_MAP[domains[i]];
       if (!dom) continue;
       let sc = (staff.stats.clerical + staff.stats.expertise) * 0.5;
-      if (dom.jobTypes.indexOf(staff.jobType) !== -1) sc += 32;
+      if (dom.jobTypes.indexOf(staff.jobType) !== -1) sc += 34;
       if (staff.specialties.indexOf(dom.id) !== -1) sc += 18;
       for (let q = 0; q < staff.qualifications.length; q++) {
         if (dom.quals.indexOf(staff.qualifications[q]) !== -1) sc += 18;
       }
       if (sc > best) best = sc;
     }
-    return best;
+    return gradeFit + best;
   }
 
-  // 個別異動
   function transferStaffAction(state, org, staffId, targetUnitId, silent) {
     const staff = org.staff.find((s) => s.id === staffId);
     if (!staff) return { ok: false, error: '職員が見つかりません。' };
@@ -1175,7 +1392,7 @@
 
     staff.unitId = normTarget;
     staff.tenureMonths = 0;
-    staff.familiarity = normTarget ? Math.max(45, Math.round(staff.familiarity * 0.68)) : staff.familiarity;
+    staff.familiarity = normTarget ? Math.max(48, Math.round(staff.familiarity * 0.70)) : staff.familiarity;
 
     const newUnitName = newUnit ? newUnit.name : '人事待機枠';
     staff.careerLog.push({
@@ -1188,7 +1405,7 @@
       addHistory(state, org, {
         category: 'hr',
         subType: 'transfer',
-        title: `【異動発令】${staff.name}（${pos ? pos.name : ''}）を「${newUnitName}」へ異動`,
+        title: `【異動発令】${staff.name}（${pos ? pos.name : ''}）を「${newUnitName}」へ発令`,
         detail: `旧所属：${oldUnitName}`
       });
       if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
@@ -1196,7 +1413,6 @@
     return { ok: true, staff };
   }
 
-  // 複数職員のまとめて一括異動
   function transferMultipleStaffAction(state, org, staffIds, targetUnitId) {
     if (!Array.isArray(staffIds) || staffIds.length === 0) {
       return { ok: false, error: '異動させる職員を選択してください。' };
@@ -1221,14 +1437,13 @@
         category: 'hr',
         subType: 'bulk_transfer',
         title: `【一括異動】${firstPerson}${count > 1 ? ` ほか計${count}名` : ''}を「${destName}」へ異動発令`,
-        detail: '人事ボードから一括配置転換を実施しました。'
+        detail: ''
       });
       if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
     }
     return { ok: true, movedCount: count };
   }
 
-  // 専任ロック（自動異動除外ピン留め）切替
   function toggleStaffLockAction(org, staffId) {
     const st = org.staff.find((s) => s.id === staffId);
     if (!st) return { ok: false };
@@ -1236,16 +1451,15 @@
     return { ok: true, locked: st.lockedUnit, staff: st };
   }
 
-  // 特定部署の新設・増員時に欠員をスマート補充する高速ロジック
   function autoBalanceUnitStaff(state, org, targetUnitId) {
     const target = getUnitById(org, targetUnitId);
     if (!target || target.parentId === null || (target.quota || 0) <= 0) return 0;
 
+    const roleLvl = getUnitRoleLevel(org, target);
     const currentInTarget = org.staff.filter((s) => s.unitId === target.id).length;
     const needed = target.quota - currentInTarget;
     if (needed <= 0) return 0;
 
-    // 1. まず待機職員から補充、2. 足りなければ定員超過部署・余裕部署から非ロック職員を補充
     const unitCounts = {};
     org.staff.forEach((s) => {
       if (s.unitId) unitCounts[s.unitId] = (unitCounts[s.unitId] || 0) + 1;
@@ -1254,15 +1468,18 @@
     const candidates = [];
     org.staff.forEach((st) => {
       if (st.unitId === target.id || st.lockedUnit) return;
+      const pos = getPositionById(org, st.positionId);
+      const grade = pos ? pos.grade : 2;
+      if (!isGradeCompatibleWithUnit(org, grade, roleLvl)) return;
+
       if (st.unitId === null) {
         candidates.push({ st, priority: 300 + scoreStaffForUnit(org, st, target) });
       } else {
         const curU = getUnitById(org, st.unitId);
         const cnt = unitCounts[st.unitId] || 0;
         const q = curU ? curU.quota || 0 : 0;
-        if (cnt > q || (cnt > 4 && cnt >= q)) {
-          const surplusBonus = cnt > q ? 140 : 0;
-          candidates.push({ st, priority: surplusBonus + scoreStaffForUnit(org, st, target) });
+        if (cnt > q || (cnt >= 5 && cnt >= q)) {
+          candidates.push({ st, priority: (cnt > q ? 140 : 0) + scoreStaffForUnit(org, st, target) });
         }
       }
     });
@@ -1271,25 +1488,23 @@
     let moved = 0;
     for (let i = 0; i < candidates.length && moved < needed; i++) {
       const c = candidates[i].st;
-      if (c.unitId) {
-        unitCounts[c.unitId]--;
-      }
+      if (c.unitId) unitCounts[c.unitId]--;
       transferStaffAction(state, org, c.id, target.id, true);
       moved++;
     }
     return moved;
   }
 
-  // 大規模組織でも高速（数ミリ秒）に動作する自動配置エンジン
+  // 管理職階層と係階層を厳格に区別して配置する自動人事エンジン
   function autoAssignStaffAction(state, org, onlyIdle, silent) {
-    const targetUnits = org.units.filter((u) => u.parentId !== null && (u.quota > 0 || isOperationalUnit(org, u)));
-    if (targetUnits.length === 0) {
-      return { ok: false, error: '配属先となる部署がありません。' };
-    }
+    const allUnits = org.units.filter((u) => u.quota > 0);
+    if (allUnits.length === 0) return { ok: false, error: '配属先がありません。' };
 
     const unitCounts = {};
+    const unitRoleMap = {};
     org.units.forEach((u) => {
       unitCounts[u.id] = 0;
+      unitRoleMap[u.id] = getUnitRoleLevel(org, u);
     });
     org.staff.forEach((s) => {
       if (s.unitId && unitCounts[s.unitId] !== undefined) unitCounts[s.unitId]++;
@@ -1297,82 +1512,81 @@
 
     let movedCount = 0;
 
+    function pickBestCompatibleUnit(st) {
+      const pos = getPositionById(org, st.positionId);
+      const grade = pos ? pos.grade : 2;
+      let bestU = null;
+      let bestSc = -99999;
+
+      for (let i = 0; i < allUnits.length; i++) {
+        const u = allUnits[i];
+        const rLvl = unitRoleMap[u.id];
+        if (!isGradeCompatibleWithUnit(org, grade, rLvl)) continue;
+
+        const cnt = unitCounts[u.id] || 0;
+        const vacancy = (u.quota || 0) - cnt;
+        // 係が7名を超えないよう強く制御
+        if (rLvl === 'section' && cnt >= 7 && vacancy <= 0) continue;
+
+        let urgency = 0;
+        (u.domains || []).forEach((dId) => {
+          const ds = org.domainStats && org.domainStats[dId];
+          if (ds && ds.fulfillment < 100) urgency += 100 - ds.fulfillment;
+        });
+        const stayBonus = st.unitId === u.id ? 16 : 0;
+        const sc = vacancy * 32 + urgency * 0.7 + scoreStaffForUnit(org, st, u) + stayBonus;
+        if (sc > bestSc) {
+          bestSc = sc;
+          bestU = u;
+        }
+      }
+      return bestU;
+    }
+
     if (onlyIdle) {
       const idleList = org.staff.filter((s) => s.unitId === null && !s.lockedUnit);
-      if (idleList.length === 0) {
-        return { ok: true, movedCount: 0 };
-      }
       idleList.forEach((st) => {
-        let bestU = null;
-        let bestScore = -99999;
-        for (let i = 0; i < targetUnits.length; i++) {
-          const u = targetUnits[i];
-          const vacancy = (u.quota || 0) - (unitCounts[u.id] || 0);
-          let urgency = 0;
-          (u.domains || []).forEach((dId) => {
-            const ds = org.domainStats && org.domainStats[dId];
-            if (ds && ds.fulfillment < 100) urgency += 100 - ds.fulfillment;
-          });
-          const sc = vacancy * 26 + urgency * 0.7 + scoreStaffForUnit(org, st, u);
-          if (sc > bestScore) {
-            bestScore = sc;
-            bestU = u;
-          }
-        }
+        const bestU = pickBestCompatibleUnit(st);
         if (bestU) {
           transferStaffAction(state, org, st.id, bestU.id, true);
           unitCounts[bestU.id]++;
           movedCount++;
         }
       });
-
-      if (!silent && movedCount > 0) {
-        addHistory(state, org, {
-          category: 'hr',
-          subType: 'auto_idle',
-          title: `【自動配属】待機職員 ${movedCount}名を各部署へ適材配置`,
-          detail: '定員の空き状況と保有資格・職種に基づき発令しました。'
-        });
-      }
     } else {
-      // 全庁リバランス（過員部署・不適合配置から欠員・逼迫部署へ高速再配分、ピン留め職員は固定）
-      // まず定員超過分の職員と待機職員をプールに出し、さらに各部署で職種不一致の職員を交換候補にする
       const pool = [];
-      targetUnits.forEach((u) => {
+      // 1. 階層不適合者（昇任したのに係に残っている管理職など）＋定員超過者＋一部ローテーション対象を抽出
+      org.units.forEach((u) => {
+        const rLvl = unitRoleMap[u.id];
         const members = org.staff.filter((s) => s.unitId === u.id && !s.lockedUnit);
-        members.sort((a, b) => scoreStaffForUnit(org, a, u) - scoreStaffForUnit(org, b, u));
+        const stayMembers = [];
+        members.forEach((m) => {
+          const pos = getPositionById(org, m.positionId);
+          const g = pos ? pos.grade : 2;
+          if (!isGradeCompatibleWithUnit(org, g, rLvl)) {
+            pool.push(m);
+            unitCounts[u.id]--;
+          } else {
+            stayMembers.push(m);
+          }
+        });
+
+        stayMembers.sort((a, b) => scoreStaffForUnit(org, a, u) - scoreStaffForUnit(org, b, u));
         const excess = Math.max(0, (unitCounts[u.id] || 0) - (u.quota || 0));
-        // 定員超過分＋最も適性の低い約15%をシャッフル対象に出す（組織全体の混乱を最小限に抑えつつ最適化！）
-        const releaseCount = Math.min(members.length, excess + Math.floor(members.length * 0.16));
+        const rot = rLvl === 'section' ? Math.floor(stayMembers.length * 0.14) : 0;
+        const releaseCount = Math.min(stayMembers.length, excess + rot);
         for (let i = 0; i < releaseCount; i++) {
-          pool.push(members[i]);
+          pool.push(stayMembers[i]);
           unitCounts[u.id]--;
         }
       });
+
       org.staff.forEach((s) => {
         if (s.unitId === null && !s.lockedUnit) pool.push(s);
       });
 
-      // プール職員を高適性順に欠員・逼迫部署へ割り当て
       pool.forEach((st) => {
-        let bestU = null;
-        let bestSc = -99999;
-        for (let i = 0; i < targetUnits.length; i++) {
-          const u = targetUnits[i];
-          const vacancy = (u.quota || 0) - (unitCounts[u.id] || 0);
-          const vacancyBonus = vacancy > 0 ? Math.min(180, vacancy * 28) : vacancy * 18;
-          let urgency = 0;
-          (u.domains || []).forEach((dId) => {
-            const ds = org.domainStats && org.domainStats[dId];
-            if (ds && ds.fulfillment < 100) urgency += 100 - ds.fulfillment;
-          });
-          const stayBonus = st.unitId === u.id ? 14 : 0;
-          const sc = vacancyBonus + urgency * 0.7 + scoreStaffForUnit(org, st, u) + stayBonus;
-          if (sc > bestSc) {
-            bestSc = sc;
-            bestU = u;
-          }
-        }
+        const bestU = pickBestCompatibleUnit(st);
         if (bestU) {
           if (st.unitId !== bestU.id) {
             transferStaffAction(state, org, st.id, bestU.id, true);
@@ -1387,7 +1601,7 @@
           category: 'hr',
           subType: 'reshuffle',
           title: `【全庁適材適所異動】計 ${movedCount}名の配置転換を発令`,
-          detail: '専任ロック職員を維持しつつ、定員過不足と職種適性を全庁で最適化しました。'
+          detail: '管理職の部課配置および各係の定員・専門適性を最適化しました。'
         });
       }
     }
@@ -1396,27 +1610,27 @@
     return { ok: true, movedCount };
   }
 
-  // 即戦力中途採用（大規模対応：1〜50名まで一度に採用可能）
   function emergencyRecruitAction(state, org, jobType, count, targetUnitId) {
     const num = clamp(parseInt(count, 10) || 1, 1, 50);
-    const costPerHead = 260;
+    const costPerHead = Math.round(org.personnelBudgetUnitScale * 2.5);
     const totalCost = num * costPerHead;
     if (org.finance.fund < totalCost) {
-      return { ok: false, error: `財政基金が不足しています（必要: ${Data.formatMoney(totalCost)}）。` };
+      return { ok: false, error: `財政調整基金が不足しています（必要: ${Data.formatMoney(totalCost)}）。` };
     }
 
     org.finance.fund -= totalCost;
     const era = Data.getEraForYear(state.date.year);
-    const salaryQuality = (org.hrPolicy.salaryIndex - 100) * 0.45;
-    const qualityBonus = Math.round(salaryQuality + (era.recruitmentEase - 1) * 15);
+    const qualityBonus = Math.round((org.hrPolicy.salaryIndex - 100) * 0.45 + (era.recruitmentEase - 1) * 15);
 
     const hired = [];
     for (let i = 0; i < num; i++) {
       const jt = jobType === 'auto' || !jobType ? pick(Data.JOB_TYPES).id : jobType;
       const st = generateStaff(state, org, {
         jobType: jt,
-        age: randInt(25, 43),
+        examCategory: 'experienced',
+        age: randInt(26, 42),
         midCareer: true,
+        grade: Math.random() < 0.35 ? 3 : 2,
         qualityBonus,
         unitId: targetUnitId || null
       });
@@ -1429,11 +1643,11 @@
     }
 
     const jtLabel = jobType && Data.JOB_TYPE_MAP[jobType] ? Data.JOB_TYPE_MAP[jobType].name : '総合職種';
-    const destLabel = targetUnitId ? getUnitNameById(org, targetUnitId) : org.automation.autoStaffAssign ? '自動適材配属' : '人事待機枠';
+    const destLabel = targetUnitId ? getUnitNameById(org, targetUnitId) : '自動適材配属';
     addHistory(state, org, {
       category: 'hr',
       subType: 'recruit',
-      title: `【中途・即戦力採用】${jtLabel} ${num}名を採用（配属：${destLabel}）`,
+      title: `【経験者・専門職採用】${jtLabel} ${num}名を中途採用（配属：${destLabel}）`,
       detail: `採用研修経費 ${Data.formatMoney(totalCost)}（代表：${hired[0].name} ほか）`
     });
 
@@ -1463,8 +1677,10 @@
     getUnitDepth,
     getChildrenUnits,
     getDescendantUnitIds,
+    getUnitRoleLevel,
     isOperationalUnit,
     getUnitAggregate,
+    getUnitDutiesAndStatus,
     addHistory,
     captureSnapshot,
     createOrganization,
@@ -1474,6 +1690,8 @@
     splitUnitAction,
     mergeUnitsAction,
     abolishUnitAction,
+    bulkReorgAction,
+    isGradeCompatibleWithUnit,
     scoreStaffForUnit,
     transferStaffAction,
     transferMultipleStaffAction,

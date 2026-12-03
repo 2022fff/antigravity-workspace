@@ -7,11 +7,12 @@
   const Sim = GovSim.Sim;
   const UI = GovSim.UI;
 
-  const STORAGE_KEY = 'gov_org_sim_save_v2';
+  const STORAGE_KEY = 'gov_org_sim_save_v3';
 
   function migrateLoadedState(parsed) {
     if (!parsed || !Array.isArray(parsed.organizations) || !parsed.date) return null;
     parsed.organizations.forEach((org) => {
+      const tpl = Data.ORG_TEMPLATES.find((t) => t.tier === org.tier) || Data.ORG_TEMPLATES[2];
       if (!org.positions || org.positions.length === 0) {
         const key = org.tier === 'ministry' ? 'ministry' : org.tier === 'agency' ? 'agency' : 'local';
         org.positions = Data.DEFAULT_POSITIONS_BY_TIER[key].map((p) => Object.assign({}, p));
@@ -19,20 +20,30 @@
       if (!org.automation) {
         org.automation = { autoStaffAssign: true, autoAnnualRecruit: true, autoPromote: true, autoQuotaTune: false };
       }
-      if (!org.demandScale) {
-        org.demandScale = Math.max(1, Math.round((org.staff.length / 56) * 100) / 100);
+      if (!org.budgetPolicy) {
+        org.budgetPolicy = { publicWorksPct: 21, welfareMedPct: 29, industryDxPct: 19 };
+      }
+      if (!org.annualBudgetManYen) {
+        org.annualBudgetManYen = tpl.annualBudgetManYen || 14400000;
+      }
+      if (!org.personnelBudgetUnitScale) {
+        let rawUnits = 0;
+        org.staff.forEach((s) => {
+          const p = Models.getPositionById(org, s.positionId);
+          rawUnits += p ? p.salaryMult : 1.0;
+        });
+        org.personnelBudgetUnitScale = rawUnits > 0 ? (org.annualBudgetManYen / 12) * 0.162 / rawUnits : 45;
       }
       org.units.forEach((u) => {
-        if (!u.unitType) {
-          u.unitType = u.parentId === null ? '本省・本庁' : (u.domains && u.domains.length > 0 ? '係' : '課');
-        }
-        if (!u.overheadTier) {
-          u.overheadTier = u.parentId === null ? 'root' : Data.getUnitTypeMeta(u.unitType).overheadTier;
-        }
+        if (!u.unitType) u.unitType = u.parentId === null ? '本省・本庁' : u.domains && u.domains.length > 0 ? '係' : '課';
+        if (!u.overheadTier) u.overheadTier = u.parentId === null ? 'root' : Data.getUnitTypeMeta(u.unitType).overheadTier;
+        if (!u.customDuties) u.customDuties = [];
       });
       const fallbackPos = org.positions[org.positions.length - 2] || org.positions[0];
       org.staff.forEach((s) => {
         if (!s.positionId) s.positionId = fallbackPos.id;
+        if (!s.examCategory) s.examCategory = 'upper';
+        if (!s.extension) s.extension = String(Models.randInt(2100, 8999));
       });
     });
     return parsed;
@@ -46,9 +57,7 @@
     hasLocalDiskApi: false,
 
     setSpeed(newSpeed) {
-      if (this.speed > 0 && newSpeed === 0) {
-        this.lastSpeedBeforePause = this.speed;
-      }
+      if (this.speed > 0 && newSpeed === 0) this.lastSpeedBeforePause = this.speed;
       this.speed = newSpeed;
       if (this.timerId) {
         clearInterval(this.timerId);
@@ -56,9 +65,7 @@
       }
       if (newSpeed > 0) {
         const intervalMs = newSpeed === 1 ? 800 : newSpeed === 2 ? 380 : 160;
-        this.timerId = setInterval(() => {
-          this.tick();
-        }, intervalMs);
+        this.timerId = setInterval(() => this.tick(), intervalMs);
       }
       UI.renderChrome(this);
     },
@@ -73,18 +80,12 @@
         UI.showToast(n.title, n.body, n.severity || (n.type === 'era' ? 'warn' : 'info'));
         if (n.autoPause) shouldPause = true;
       });
-
-      if (shouldPause && this.speed > 0) {
-        this.setSpeed(0);
-      }
+      if (shouldPause && this.speed > 0) this.setSpeed(0);
 
       if (this.state.date.month !== prevMonth) {
         this.saveToStorage(true);
-        if (this.hasLocalDiskApi) {
-          this.saveToDiskSlot('autosave', true);
-        }
+        if (this.hasLocalDiskApi) this.saveToDiskSlot('autosave', true);
       }
-
       UI.renderAll(this, true);
     },
 
@@ -102,8 +103,8 @@
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
         if (!silent) UI.showToast('クイック保存完了', '現在の進行状態を保存しました。', 'info');
-      } catch (err) {
-        if (!silent) UI.showToast('ブラウザ保存容量超過', '大規模データのため「ファイル書き出し」またはローカル保存をご利用ください。', 'warn');
+      } catch (_) {
+        if (!silent) UI.showToast('容量上限', 'JSONファイル出力またはローカル保存をご利用ください。', 'warn');
       }
     },
 
@@ -112,7 +113,7 @@
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return null;
         return migrateLoadedState(JSON.parse(raw));
-      } catch (err) {
+      } catch (_) {
         return null;
       }
     },
@@ -161,7 +162,7 @@
           }
         }
       } catch (_) {
-        if (!silent) UI.showToast('ローカル保存失敗', 'ファイル書き込みに失敗しました。', 'warn');
+        if (!silent) UI.showToast('ローカル保存失敗', '書き込みに失敗しました。', 'warn');
       }
     },
 
@@ -178,16 +179,15 @@
         this.state.organizations.forEach((o) => Sim.recalculateOrg(this.state, o));
         UI.uiState.selectedUnitId = null;
         UI.renderAll(this, false);
-        UI.showToast('ローカルデータ読込完了', `${fileName} を復元しました。`, 'info');
+        UI.showToast('読込完了', `${fileName} を復元しました。`, 'info');
       } catch (_) {
-        UI.showToast('読込エラー', '指定されたセーブデータの読み込みに失敗しました。', 'critical');
+        UI.showToast('読込エラー', 'ファイルの読み込みに失敗しました。', 'critical');
       }
     },
 
     exportSaveFile() {
       if (!this.state) return;
-      const json = JSON.stringify(this.state);
-      const blob = new Blob([json], { type: 'application/json' });
+      const blob = new Blob([JSON.stringify(this.state)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       const d = this.state.date;
@@ -197,7 +197,7 @@
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      UI.showToast('ファイル出力完了', 'セーブデータ(.json)を書き出しました。', 'info');
+      UI.showToast('JSON出力完了', 'セーブファイルを書き出しました。', 'info');
     },
 
     importSaveFile(file) {
@@ -216,7 +216,7 @@
           UI.renderAll(this, false);
           UI.showToast('読込完了', `${Models.formatDateFull(this.state.date)} のデータを復元しました。`, 'info');
         } catch (_) {
-          UI.showToast('読込エラー', '有効なセーブファイル(.json)ではありません。', 'critical');
+          UI.showToast('読込エラー', '有効なセーブファイルではありません。', 'critical');
         }
       };
       reader.readAsText(file, 'utf-8');
@@ -240,7 +240,7 @@
     const candidates = Data.EVENTS.filter((ev) => year >= ev.minYear && year <= ev.maxYear && activeIds.indexOf(ev.id) === -1);
     if (candidates.length === 0) return;
     const chosen = Models.pick(candidates);
-    const inst = {
+    state.activeEvents.push({
       uid: Models.nextId(state, 'ev'),
       id: chosen.id,
       title: chosen.title,
@@ -252,8 +252,7 @@
       startedDate: Models.formatDateFull(state.date),
       remainingDays: chosen.durationDays,
       totalDays: chosen.durationDays
-    };
-    state.activeEvents.push(inst);
+    });
     state.organizations.forEach((org) => {
       Models.addHistory(state, org, { category: 'event', subType: chosen.severity, title: `【時事発生】${chosen.title}`, detail: chosen.desc });
       Sim.recalculateOrg(state, org);
@@ -263,19 +262,141 @@
     UI.showToast(`緊急時事：${chosen.title}`, `${chosen.desc}\n💡 ${chosen.hint}`, chosen.severity);
   }
 
-  // ====== ウィンドウのドラッグ移動＆リサイズ処理 ======
+  // ====== ホバー解説ツールチップ制御（Point 8） ======
+  function bindTooltips() {
+    const tipEl = document.getElementById('tooltip-root');
+    if (!tipEl) return;
+
+    document.addEventListener('mouseover', (e) => {
+      const host = e.target.closest('[data-tip]');
+      if (!host) {
+        tipEl.style.display = 'none';
+        return;
+      }
+      const text = host.getAttribute('data-tip');
+      if (!text) return;
+      tipEl.textContent = text;
+      tipEl.style.display = 'block';
+    });
+
+    document.addEventListener('mousemove', (e) => {
+      if (tipEl.style.display !== 'block') return;
+      const x = Math.min(e.clientX + 14, window.innerWidth - 325);
+      const y = Math.min(e.clientY + 18, window.innerHeight - 110);
+      tipEl.style.left = `${Math.max(8, x)}px`;
+      tipEl.style.top = `${Math.max(8, y)}px`;
+    });
+
+    document.addEventListener('mouseout', (e) => {
+      if (e.target.closest('[data-tip]') && (!e.relatedTarget || !e.relatedTarget.closest('[data-tip]'))) {
+        tipEl.style.display = 'none';
+      }
+    });
+  }
+
+  // ====== 右クリック・コンテキストメニュー制御（Point 1） ======
+  function bindRightClickContextMenu() {
+    document.addEventListener('contextmenu', (e) => {
+      if (!app.state) return;
+      const org = UI.getActiveOrg(app.state);
+
+      const unitHost = e.target.closest('[data-ctx-unit]');
+      if (unitHost) {
+        e.preventDefault();
+        const uId = unitHost.getAttribute('data-ctx-unit');
+        const u = Models.getUnitById(org, uId);
+        if (!u) return;
+        UI.uiState.selectedUnitId = u.id;
+        UI.uiState.windows.forEach((w) => {
+          if (w.type === 'org' || w.type === 'reorg') UI.renderSingleWindow(app, w, false);
+        });
+        const isRoot = u.parentId === null;
+        const hasChildren = Models.getChildrenUnits(org, u.id).length > 0;
+
+        UI.openContextMenu(e.clientX, e.clientY, `[${u.unitType}] ${u.name}`, [
+          { label: '🔍 部署実態・分掌パネルを表示', action: 'focus-unit-in-org', attrs: { 'data-unit-id': u.id } },
+          { label: '➕ 傘下に新部署を設置...', action: 'open-reorg-for', attrs: { 'data-reorg-tab': 'create' } },
+          { label: '✏️ 名称・区分・定員・業務を編集...', action: 'open-reorg-for', attrs: { 'data-reorg-tab': 'edit' } },
+          { label: '✂️ この部署を2つに分割...', action: 'open-reorg-for', attrs: { 'data-reorg-tab': 'split' }, disabled: isRoot },
+          { label: '🔀 上位組織へ移管...', action: 'open-reorg-for', attrs: { 'data-reorg-tab': 'move' }, disabled: isRoot },
+          { label: '🔗 他部署と統合...', action: 'open-reorg-for', attrs: { 'data-reorg-tab': 'merge' }, disabled: isRoot },
+          { sep: true },
+          { label: '🔄 傘下を一括改編（係→班など）...', action: 'open-bulk-for', attrs: { 'data-unit-id': isRoot ? 'all' : u.id }, disabled: !hasChildren && !isRoot },
+          { label: '👥 所属職員・異動ボードを開く', action: 'open-hr-source', attrs: { 'data-unit-id': u.id } },
+          { label: '📂 傘下を折りたたむ / 展開', action: 'toggle-collapse-unit', attrs: { 'data-unit-id': u.id }, disabled: !hasChildren || isRoot },
+          { sep: true },
+          { label: '🗑️ この部署を廃止...', action: 'open-reorg-for', attrs: { 'data-reorg-tab': 'abolish' }, danger: true, disabled: isRoot }
+        ]);
+        return;
+      }
+
+      const staffHost = e.target.closest('[data-ctx-staff]');
+      if (staffHost) {
+        e.preventDefault();
+        const stId = staffHost.getAttribute('data-ctx-staff');
+        const st = org.staff.find((s) => s.id === stId);
+        if (!st) return;
+        const pos = Models.getPositionById(org, st.positionId);
+        UI.openContextMenu(e.clientX, e.clientY, `職員：${st.name}（${pos ? pos.name : ''}）`, [
+          { label: '🪪 名刺・人事記録カードを開く', action: 'open-staff-card', attrs: { 'data-staff-id': st.id } },
+          { label: '🔀 異動ボードでこの部署を開く', action: 'open-hr-source', attrs: { 'data-unit-id': st.unitId || '__idle__' } },
+          { label: st.lockedUnit ? '🔓 専任固定ロックを解除' : '📌 現部署に専任固定ロック', action: 'toggle-staff-lock', attrs: { 'data-staff-id': st.id } }
+        ]);
+        return;
+      }
+
+      const domHost = e.target.closest('[data-ctx-domain]');
+      if (domHost) {
+        e.preventDefault();
+        const dId = domHost.getAttribute('data-ctx-domain');
+        const d = Data.DOMAIN_MAP[dId];
+        if (!d) return;
+        const firstUnit = org.units.find((u) => u.domains && u.domains.indexOf(dId) !== -1);
+        UI.openContextMenu(e.clientX, e.clientY, `分野：${d.name}`, [
+          {
+            label: '🗂️ 担当部署を組織図で表示',
+            action: 'focus-unit-in-org',
+            attrs: { 'data-unit-id': firstUnit ? firstUnit.id : org.rootUnitId }
+          },
+          { label: `➕ 「${d.shortName}」担当の新係を設置...`, action: 'ctx-create-domain-unit', attrs: { 'data-domain-id': d.id } }
+        ]);
+        return;
+      }
+
+      if (e.target.closest('#desktop-stage') && !e.target.closest('.slg-window')) {
+        e.preventDefault();
+        UI.openContextMenu(e.clientX, e.clientY, 'デスクトップ操作メニュー', [
+          { label: '📐 ウィンドウを左右2分割に整列', action: 'tile-wins', attrs: { 'data-mode': '2col' } },
+          { label: '📐 ウィンドウを3画面に整列', action: 'tile-wins', attrs: { 'data-mode': '3pane' } },
+          { sep: true },
+          { label: '🗂️ 組織図・部署実態を開く', action: 'open-win', attrs: { 'data-win-type': 'org' } },
+          { label: '🔄 一括組織改編を開く', action: 'open-win', attrs: { 'data-win-type': 'bulk' } },
+          { label: '📈 予算配分・統計グラフを開く', action: 'open-win', attrs: { 'data-win-type': 'stats' } },
+          { label: '❓ 用語・パラメータ解説を開く', action: 'open-win', attrs: { 'data-win-type': 'help' } },
+          { sep: true },
+          {
+            label: app.speed > 0 ? '⏸ 時間を一時停止' : '▶ 時間進行を再開 (1x)',
+            action: 'set-speed',
+            attrs: { 'data-speed': app.speed > 0 ? '0' : '1' }
+          }
+        ]);
+      }
+    });
+  }
+
   function bindWindowDragAndResize() {
     let dragInfo = null;
 
     document.addEventListener('mousedown', (e) => {
+      if (!e.target.closest('.ctx-menu')) {
+        UI.closeContextMenu();
+      }
+
       const winDom = e.target.closest('.slg-window');
       if (winDom) {
         const wId = winDom.getAttribute('data-win-id');
-        if (wId && UI.uiState.focusedWinId !== wId) {
-          UI.focusWindow(wId);
-        }
+        if (wId && UI.uiState.focusedWinId !== wId) UI.focusWindow(wId);
       }
-
       if (e.target.closest('.win-ctrl-btn')) return;
 
       const dragBar = e.target.closest('[data-drag-win]');
@@ -312,7 +433,7 @@
       const dy = e.clientY - dragInfo.startY;
       if (dragInfo.mode === 'move') {
         dragInfo.win.x = Models.clamp(dragInfo.origX + dx, 0, Math.max(0, sw - 120));
-        dragInfo.win.y = Models.clamp(dragInfo.origY + dy, 0, Math.max(0, sh - 36));
+        dragInfo.win.y = Models.clamp(dragInfo.origY + dy, 0, Math.max(0, sh - 34));
         el.style.left = `${dragInfo.win.x}px`;
         el.style.top = `${dragInfo.win.y}px`;
       } else {
@@ -340,15 +461,28 @@
     });
   }
 
+  function applyCollapseToDivisions(org) {
+    UI.uiState.collapsedUnits = {};
+    org.units.forEach((u) => {
+      if (u.parentId === null) return;
+      const ch = Models.getChildrenUnits(org, u.id);
+      if (ch.length > 0 && ch.every((c) => Models.getChildrenUnits(org, c.id).length === 0)) {
+        UI.uiState.collapsedUnits[u.id] = true;
+      }
+    });
+  }
+
   function bindEvents() {
     bindWindowDragAndResize();
+    bindTooltips();
+    bindRightClickContextMenu();
 
     document.addEventListener('click', (e) => {
       const target = e.target.closest('[data-action]');
       if (!target) return;
       const action = target.getAttribute('data-action');
+      UI.closeContextMenu();
 
-      // 職員カルテ内ビジュアルツリー異動の動的アクション
       if (action && action.indexOf('staffcard-pick-dest:') === 0) {
         const parts = action.split(':');
         const winId = parts[1];
@@ -356,21 +490,16 @@
         const destVal = target.getAttribute('data-unit-id');
         const org = UI.getActiveOrg(app.state);
         if (!org.aiControlled) {
-          const normDest = destVal === '__idle__' ? null : destVal;
-          Models.transferStaffAction(app.state, org, staffId, normDest, false);
+          Models.transferStaffAction(app.state, org, staffId, destVal === '__idle__' ? null : destVal, false);
           const win = UI.uiState.windows.find((w) => w.id === winId);
           if (win) win.payload.pickedDestUnitId = destVal;
           UI.renderAll(app, false);
-          UI.showToast('異動発令完了', 'ビジュアルツリーから選択した部署へ異動させました。', 'info');
+          UI.showToast('異動発令完了', '指定した部署へ異動させました。', 'info');
         }
         return;
       }
 
-      // ウィンドウ基本ボタン
-      if (action === 'win-close') {
-        UI.closeWindow(app, target.getAttribute('data-win-id'));
-        return;
-      }
+      if (action === 'win-close') return UI.closeWindow(app, target.getAttribute('data-win-id'));
       if (action === 'win-min') {
         const w = UI.uiState.windows.find((x) => x.id === target.getAttribute('data-win-id'));
         if (w) {
@@ -402,7 +531,7 @@
         return;
       }
 
-      // 新規ゲームウィンドウ操作
+      // 新規ゲーム選択
       if (action === 'pick-ng-mode') {
         const box = document.getElementById('newgame-form-box');
         if (box) box.setAttribute('data-sel-mode', target.getAttribute('data-mode'));
@@ -414,6 +543,13 @@
         const box = document.getElementById('newgame-form-box');
         if (box) box.setAttribute('data-sel-tier', target.getAttribute('data-tier'));
         document.querySelectorAll('#ng-org-grid .choice-card').forEach((c) => c.classList.remove('selected'));
+        target.classList.add('selected');
+        return;
+      }
+      if (action === 'pick-ng-style') {
+        const box = document.getElementById('newgame-form-box');
+        if (box) box.setAttribute('data-sel-style', target.getAttribute('data-style'));
+        document.querySelectorAll('#ng-style-grid .choice-card').forEach((c) => c.classList.remove('selected'));
         target.classList.add('selected');
         return;
       }
@@ -430,6 +566,7 @@
         const config = {
           gameMode: box ? box.getAttribute('data-sel-mode') : 'single_ai',
           selectedTier: box ? box.getAttribute('data-sel-tier') : 'municipality',
+          namingStyle: box ? box.getAttribute('data-sel-style') : 'functional',
           startYear: box ? parseInt(box.getAttribute('data-sel-year'), 10) : 2025,
           customOrgName: customInput ? customInput.value : ''
         };
@@ -446,7 +583,7 @@
         UI.tileWindows(app, '3pane');
         UI.renderAll(app, false);
         const org = UI.getActiveOrg(app.state);
-        UI.showToast(`${org.name}（${org.staff.length.toLocaleString()}名体制）始動！`, '複数ウィンドウを並べたまま自由に組織改編・分割・独自職名創設を行えます。', 'info');
+        UI.showToast(`${org.name}（${org.staff.length.toLocaleString()}名）始動！`, '組織図の部署をクリックして実態を確認したり、右クリックから改編を行えます。', 'info');
         return;
       }
 
@@ -454,13 +591,12 @@
       const org = UI.getActiveOrg(app.state);
 
       switch (action) {
-        case 'switch-org': {
+        case 'switch-org':
           app.state.activeOrgId = target.getAttribute('data-org-id');
           UI.uiState.selectedUnitId = null;
           UI.uiState.boardSelectedStaffIds = {};
           UI.renderAll(app, false);
           break;
-        }
         case 'set-speed':
           app.setSpeed(parseInt(target.getAttribute('data-speed'), 10) || 0);
           break;
@@ -498,13 +634,12 @@
         }
 
         // 組織図操作
-        case 'select-unit': {
+        case 'select-unit':
           UI.uiState.selectedUnitId = target.getAttribute('data-unit-id');
           UI.uiState.windows.forEach((w) => {
             if (w.type === 'org' || w.type === 'reorg') UI.renderSingleWindow(app, w, false);
           });
           break;
-        }
         case 'toggle-collapse-unit': {
           e.stopPropagation();
           const uId = target.getAttribute('data-unit-id');
@@ -518,44 +653,86 @@
           UI.uiState.collapsedUnits = {};
           UI.renderAll(app, false);
           break;
-        case 'collapse-bureaus': {
-          UI.uiState.collapsedUnits = {};
-          const topList = Models.getChildrenUnits(org, org.rootUnitId);
-          topList.forEach((tu) => {
-            Models.getChildrenUnits(org, tu.id).forEach((sub) => {
-              UI.uiState.collapsedUnits[sub.id] = true;
-            });
-          });
+        case 'collapse-to-divisions':
+          applyCollapseToDivisions(org);
           UI.renderAll(app, false);
           break;
-        }
-        case 'open-reorg-for': {
+        case 'open-reorg-for':
           UI.uiState.reorgTab = target.getAttribute('data-reorg-tab') || 'edit';
           UI.openWindow(app, 'reorg');
           break;
-        }
-        case 'open-hr-source': {
+        case 'open-bulk-for':
+          UI.uiState.bulkScopeId = target.getAttribute('data-unit-id') || 'all';
+          UI.openWindow(app, 'bulk');
+          break;
+        case 'open-hr-source':
           UI.uiState.hrSubTab = 'board';
-          UI.uiState.boardSourceUnitId = target.getAttribute('data-unit-id');
+          UI.uiState.boardSourceUnitId = target.getAttribute('data-unit-id') || '__idle__';
           UI.uiState.boardSelectedStaffIds = {};
           UI.openWindow(app, 'hr');
           break;
-        }
         case 'focus-unit-in-org': {
-          UI.uiState.selectedUnitId = target.getAttribute('data-unit-id');
-          UI.uiState.collapsedUnits = {};
+          const uId = target.getAttribute('data-unit-id');
+          UI.uiState.selectedUnitId = uId;
+          // 親経路を展開
+          let cur = Models.getUnitById(org, uId);
+          while (cur && cur.parentId) {
+            delete UI.uiState.collapsedUnits[cur.parentId];
+            cur = Models.getUnitById(org, cur.parentId);
+          }
           UI.openWindow(app, 'org');
           UI.renderAll(app, false);
           break;
         }
+        case 'ctx-create-domain-unit': {
+          const dId = target.getAttribute('data-domain-id');
+          const d = Data.DOMAIN_MAP[dId];
+          const existing = org.units.find((u) => u.domains && u.domains.indexOf(dId) !== -1);
+          UI.uiState.selectedUnitId = existing && existing.parentId ? existing.parentId : org.rootUnitId;
+          UI.uiState.reorgTab = 'create';
+          UI.openWindow(app, 'reorg');
+          const nameInp = document.getElementById('reorg-create-name');
+          if (nameInp && d) nameInp.value = `${d.shortName}対策係`;
+          const chk = document.querySelector(`input[name="reorg-create-domain"][value="${dId}"]`);
+          if (chk) chk.checked = true;
+          break;
+        }
 
-        // 部署改編エディタ操作
+        // 改編・一括改編
         case 'set-reorg-tab':
           UI.uiState.reorgTab = target.getAttribute('data-tab');
           UI.uiState.windows.forEach((w) => {
             if (w.type === 'reorg') UI.renderSingleWindow(app, w, false);
           });
           break;
+        case 'set-bulk-mode':
+          UI.uiState.bulkMode = target.getAttribute('data-mode');
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'bulk') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        case 'exec-bulk-reorg': {
+          const scopeUnitId = document.getElementById('bulk-scope-select').value;
+          const mode = UI.uiState.bulkMode;
+          const memo = document.getElementById('bulk-memo').value;
+          const params = { scopeUnitId, mode, memo };
+          if (mode === 'convert_type') {
+            params.fromType = document.getElementById('bulk-from-type').value;
+            params.toType = document.getElementById('bulk-to-type').value;
+            params.customToType = document.getElementById('bulk-custom-to-type').value;
+            params.replaceSuffix = document.getElementById('bulk-replace-suffix').checked;
+          } else if (mode === 'rename_keyword') {
+            params.findStr = document.getElementById('bulk-find-str').value;
+            params.replaceStr = document.getElementById('bulk-replace-str').value;
+          } else {
+            params.quotaDelta = parseInt(document.getElementById('bulk-quota-delta').value, 10);
+          }
+          const res = Models.bulkReorgAction(app.state, org, params);
+          if (!res.ok) return UI.showToast('一括改編エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('一括組織改編を実行しました！', `計 ${res.changedCount} 部署を一括改編し、改編史に記録しました。`, 'info');
+          break;
+        }
         case 'vtp-set-dept':
           UI.uiState.vtpDeptFilter = target.getAttribute('data-dept');
           UI.uiState.windows.forEach((w) => {
@@ -581,8 +758,9 @@
           const typeEl = document.getElementById('reorg-edit-type');
           const customTypeEl = document.getElementById('reorg-edit-custom-type');
           const quotaEl = document.getElementById('reorg-edit-quota');
+          const dutiesEl = document.getElementById('reorg-edit-duties');
           const memo = document.getElementById('reorg-edit-memo').value;
-          const params = { name, memo };
+          const params = { name, memo, customDutiesText: dutiesEl ? dutiesEl.value : undefined };
           if (typeEl) {
             params.unitType = typeEl.value;
             params.customUnitType = customTypeEl ? customTypeEl.value : '';
@@ -592,7 +770,7 @@
           const res = Models.updateUnitAction(app.state, org, uId, params);
           if (!res.ok) return UI.showToast('改編エラー', res.error, 'warn');
           UI.renderAll(app, false);
-          UI.showToast('編成変更を決裁', `「${res.unit.name}」（${res.unit.unitType}）を更新しました。`, 'info');
+          UI.showToast('編成変更を決裁', `「${res.unit.name}」の編成・分掌を更新しました。`, 'info');
           break;
         }
         case 'exec-create-unit': {
@@ -632,24 +810,21 @@
           UI.uiState.selectedUnitId = res.unitB.id;
           UI.uiState.reorgTab = 'edit';
           UI.renderAll(app, false);
-          UI.showToast('組織分割を実行', `「${res.unitA.name}」と「${res.unitB.name}」への分割が完了しました！`, 'info');
+          UI.showToast('組織分割を実行', `「${res.unitA.name}」と「${res.unitB.name}」へ分割しました！`, 'info');
           break;
         }
         case 'exec-move-unit': {
-          const uId = UI.uiState.selectedUnitId;
-          const memo = document.getElementById('reorg-move-memo').value;
-          const res = Models.moveUnitAction(app.state, org, uId, UI.uiState.pickedMoveParentId, memo);
+          const res = Models.moveUnitAction(app.state, org, UI.uiState.selectedUnitId, UI.uiState.pickedMoveParentId, document.getElementById('reorg-move-memo').value);
           if (!res.ok) return UI.showToast('移管エラー', res.error, 'warn');
           UI.renderAll(app, false);
-          UI.showToast('部署移管を完了', `新しい上位組織へ移管しました。`, 'info');
+          UI.showToast('部署移管を完了', '新しい上位組織へ移管しました。', 'info');
           break;
         }
         case 'exec-merge-unit': {
-          const uId = UI.uiState.selectedUnitId;
           const res = Models.mergeUnitsAction(
             app.state,
             org,
-            uId,
+            UI.uiState.selectedUnitId,
             UI.uiState.pickedMergeTargetId,
             document.getElementById('reorg-merge-name').value,
             document.getElementById('reorg-merge-type').value,
@@ -662,9 +837,7 @@
           break;
         }
         case 'exec-abolish-unit': {
-          const uId = UI.uiState.selectedUnitId;
-          const memo = document.getElementById('reorg-abolish-memo').value;
-          const res = Models.abolishUnitAction(app.state, org, uId, memo);
+          const res = Models.abolishUnitAction(app.state, org, UI.uiState.selectedUnitId, document.getElementById('reorg-abolish-memo').value);
           if (!res.ok) return UI.showToast('廃止エラー', res.error, 'warn');
           UI.uiState.selectedUnitId = org.rootUnitId;
           UI.uiState.reorgTab = 'edit';
@@ -673,7 +846,19 @@
           break;
         }
 
-        // 需要・統計・アーカイブサブタブ
+        // 予算配分スライダー調整（Point 7）
+        case 'adj-budget-pct': {
+          const key = target.getAttribute('data-key');
+          const delta = parseInt(target.getAttribute('data-delta'), 10) || 0;
+          org.budgetPolicy[key] = Models.clamp((org.budgetPolicy[key] || 20) + delta, 8, 45);
+          Sim.recalculateOrg(app.state, org);
+          const fin = Sim.computeMonthlyFinance(app.state, org);
+          org.finance.lastMonthlyBalance = fin.balance;
+          org.finance.personnelRatioPct = fin.personnelRatioPct;
+          UI.renderAll(app, false);
+          break;
+        }
+
         case 'force-random-event':
           forceTriggerOneEvent();
           break;
@@ -690,12 +875,12 @@
           UI.renderAll(app, false);
           break;
         case 'manual-snapshot':
-          Models.captureSnapshot(app.state, org, `${Models.formatYearMonth(app.state.date)} 手動記録`, 'manual');
+          Models.captureSnapshot(app.state, org, `${Models.formatYearMonth(app.state.date)} 記念保存`, 'manual');
           UI.renderAll(app, false);
-          UI.showToast('組織図スナップショット保存', '過去比較ビューアに現時点の組織図を保存しました。', 'info');
+          UI.showToast('スナップショット保存', '過去比較ビューアに現在の組織図を保存しました。', 'info');
           break;
 
-        // 人事ボード・カルテ・職制
+        // 人事・名刺・職制
         case 'set-hr-sub':
           UI.uiState.hrSubTab = target.getAttribute('data-sub');
           UI.renderAll(app, false);
@@ -746,13 +931,10 @@
             if (w.type === 'hr') UI.renderSingleWindow(app, w, false);
           });
           break;
-        case 'toggle-staff-lock': {
-          const res = Models.toggleStaffLockAction(org, target.getAttribute('data-staff-id'));
-          if (res.ok) {
-            UI.renderAll(app, false);
-          }
+        case 'toggle-staff-lock':
+          Models.toggleStaffLockAction(org, target.getAttribute('data-staff-id'));
+          UI.renderAll(app, false);
           break;
-        }
         case 'open-staff-card': {
           e.preventDefault();
           const stId = target.getAttribute('data-staff-id');
@@ -760,21 +942,19 @@
           if (st) {
             UI.openWindow(app, 'staff_card', {
               id: `win_staff_${st.id}`,
-              title: `🪪 職員カルテ：${st.name}`,
-              w: 500,
-              h: 530,
+              title: `🪪 職員名刺・人事記録：${st.name}`,
+              w: 540,
+              h: 620,
               payload: { staffId: st.id }
             });
           }
           break;
         }
         case 'appoint-staff-pos': {
-          const stId = target.getAttribute('data-staff-id');
-          const posId = target.getAttribute('data-pos-id');
-          const res = Models.assignStaffPositionAction(app.state, org, stId, posId);
+          const res = Models.assignStaffPositionAction(app.state, org, target.getAttribute('data-staff-id'), target.getAttribute('data-pos-id'));
           if (res.ok && !res.unchanged) {
             UI.renderAll(app, false);
-            UI.showToast('職名任命完了', '新しい職名を発令しました。', 'info');
+            UI.showToast('職名任命完了', '新しい役職を発令しました。', 'info');
           }
           break;
         }
@@ -786,12 +966,12 @@
           break;
         case 'exec-emergency-recruit': {
           const jt = document.getElementById('rec-job-select').value;
-          const cnt = parseInt(document.getElementById('rec-count-input').value, 10) || 5;
+          const cnt = parseInt(document.getElementById('rec-count-input').value, 10) || 4;
           const dest = UI.uiState.recruitDestUnitId === '__idle__' ? null : UI.uiState.recruitDestUnitId;
           const res = Models.emergencyRecruitAction(app.state, org, jt, cnt, dest);
           if (!res.ok) return UI.showToast('採用エラー', res.error, 'warn');
           UI.renderAll(app, false);
-          UI.showToast('即戦力中途採用を実施', `${res.hired.length}名が入庁しました（経費:${Data.formatMoney(res.totalCost)}）。`, 'info');
+          UI.showToast('中途採用を実施', `${res.hired.length}名が入庁しました。`, 'info');
           break;
         }
         case 'auto-reshuffle-all': {
@@ -800,8 +980,6 @@
           UI.showToast('全庁適材リバランス完了', `計 ${res.movedCount}名の配置を最適化しました。`, 'info');
           break;
         }
-
-        // 職制創設・編集
         case 'create-custom-pos': {
           const res = Models.createPositionAction(app.state, org, {
             name: document.getElementById('new-pos-name').value,
@@ -811,7 +989,7 @@
           });
           if (!res.ok) return UI.showToast('職制エラー', res.error, 'warn');
           UI.renderAll(app, false);
-          UI.showToast('独自職名を創設しました！', `「${res.position.name}」（${res.position.grade}級）を制定しました。`, 'info');
+          UI.showToast('独自職名を創設！', `「${res.position.name}」（${res.position.grade}級）を制定しました。`, 'info');
           break;
         }
         case 'save-pos-row': {
@@ -821,9 +999,9 @@
             roleType: document.getElementById(`pos-role-${pId}`).value,
             salaryMult: parseFloat(document.getElementById(`pos-mult-${pId}`).value)
           });
-          if (!res.ok) return UI.showToast('職制変更エラー', res.error, 'warn');
+          if (!res.ok) return UI.showToast('職制エラー', res.error, 'warn');
           UI.renderAll(app, false);
-          UI.showToast('職制を更新', `「${res.position.name}」の設定を反映しました。`, 'info');
+          UI.showToast('職制を更新', `「${res.position.name}」を保存しました。`, 'info');
           break;
         }
         case 'delete-pos-row': {
@@ -832,31 +1010,31 @@
           UI.renderAll(app, false);
           break;
         }
-
-        // オートメーション・給与・福利厚生
-        case 'toggle-automation': {
-          const key = target.getAttribute('data-auto-key');
-          org.automation[key] = Boolean(target.checked);
+        case 'toggle-automation':
+          org.automation[target.getAttribute('data-auto-key')] = Boolean(target.checked);
           UI.renderAll(app, false);
           break;
-        }
         case 'adj-salary': {
           const delta = parseInt(target.getAttribute('data-delta'), 10) || 0;
           org.hrPolicy.salaryIndex = Models.clamp(org.hrPolicy.salaryIndex + delta, 80, 125);
           Sim.recalculateOrg(app.state, org);
+          const fin = Sim.computeMonthlyFinance(app.state, org);
+          org.finance.lastMonthlyBalance = fin.balance;
+          org.finance.personnelRatioPct = fin.personnelRatioPct;
           UI.renderAll(app, false);
           break;
         }
-        case 'adj-recruit': {
-          const delta = parseInt(target.getAttribute('data-delta'), 10) || 0;
-          org.hrPolicy.annualRecruitCount = Models.clamp(org.hrPolicy.annualRecruitCount + delta, 0, 200);
+        case 'adj-recruit':
+          org.hrPolicy.annualRecruitCount = Models.clamp(org.hrPolicy.annualRecruitCount + (parseInt(target.getAttribute('data-delta'), 10) || 0), 0, 200);
           UI.renderAll(app, false);
           break;
-        }
         case 'toggle-welfare': {
           const wId = target.getAttribute('data-welfare-id');
           org.hrPolicy.welfare[wId] = !org.hrPolicy.welfare[wId];
           Sim.recalculateOrg(app.state, org);
+          const fin = Sim.computeMonthlyFinance(app.state, org);
+          org.finance.lastMonthlyBalance = fin.balance;
+          org.finance.personnelRatioPct = fin.personnelRatioPct;
           UI.renderAll(app, false);
           break;
         }
@@ -865,7 +1043,6 @@
       }
     });
 
-    // チェックボックス・セレクト変更
     document.addEventListener('change', (e) => {
       if (!app.state) return;
       if (e.target.classList.contains('board-staff-chk')) {
@@ -876,8 +1053,14 @@
         return;
       }
       const id = e.target.id;
-      if (id === 'ledger-job-select') {
+      if (id === 'bulk-scope-select') {
+        UI.uiState.bulkScopeId = e.target.value;
+      } else if (id === 'ledger-job-select') {
         UI.uiState.ledgerJob = e.target.value;
+        UI.uiState.ledgerPage = 1;
+        UI.renderAll(app, false);
+      } else if (id === 'ledger-exam-select') {
+        UI.uiState.ledgerExam = e.target.value;
         UI.uiState.ledgerPage = 1;
         UI.renderAll(app, false);
       } else if (id === 'ledger-sort-select') {
@@ -894,7 +1077,6 @@
       }
     });
 
-    // 検索入力（フォーカス・カーソル位置維持）
     document.addEventListener('input', (e) => {
       if (!app.state || !e.target) return;
       const pos = e.target.selectionStart;
@@ -926,8 +1108,11 @@
       }
     });
 
-    // Spaceキーで一時停止 / 再開
     document.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape') {
+        UI.closeContextMenu();
+        return;
+      }
       if (e.code !== 'Space') return;
       const tag = (e.target && e.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
@@ -941,18 +1126,7 @@
     bindEvents();
     await app.probeLocalDiskApi();
 
-    let loaded = null;
-    // .exe起動時はsaves/autosave.jsonがあれば優先確認
-    if (app.hasLocalDiskApi && UI.uiState.diskSaves.some((f) => f.name === 'autosave.json')) {
-      try {
-        const res = await fetch('/api/load?name=autosave.json', { cache: 'no-store' });
-        if (res.ok) loaded = migrateLoadedState(await res.json());
-      } catch (_) {}
-    }
-    if (!loaded) {
-      loaded = app.loadFromStorage();
-    }
-
+    let loaded = app.loadFromStorage();
     if (loaded) {
       app.state = loaded;
       Sim.computeInterGovEffects(app.state);
@@ -962,9 +1136,13 @@
       UI.openWindow(app, 'stats');
       UI.tileWindows(app, '3pane');
       UI.renderAll(app, false);
-      UI.showToast('前回のセーブデータを読み込みました', '複数ウィンドウを並べた状態で再開できます。', 'info');
     } else {
-      app.state = Sim.createNewGameState({ gameMode: 'single_ai', selectedTier: 'municipality', startYear: 2025 });
+      app.state = Sim.createNewGameState({
+        gameMode: 'single_ai',
+        selectedTier: 'municipality',
+        namingStyle: 'functional',
+        startYear: 2025
+      });
       UI.openWindow(app, 'org');
       UI.openWindow(app, 'demand');
       UI.openWindow(app, 'stats');
