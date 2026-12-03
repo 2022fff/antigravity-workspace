@@ -5,6 +5,7 @@
   const Data = GovSim.Data;
   const Models = GovSim.Models;
   const Sim = GovSim.Sim;
+  const Charts = GovSim.Charts;
 
   function esc(str) {
     if (str === null || str === undefined) return '';
@@ -17,16 +18,37 @@
   }
 
   const uiState = {
-    activeTab: 'org', // 'org' | 'demand' | 'staff' | 'hr' | 'archive'
-    archiveSubTab: 'timeline', // 'timeline' | 'compare' | 'abolished' | 'chart'
-    timelineFilter: 'all', // 'all' | 'reorg' | 'hr' | 'event'
+    windows: [],
+    topZ: 20,
+    focusedWinId: null,
+    selectedUnitId: null,
+    collapsedUnits: {}, // unitId -> boolean
+    orgTreeFilter: '',
+    // 部署改編エディタ状態
+    reorgTab: 'edit', // 'edit' | 'create' | 'split' | 'move' | 'merge' | 'abolish'
+    pickedMoveParentId: null,
+    pickedMergeTargetId: null,
+    vtpSearch: '',
+    vtpDeptFilter: 'all',
+    // 人事ボード状態
+    hrSubTab: 'board', // 'board' | 'ledger' | 'recruit'
+    boardSourceUnitId: '__idle__',
+    boardSelectedStaffIds: {},
+    boardDestUnitId: null,
+    recruitDestUnitId: null,
+    ledgerPage: 1,
+    ledgerSearch: '',
+    ledgerJob: 'all',
+    ledgerGrade: 'all',
+    ledgerSort: 'grade',
+    // 統計・アーカイブ状態
+    statsSubTab: 'budget', // 'budget' | 'workforce' | 'trend'
+    archiveSubTab: 'timeline', // 'timeline' | 'compare' | 'abolished'
+    timelineFilter: 'all',
     compareLeftSnapId: null,
     compareRightSnapId: '__current__',
-    selectedUnitId: null,
-    staffFilterUnit: 'all',
-    staffFilterJob: 'all',
-    staffSort: 'rank',
-    staffSearch: ''
+    // ローカルセーブ一覧キャッシュ
+    diskSaves: []
   };
 
   function getActiveOrg(state) {
@@ -45,7 +67,6 @@
     }
   }
 
-  // トースト通知表示
   function showToast(title, body, severity) {
     const container = document.getElementById('toast-root');
     if (!container) return;
@@ -55,10 +76,306 @@
     container.appendChild(item);
     setTimeout(() => {
       if (item.parentNode) item.parentNode.removeChild(item);
-    }, 6500);
+    }, 5500);
   }
 
-  // ====== 上部ヘッダー・組織切替・KPI描画 ======
+  // ====== マルチウィンドウ管理エンジン ======
+
+  const WINDOW_DEFS = {
+    org: { title: '🗂️ 組織図・部署編成', w: 660, h: 640, x: 10, y: 10 },
+    reorg: { title: '🛠️ 部署改編・分割・新設エディタ', w: 560, h: 600, x: 680, y: 10 },
+    demand: { title: '📊 16分野 世間需要・時事分析', w: 680, h: 520, x: 680, y: 10 },
+    stats: { title: '📈 予算・人員 統計グラフ分析', w: 680, h: 560, x: 640, y: 40 },
+    hr: { title: '👥 人事異動ボード・全庁名簿', w: 820, h: 600, x: 340, y: 30 },
+    positions: { title: '🎖️ 10級職制・独自職名エディタ', w: 660, h: 560, x: 380, y: 45 },
+    policy: { title: '⚙️ オートメーション・給与・福利厚生', w: 680, h: 580, x: 360, y: 35 },
+    archive: { title: '📜 組織改編史・過去比較アーカイブ', w: 800, h: 590, x: 300, y: 35 },
+    saveload: { title: '💾 セーブ・ロード管理', w: 540, h: 460, x: 420, y: 70 },
+    newgame: { title: '🏛️ 新規運営スタート設定', w: 820, h: 610, x: 260, y: 20 }
+  };
+
+  function openWindow(app, type, opts) {
+    opts = opts || {};
+    const winId = opts.id || `win_${type}`;
+    let existing = uiState.windows.find((w) => w.id === winId);
+    const stage = document.getElementById('desktop-stage');
+    const stageW = stage ? stage.clientWidth : 1360;
+    const stageH = stage ? stage.clientHeight : 720;
+
+    if (existing) {
+      existing.minimized = false;
+      if (opts.payload) existing.payload = Object.assign(existing.payload || {}, opts.payload);
+      focusWindow(winId);
+      renderSingleWindow(app, existing, false);
+      renderChrome(app);
+      return existing;
+    }
+
+    const def = WINDOW_DEFS[type] || { title: opts.title || 'ウィンドウ', w: 520, h: 500, x: 180, y: 50 };
+    const offset = (uiState.windows.length % 5) * 22;
+    const w = Math.min(opts.w || def.w, Math.max(320, stageW - 16));
+    const h = Math.min(opts.h || def.h, Math.max(240, stageH - 16));
+    const x = Models.clamp(opts.x !== undefined ? opts.x : def.x + offset, 6, Math.max(6, stageW - w - 6));
+    const y = Models.clamp(opts.y !== undefined ? opts.y : def.y + offset, 6, Math.max(6, stageH - h - 6));
+
+    const win = {
+      id: winId,
+      type,
+      title: opts.title || def.title,
+      x,
+      y,
+      w,
+      h,
+      z: ++uiState.topZ,
+      minimized: false,
+      maximized: false,
+      payload: opts.payload || {}
+    };
+    uiState.windows.push(win);
+    uiState.focusedWinId = win.id;
+    mountWindowDom(app, win);
+    syncFocusClasses();
+    renderChrome(app);
+    return win;
+  }
+
+  function closeWindow(app, winId) {
+    uiState.windows = uiState.windows.filter((w) => w.id !== winId);
+    const el = document.getElementById(`dom-${winId}`);
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+    if (uiState.focusedWinId === winId) {
+      const top = uiState.windows.slice().sort((a, b) => b.z - a.z)[0];
+      uiState.focusedWinId = top ? top.id : null;
+      syncFocusClasses();
+    }
+    renderChrome(app);
+  }
+
+  function focusWindow(winId) {
+    const win = uiState.windows.find((w) => w.id === winId);
+    if (!win) return;
+    win.z = ++uiState.topZ;
+    uiState.focusedWinId = winId;
+    const el = document.getElementById(`dom-${winId}`);
+    if (el) el.style.zIndex = String(win.z);
+    syncFocusClasses();
+  }
+
+  function syncFocusClasses() {
+    uiState.windows.forEach((w) => {
+      const el = document.getElementById(`dom-${w.id}`);
+      if (!el) return;
+      if (w.id === uiState.focusedWinId) el.classList.add('focused');
+      else el.classList.remove('focused');
+      if (w.minimized) el.classList.add('minimized');
+      else el.classList.remove('minimized');
+      if (w.maximized) el.classList.add('maximized');
+      else el.classList.remove('maximized');
+    });
+  }
+
+  // ワンクリック画面タイル整列（2分割・3分割）
+  function tileWindows(app, mode) {
+    const stage = document.getElementById('desktop-stage');
+    if (!stage) return;
+    const sw = stage.clientWidth;
+    const sh = stage.clientHeight;
+    const pad = 6;
+
+    // 最小化されていない表示中ウィンドウを対象（なければ標準セットを開く）
+    let visible = uiState.windows.filter((w) => !w.minimized);
+    if (visible.length === 0) {
+      openWindow(app, 'org');
+      openWindow(app, 'demand');
+      visible = uiState.windows.filter((w) => !w.minimized);
+    }
+    visible.sort((a, b) => b.z - a.z);
+
+    if (mode === '2col') {
+      if (visible.length === 1) {
+        openWindow(app, visible[0].type === 'org' ? 'demand' : 'org');
+        visible = uiState.windows.filter((w) => !w.minimized).sort((a, b) => b.z - a.z);
+      }
+      const halfW = Math.floor((sw - pad * 3) / 2);
+      const fullH = sh - pad * 2;
+      setWinRect(visible[0], pad, pad, halfW, fullH);
+      setWinRect(visible[1], pad * 2 + halfW, pad, halfW, fullH);
+    } else if (mode === '3pane') {
+      if (visible.length < 2) openWindow(app, 'demand');
+      if (visible.length < 3) openWindow(app, 'stats');
+      visible = uiState.windows.filter((w) => !w.minimized);
+      // 組織図があれば左メインに優先配置
+      const orgIdx = visible.findIndex((w) => w.type === 'org');
+      if (orgIdx > 0) {
+        const tmp = visible[0];
+        visible[0] = visible[orgIdx];
+        visible[orgIdx] = tmp;
+      }
+      const leftW = Math.floor((sw - pad * 3) * 0.48);
+      const rightW = sw - pad * 3 - leftW;
+      const halfH = Math.floor((sh - pad * 3) / 2);
+      setWinRect(visible[0], pad, pad, leftW, sh - pad * 2);
+      if (visible[1]) setWinRect(visible[1], pad * 2 + leftW, pad, rightW, halfH);
+      if (visible[2]) setWinRect(visible[2], pad * 2 + leftW, pad * 2 + halfH, rightW, sh - pad * 3 - halfH);
+    }
+  }
+
+  function setWinRect(win, x, y, w, h) {
+    win.maximized = false;
+    win.minimized = false;
+    win.x = x;
+    win.y = y;
+    win.w = w;
+    win.h = h;
+    const el = document.getElementById(`dom-${win.id}`);
+    if (el) {
+      el.classList.remove('maximized', 'minimized');
+      el.style.left = `${x}px`;
+      el.style.top = `${y}px`;
+      el.style.width = `${w}px`;
+      el.style.height = `${h}px`;
+    }
+  }
+
+  function mountWindowDom(app, win) {
+    const stage = document.getElementById('desktop-stage');
+    if (!stage) return;
+    let el = document.getElementById(`dom-${win.id}`);
+    if (!el) {
+      el = document.createElement('section');
+      el.className = 'slg-window';
+      el.id = `dom-${win.id}`;
+      el.setAttribute('data-win-id', win.id);
+      el.innerHTML = `
+        <header class="win-titlebar" data-drag-win="${esc(win.id)}">
+          <span class="win-title-text" id="title-${esc(win.id)}">${esc(win.title)}</span>
+          <div class="win-controls">
+            <button class="win-ctrl-btn" data-action="win-min" data-win-id="${esc(win.id)}" title="最小化">_</button>
+            <button class="win-ctrl-btn" data-action="win-max" data-win-id="${esc(win.id)}" title="最大化/元に戻す">□</button>
+            <button class="win-ctrl-btn close" data-action="win-close" data-win-id="${esc(win.id)}" title="閉じる">✕</button>
+          </div>
+        </header>
+        <div class="win-body" id="body-${esc(win.id)}"></div>
+        <div class="win-resize-handle" data-resize-win="${esc(win.id)}"></div>
+      `;
+      stage.appendChild(el);
+    }
+    el.style.left = `${win.x}px`;
+    el.style.top = `${win.y}px`;
+    el.style.width = `${win.w}px`;
+    el.style.height = `${win.h}px`;
+    el.style.zIndex = String(win.z);
+    renderSingleWindow(app, win, false);
+  }
+
+  // ====== ビジュアル組織ツリーピッカー（プルダウン完全廃止！） ======
+  function renderVisualUnitPicker(org, opts) {
+    // opts: { pickedId, excludeIds, actionName, includeIdle, staffForFit, maxHeight }
+    const excludeSet = {};
+    (opts.excludeIds || []).forEach((id) => {
+      excludeSet[id] = true;
+    });
+    const topUnits = Models.getChildrenUnits(org, org.rootUnitId);
+    const search = (uiState.vtpSearch || '').trim().toLowerCase();
+
+    const deptPills =
+      `<button type="button" class="btn btn-sm ${uiState.vtpDeptFilter === 'all' ? 'btn-primary' : ''}" data-action="vtp-set-dept" data-dept="all">全庁</button>` +
+      topUnits
+        .map(
+          (tu) =>
+            `<button type="button" class="btn btn-sm ${uiState.vtpDeptFilter === tu.id ? 'btn-primary' : ''}" data-action="vtp-set-dept" data-dept="${esc(tu.id)}">${esc(tu.name)}</button>`
+        )
+        .join('');
+
+    const rows = [];
+    if (opts.includeIdle) {
+      const isPicked = opts.pickedId === '__idle__' || opts.pickedId === null;
+      rows.push(`
+        <div class="vtp-item ${isPicked ? 'picked' : ''}" data-action="${esc(opts.actionName)}" data-unit-id="__idle__">
+          <div><span class="lvl-tag" style="background:#f59e0b; color:#fff;">待機</span> <strong>人事待機枠（未配属プール）</strong></div>
+          <span style="font-size:11px; color:#64748b;">現在 ${org.idleStaffCount || 0}名</span>
+        </div>
+      `);
+    }
+
+    function walk(uId, depth, topAncestorId) {
+      const u = Models.getUnitById(org, uId);
+      if (!u) return;
+      if (u.parentId !== null && uiState.vtpDeptFilter !== 'all' && topAncestorId !== uiState.vtpDeptFilter) {
+        return;
+      }
+
+      if (!excludeSet[u.id] && !(opts.disallowRoot && u.parentId === null)) {
+        const domNames = (u.domains || [])
+          .map((d) => (Data.DOMAIN_MAP[d] ? Data.DOMAIN_MAP[d].shortName : ''))
+          .filter(Boolean)
+          .join('・');
+        const matchSearch =
+          !search ||
+          u.name.toLowerCase().indexOf(search) !== -1 ||
+          u.unitType.toLowerCase().indexOf(search) !== -1 ||
+          domNames.toLowerCase().indexOf(search) !== -1;
+
+        if (matchSearch) {
+          const agg = Models.getUnitAggregate(org, u.id);
+          const meta = Data.getUnitTypeMeta(u.unitType);
+          const indent = u.parentId === null ? '' : '&nbsp;'.repeat(Math.max(0, depth - 1) * 3) + '└ ';
+          const vacancy = (u.quota || 0) - agg.directHeadcount;
+          const vacBadge =
+            u.parentId === null
+              ? ''
+              : vacancy > 0
+              ? `<span style="color:#059669; font-weight:700;">空き${vacancy}</span>`
+              : `<span style="color:#64748b;">${agg.directHeadcount}/${u.quota}名</span>`;
+
+          let fitBadge = '';
+          if (opts.staffForFit && u.parentId !== null) {
+            const sc = Math.round(Models.scoreStaffForUnit(org, opts.staffForFit, u));
+            if (sc >= 95) fitBadge = '<span style="background:#dcfce7;color:#166534;padding:1px 5px;border-radius:4px;font-size:10.5px;font-weight:700;">★適性S</span>';
+            else if (sc >= 78) fitBadge = '<span style="background:#dbeafe;color:#1e40af;padding:1px 5px;border-radius:4px;font-size:10.5px;font-weight:700;">適性A</span>';
+          }
+
+          const isPicked = opts.pickedId === u.id;
+          rows.push(`
+            <div class="vtp-item ${isPicked ? 'picked' : ''}" data-action="${esc(opts.actionName)}" data-unit-id="${esc(u.id)}">
+              <div style="overflow:hidden; text-overflow:ellipsis;">
+                <span style="color:#94a3b8;">${indent}</span>
+                <span class="lvl-tag" style="background:${meta.color}; color:#fff; font-size:10px;">${esc(u.unitType)}</span>
+                <span>${esc(u.name)}</span>
+                ${domNames ? `<span style="color:#64748b; font-size:11px; margin-left:4px;">[${esc(domNames)}]</span>` : ''}
+              </div>
+              <div style="display:flex; align-items:center; gap:6px; flex-shrink:0; font-size:11px;">
+                ${fitBadge}
+                ${vacBadge}
+              </div>
+            </div>
+          `);
+        }
+      }
+
+      const ch = Models.getChildrenUnits(org, u.id);
+      for (let i = 0; i < ch.length; i++) {
+        const nextTop = u.parentId === null ? ch[i].id : topAncestorId;
+        walk(ch[i].id, depth + 1, nextTop);
+      }
+    }
+
+    walk(org.rootUnitId, 0, null);
+
+    return `
+      <div class="visual-tree-picker">
+        <div style="display:flex; gap:6px; align-items:center; margin-bottom:5px; flex-wrap:wrap;">
+          <input type="text" class="form-input vtp-search-input" style="max-width:190px; padding:3px 7px; font-size:11.5px;" placeholder="🔍 部署名・業務名で検索..." value="${esc(uiState.vtpSearch)}">
+          <div style="display:flex; gap:3px; flex-wrap:wrap;">${deptPills}</div>
+        </div>
+        <div class="vtp-list" style="${opts.maxHeight ? `max-height:${opts.maxHeight}px;` : ''}">
+          ${rows.join('') || '<div style="padding:12px; color:#64748b; text-align:center;">該当する部署がありません</div>'}
+        </div>
+      </div>
+    `;
+  }
+
+  // ====== 上部バー・ドック描画 ======
   function renderChrome(app) {
     const state = app.state;
     if (!state) return;
@@ -69,7 +386,6 @@
     const era = Data.getEraForYear(state.date.year);
     const rootAgg = Models.getUnitAggregate(org, org.rootUnitId);
 
-    // 平均充足率と不足業務数カウント
     let fulfillSum = 0;
     let shortageDomains = 0;
     Data.DOMAINS.forEach((d) => {
@@ -79,603 +395,837 @@
       if (f < 85 || (ds && ds.assignedUnits === 0)) shortageDomains++;
     });
     const avgFulfill = Math.round(fulfillSum / Data.DOMAINS.length);
-
-    const dissatVal = org.dissatisfaction.toFixed(1);
-    const dissatClass = org.dissatisfaction < 22 ? 'val-good' : org.dissatisfaction < 48 ? 'val-warn' : 'val-bad';
-    const fulfillClass = avgFulfill >= 95 ? 'val-good' : avgFulfill >= 80 ? 'val-warn' : 'val-bad';
     const bal = org.finance.lastMonthlyBalance || 0;
-    const balClass = bal >= 0 ? 'val-good' : 'val-bad';
 
     const orgTabsHtml = state.organizations
       .map((o) => {
-        const isActive = o.id === org.id;
-        const pillClass = o.aiControlled ? 'ai' : 'player';
-        const pillText = o.aiControlled ? 'AI自動運営' : '直接指揮';
+        const active = o.id === org.id ? 'active' : '';
         return `
-          <button class="org-tab ${isActive ? 'active' : ''}" data-action="switch-org" data-org-id="${esc(o.id)}">
-            <span class="org-tab-icon">${o.icon}</span>
-            <div class="org-tab-info">
-              <div class="org-tab-title">
-                <span>${esc(o.name)}</span>
-                <span class="mode-pill ${pillClass}">${pillText}</span>
-              </div>
-              <div class="org-tab-meta">${esc(o.tierLabel)} ｜ 職員${o.staff.length}名 ｜ 不満 ${o.dissatisfaction.toFixed(0)}%</div>
-            </div>
+          <button class="org-tab ${active}" data-action="switch-org" data-org-id="${esc(o.id)}">
+            <span>${o.icon} ${esc(o.name)}</span>
+            <span style="opacity:0.8; font-size:11px;">(${o.staff.length.toLocaleString()}名${o.aiControlled ? '・AI' : ''})</span>
           </button>
         `;
       })
       .join('');
 
-    const eventBannersHtml = (state.activeEvents || [])
-      .map((ev) => {
-        const domTags = Object.keys(ev.multipliers || {})
-          .map((dId) => {
-            const d = Data.DOMAIN_MAP[dId];
-            return d ? `${d.shortName} ×${ev.multipliers[dId]}` : '';
-          })
-          .filter(Boolean)
-          .join(' / ');
-        return `
-          <div class="event-alert ${ev.severity === 'critical' ? 'critical' : ''}">
-            <div>
-              <div class="event-alert-title">🚨 発生中時事：${esc(ev.title)}（残り約 ${ev.remainingDays}日 ／ 需要影響: ${esc(domTags)}）</div>
-              <div class="event-alert-desc">${esc(ev.desc)} <strong>💡 ${esc(ev.hint)}</strong></div>
-            </div>
-            <button class="btn btn-sm" data-action="goto-tab" data-tab="demand">需要詳細を見る</button>
-          </div>
-        `;
-      })
-      .join('');
+    function isWinOpen(type) {
+      return uiState.windows.some((w) => w.type === type && !w.minimized);
+    }
 
-    const pauseActive = app.speed === 0 ? 'paused-active' : '';
+    const activeEvCount = (state.activeEvents || []).length;
 
     chromeEl.innerHTML = `
       <header class="top-header">
         <div class="brand-area">
-          <div>
-            <span class="brand-title">🏛️ 庁舎の系譜 ― 行政組織運営シミュレーション ―</span>
-            <span class="brand-sub">${state.gameMode === 'full_control' ? '国〜市町村・団体 全体統括モード' : '単一組織専任＋他機関AI運営モード'}</span>
-          </div>
-          <span class="era-badge" title="${esc(era.summary)}">時代：${esc(era.name)}</span>
+          <span class="brand-title">🏛️ 庁舎の系譜 v0.2</span>
+          <span class="era-badge" title="${esc(era.summary)}">${esc(era.name)}</span>
+          ${
+            activeEvCount > 0
+              ? `<button class="speed-btn paused-active" data-action="open-win" data-win-type="demand">🚨 緊急時事 ${activeEvCount}件進行中！</button>`
+              : ''
+          }
         </div>
 
         <div class="clock-controls">
           <span class="date-display">📅 ${esc(Models.formatDateFull(state.date))}</span>
-          <button class="speed-btn ${pauseActive}" data-action="set-speed" data-speed="0" title="スペースキーでも一時停止できます">⏸ 停止</button>
+          <button class="speed-btn ${app.speed === 0 ? 'paused-active' : ''}" data-action="set-speed" data-speed="0">⏸ 停止</button>
           <button class="speed-btn ${app.speed === 1 ? 'active' : ''}" data-action="set-speed" data-speed="1">▶ 1x</button>
           <button class="speed-btn ${app.speed === 2 ? 'active' : ''}" data-action="set-speed" data-speed="2">▶▶ 2x</button>
           <button class="speed-btn ${app.speed === 4 ? 'active' : ''}" data-action="set-speed" data-speed="4">⏩ 4x</button>
-          <button class="speed-btn" data-action="step-once" title="停止中に1日だけ進めます">＋1日</button>
+          <button class="speed-btn" data-action="step-once">＋1日</button>
         </div>
 
-        <div class="system-actions">
-          <label style="font-size:12px; display:flex; align-items:center; gap:4px; cursor:pointer; color:#cbd5e1; margin-right:4px;">
-            <input type="checkbox" data-action="toggle-pause-event" ${state.settings && state.settings.pauseOnEvent ? 'checked' : ''}>
-            有事自動停止
+        <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+          <label style="font-size:11.5px; display:flex; align-items:center; gap:3px; cursor:pointer; color:#cbd5e1;">
+            <input type="checkbox" data-action="toggle-pause-event" ${state.settings && state.settings.pauseOnEvent ? 'checked' : ''}>有事停止
           </label>
-          <button class="sys-btn" data-action="save-browser">💾 保存</button>
-          <button class="sys-btn" data-action="export-save">📥 ファイル出力</button>
-          <button class="sys-btn" data-action="import-save">📤 読込</button>
-          <button class="sys-btn" data-action="open-newgame">🆕 新規開始</button>
+          <button class="sys-btn" data-action="open-win" data-win-type="saveload">💾 保存・読込</button>
+          <button class="sys-btn" data-action="open-win" data-win-type="newgame">🆕 新規開始</button>
         </div>
       </header>
 
-      <div class="org-switcher-bar">
-        ${orgTabsHtml}
+      <div class="sub-bar">
+        <div class="org-tabs">${orgTabsHtml}</div>
+        <div class="kpi-inline">
+          <span>現員/定員: <strong>${org.staff.length.toLocaleString()}</strong>/${rootAgg.quota.toLocaleString()}名 ${org.idleStaffCount > 0 ? `<small class="val-warn">(待機${org.idleStaffCount})</small>` : ''}</span>
+          <span>充足率: <strong class="${avgFulfill >= 95 ? 'val-good' : avgFulfill >= 80 ? 'val-warn' : 'val-bad'}">${avgFulfill}%</strong></span>
+          <span>不満度: <strong class="${org.dissatisfaction < 22 ? 'val-good' : org.dissatisfaction < 48 ? 'val-warn' : 'val-bad'}">${org.dissatisfaction.toFixed(1)}%</strong></span>
+          <span>基金: <strong>${esc(Data.formatMoney(org.finance.fund))}</strong> <small class="${bal >= 0 ? 'val-good' : 'val-bad'}">(${bal >= 0 ? '+' : ''}${esc(Data.formatMoney(bal))}/月)</small></span>
+          <button class="sys-btn" data-action="toggle-org-ai">${org.aiControlled ? '🤖 AI運営中(直接指揮へ)' : '👤 直接指揮中(AI委任へ)'}</button>
+        </div>
       </div>
 
-      <div class="kpi-strip">
-        <div class="kpi-group">
-          <div class="kpi-item">
-            <span class="kpi-label">現在表示中の機関</span>
-            <span class="kpi-value">${org.icon} ${esc(org.name)}</span>
-          </div>
-          <div class="kpi-item">
-            <span class="kpi-label">現員 ／ 総定員（待機）</span>
-            <span class="kpi-value">${org.staff.length}名 ／ ${rootAgg.quota}名 <small style="color:#64748b;">(待機:${org.idleStaffCount || 0})</small></span>
-          </div>
-          <div class="kpi-item">
-            <span class="kpi-label">平均需要充足率</span>
-            <span class="kpi-value ${fulfillClass}">${avgFulfill}%</span>
-          </div>
-          <div class="kpi-item">
-            <span class="kpi-label">世間の不満度</span>
-            <span class="kpi-value ${dissatClass}">${dissatVal}%</span>
-          </div>
-          <div class="kpi-item">
-            <span class="kpi-label">行政信頼度</span>
-            <span class="kpi-value">${org.trustRating.toFixed(0)}%</span>
-          </div>
-          <div class="kpi-item">
-            <span class="kpi-label">財政基金残高（月次収支）</span>
-            <span class="kpi-value">${Math.round(org.finance.fund).toLocaleString()}万円 <small class="${balClass}">(${bal >= 0 ? '+' : ''}${bal.toLocaleString()}/月)</small></span>
-          </div>
-        </div>
-        <div>
-          <button class="btn btn-sm" data-action="toggle-org-ai">
-            ${org.aiControlled ? '👤 この組織を自分で直接指揮する' : '🤖 この組織をAI自動運営に委任'}
+      <div class="window-dock">
+        <div class="dock-launchers">
+          <span style="font-size:11px; color:#64748b; font-weight:700; margin-right:2px;">ウィンドウ同時展開：</span>
+          <button class="dock-btn ${isWinOpen('org') ? 'open' : ''}" data-action="open-win" data-win-type="org">🗂️ 組織図</button>
+          <button class="dock-btn ${isWinOpen('reorg') ? 'open' : ''}" data-action="open-win" data-win-type="reorg">🛠️ 部署改編・分割</button>
+          <button class="dock-btn ${isWinOpen('demand') ? 'open' : ''}" data-action="open-win" data-win-type="demand">
+            📊 需要・時事 ${shortageDomains > 0 ? `<span class="badge-count">${shortageDomains}</span>` : ''}
           </button>
+          <button class="dock-btn ${isWinOpen('stats') ? 'open' : ''}" data-action="open-win" data-win-type="stats">📈 予算・統計グラフ</button>
+          <button class="dock-btn ${isWinOpen('hr') ? 'open' : ''}" data-action="open-win" data-win-type="hr">👥 人事ボード・名簿</button>
+          <button class="dock-btn ${isWinOpen('positions') ? 'open' : ''}" data-action="open-win" data-win-type="positions">🎖️ 職制・独自職名</button>
+          <button class="dock-btn ${isWinOpen('policy') ? 'open' : ''}" data-action="open-win" data-win-type="policy">⚙️ 自動化・給与・福利</button>
+          <button class="dock-btn ${isWinOpen('archive') ? 'open' : ''}" data-action="open-win" data-win-type="archive">📜 組織改編史</button>
+        </div>
+        <div style="display:flex; gap:5px;">
+          <button class="btn btn-sm" data-action="tile-wins" data-mode="2col" title="開いているウィンドウを左右2画面に整列します">📐 左右2分割整列</button>
+          <button class="btn btn-sm" data-action="tile-wins" data-mode="3pane" title="左に組織図、右上下に分析・操作画面を3分割整列します">📐 3画面整列</button>
         </div>
       </div>
-
-      ${eventBannersHtml ? `<div class="event-banner-area">${eventBannersHtml}</div>` : ''}
-
-      <nav class="main-nav">
-        <button class="nav-tab ${uiState.activeTab === 'org' ? 'active' : ''}" data-action="goto-tab" data-tab="org">
-          🗂️ 組織図・分掌改編
-        </button>
-        <button class="nav-tab ${uiState.activeTab === 'demand' ? 'active' : ''}" data-action="goto-tab" data-tab="demand">
-          📊 世間需要・時事分析
-          ${shortageDomains > 0 ? `<span class="badge-count">${shortageDomains}</span>` : ''}
-        </button>
-        <button class="nav-tab ${uiState.activeTab === 'staff' ? 'active' : ''}" data-action="goto-tab" data-tab="staff">
-          👥 職員名簿・人事採用
-          ${org.idleStaffCount > 0 ? `<span class="badge-count" style="background:#d97706;">待機${org.idleStaffCount}</span>` : ''}
-        </button>
-        <button class="nav-tab ${uiState.activeTab === 'hr' ? 'active' : ''}" data-action="goto-tab" data-tab="hr">
-          💴 給与・福利厚生・財政
-        </button>
-        <button class="nav-tab ${uiState.activeTab === 'archive' ? 'active' : ''}" data-action="goto-tab" data-tab="archive">
-          📜 組織改編史・アーカイブ <small style="opacity:0.75;">(${org.history.length})</small>
-        </button>
-      </nav>
     `;
   }
 
-  // ====== タブ1：組織図ツリー＆右インスペクタ ======
-  function renderUnitTreeRecursive(org, unitId) {
-    const u = Models.getUnitById(org, unitId);
-    if (!u) return '';
-    const agg = Models.getUnitAggregate(org, unitId);
-    const children = Models.getChildrenUnits(org, unitId);
-    const isSelected = uiState.selectedUnitId === u.id;
-    const lvlLabel = org.levels[u.levelIndex] || '部署';
-    const diag = u.diagnostics || {};
+  // ====== 各ウィンドウの中身レンダラー ======
 
-    const domainChips = (u.domains || [])
-      .map((dId) => {
-        const d = Data.DOMAIN_MAP[dId];
-        if (!d) return '';
-        const st = org.domainStats[dId];
-        const f = st ? st.fulfillment : 100;
-        const isShort = f < 82;
-        return `<span class="domain-chip ${isShort ? 'shortage' : ''}">${esc(d.shortName)} ${f}%</span>`;
-      })
-      .join('');
+  // [1] 組織図ウィンドウ
+  function renderOrgWindowBody(state, org) {
+    ensureSelectedUnit(org);
+    const sel = Models.getUnitById(org, uiState.selectedUnitId) || Models.getUnitById(org, org.rootUnitId);
+    const selAgg = Models.getUnitAggregate(org, sel.id);
+    const selDiag = sel.diagnostics || {};
+    const filterTxt = (uiState.orgTreeFilter || '').trim().toLowerCase();
 
-    let quotaClass = '';
-    if (agg.quota > 0 && agg.headcount === 0) quotaClass = 'empty';
-    else if (agg.headcount < agg.quota) quotaClass = 'under';
+    function renderNode(uId) {
+      const u = Models.getUnitById(org, uId);
+      if (!u) return '';
+      const children = Models.getChildrenUnits(org, uId);
+      const agg = Models.getUnitAggregate(org, uId);
+      const meta = Data.getUnitTypeMeta(u.unitType);
+      const isSel = uiState.selectedUnitId === u.id;
+      const isCollapsed = Boolean(uiState.collapsedUnits[u.id]) && !filterTxt;
 
-    const effNote =
-      u.parentId !== null && (u.domains || []).length > 0 && diag.focusTag
-        ? `<span style="font-size:11px; color:#64748b;">効率:${diag.efficiencyPct}%</span>`
-        : '';
+      const domChips = (u.domains || [])
+        .map((dId) => {
+          const d = Data.DOMAIN_MAP[dId];
+          if (!d) return '';
+          const f = (org.domainStats[dId] && org.domainStats[dId].fulfillment) || 100;
+          return `<span class="domain-chip ${f < 82 ? 'shortage' : ''}">${esc(d.shortName)} ${f}%</span>`;
+        })
+        .join(' ');
 
-    const childrenHtml =
-      children.length > 0
-        ? `<div class="tree-children">${children.map((c) => renderUnitTreeRecursive(org, c.id)).join('')}</div>`
-        : '';
+      if (filterTxt && u.parentId !== null) {
+        const subIds = [u.id].concat(Models.getDescendantUnitIds(org, u.id));
+        const anyMatch = subIds.some((id) => {
+          const node = Models.getUnitById(org, id);
+          return node && (node.name.toLowerCase().indexOf(filterTxt) !== -1 || node.unitType.toLowerCase().indexOf(filterTxt) !== -1);
+        });
+        if (!anyMatch) return '';
+      }
+
+      const collapseBtn =
+        children.length > 0 && u.parentId !== null
+          ? `<button class="btn btn-sm" style="padding:0 5px; font-size:10px;" data-action="toggle-collapse-unit" data-unit-id="${esc(u.id)}">${isCollapsed ? `▶(${children.length})` : '▼'}</button>`
+          : '';
+
+      const qClass = agg.quota > 0 && agg.headcount === 0 ? 'empty' : agg.headcount < agg.quota * 0.85 ? 'under' : '';
+
+      return `
+        <div>
+          <div class="unit-node-card ${isSel ? 'selected' : ''}" style="border-left-color:${meta.color};" data-action="select-unit" data-unit-id="${esc(u.id)}">
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              ${collapseBtn}
+              <span class="lvl-tag" style="background:${meta.color}; color:#fff;">${esc(u.unitType)}</span>
+              <strong>${esc(u.name)}</strong>
+              ${domChips}
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <span class="quota-pill ${qClass}">${agg.headcount.toLocaleString()} / ${agg.quota.toLocaleString()}名</span>
+            </div>
+          </div>
+          ${
+            children.length > 0 && !isCollapsed
+              ? `<div class="tree-children">${children.map((c) => renderNode(c.id)).join('')}</div>`
+              : ''
+          }
+        </div>
+      `;
+    }
 
     return `
-      <div class="tree-branch">
-        <div class="unit-node-card lvl-${Math.min(4, u.levelIndex)} ${isSelected ? 'selected' : ''}" data-action="select-unit" data-unit-id="${esc(u.id)}">
-          <div class="unit-left">
-            <span class="lvl-tag">${esc(lvlLabel)}</span>
-            <span class="unit-name">${esc(u.name)}</span>
-            ${domainChips}
+      <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:8px 10px; margin-bottom:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div>
+            <span style="font-size:11px; color:#64748b;">選択中：${esc(Models.getUnitPathNames(org, sel.id))}</span>
+            <div style="font-size:14px; font-weight:700;">
+              <span class="lvl-tag">${esc(sel.unitType)}</span> ${esc(sel.name)}
+              <span style="font-size:12px; font-weight:600; color:#475569; margin-left:6px;">
+                (傘下計 ${selAgg.headcount}/${selAgg.quota}名 ｜ 直属 ${selAgg.directHeadcount}/${sel.quota || 0}名 ｜ 効率 ${selDiag.efficiencyPct || 100}%)
+              </span>
+            </div>
           </div>
-          <div class="unit-right">
-            ${effNote}
-            <span class="quota-pill ${quotaClass}">${agg.headcount} / ${agg.quota}名</span>
+          <div style="display:flex; gap:5px; flex-wrap:wrap;">
+            <button class="btn btn-sm btn-primary" data-action="open-reorg-for" data-reorg-tab="edit">✏️ 編集</button>
+            <button class="btn btn-sm btn-primary" data-action="open-reorg-for" data-reorg-tab="create">➕ 傘下新設</button>
+            <button class="btn btn-sm btn-primary" data-action="open-reorg-for" data-reorg-tab="split" ${sel.parentId === null ? 'disabled' : ''}>✂️ 分割</button>
+            <button class="btn btn-sm" data-action="open-reorg-for" data-reorg-tab="move" ${sel.parentId === null ? 'disabled' : ''}>🔀 移管</button>
+            <button class="btn btn-sm" data-action="open-reorg-for" data-reorg-tab="merge" ${sel.parentId === null ? 'disabled' : ''}>🔗 統合</button>
+            <button class="btn btn-sm" data-action="open-hr-source" data-unit-id="${esc(sel.id)}">👥 所属員・異動</button>
           </div>
         </div>
-        ${childrenHtml}
       </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+        <input type="text" class="form-input" id="org-tree-search" style="max-width:220px; padding:4px 8px; font-size:12px;" placeholder="🔍 部署名・区分名で絞込..." value="${esc(uiState.orgTreeFilter)}">
+        <div style="display:flex; gap:5px;">
+          <button class="btn btn-sm" data-action="expand-all-units">すべて展開</button>
+          <button class="btn btn-sm" data-action="collapse-bureaus">部局単位に折りたたむ</button>
+        </div>
+      </div>
+
+      <div>${renderNode(org.rootUnitId)}</div>
     `;
   }
 
-  function renderOrgTab(state, org) {
+  // [2] 部署改編・分割・新設エディタウィンドウ（非モーダル！組織図や需要グラフを見ながら操作可能！）
+  function renderReorgWindowBody(state, org) {
     ensureSelectedUnit(org);
-    const selUnit = Models.getUnitById(org, uiState.selectedUnitId) || Models.getUnitById(org, org.rootUnitId);
-    const selAgg = Models.getUnitAggregate(org, selUnit.id);
-    const selDiag = selUnit.diagnostics || {};
-    const isRoot = selUnit.parentId === null;
+    const unit = Models.getUnitById(org, uiState.selectedUnitId) || Models.getUnitById(org, org.rootUnitId);
+    const isRoot = unit.parentId === null;
     const canEdit = !org.aiControlled;
-    const maxLevel = org.levels.length - 1;
 
-    const directStaff = org.staff.filter((s) => s.unitId === selUnit.id);
-    const idleStaffBanner =
-      org.idleStaffCount > 0
-        ? `
-          <div style="background:#fffbeb; border:1px solid #f59e0b; border-radius:6px; padding:9px 12px; margin-bottom:12px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
-            <div>
-              <strong>📌 人事待機枠に未配属の職員が ${org.idleStaffCount}名 います</strong>
-              <div style="font-size:12px; color:#78350f;">廃止部署からの異動者や新規採用者を各係へ配属しましょう。</div>
+    const unitTypeOptions = (selectedVal) =>
+      Data.UNIT_TYPES.filter((t) => t.id !== 'root')
+        .map((t) => `<option value="${esc(t.label)}" ${selectedVal === t.label ? 'selected' : ''}>${esc(t.label)}</option>`)
+        .join('');
+
+    function domainChecks(inputName, selectedList) {
+      const set = {};
+      (selectedList || []).forEach((d) => {
+        set[d] = true;
+      });
+      return `
+        <div class="domain-check-grid">
+          ${Data.DOMAINS.map(
+            (d) => `
+              <label class="domain-check-item">
+                <input type="checkbox" name="${esc(inputName)}" value="${esc(d.id)}" ${set[d.id] ? 'checked' : ''}>
+                <span>${esc(d.shortName)}</span>
+              </label>
+            `
+          ).join('')}
+        </div>
+      `;
+    }
+
+    let formHtml = '';
+    const tab = uiState.reorgTab;
+
+    if (tab === 'edit') {
+      const isPreset = Data.UNIT_TYPES.some((t) => t.label === unit.unitType);
+      formHtml = `
+        <div class="form-group">
+          <label class="form-label">部署名</label>
+          <input type="text" class="form-input" id="reorg-edit-name" value="${esc(unit.name)}">
+        </div>
+        ${
+          !isRoot
+            ? `
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                <div class="form-group">
+                  <label class="form-label">部署区分（部の下に局なども自由）</label>
+                  <select class="form-select" id="reorg-edit-type">${unitTypeOptions(unit.unitType)}</select>
+                </div>
+                <div class="form-group">
+                  <label class="form-label">独自区分名（自由入力時はこちら優先）</label>
+                  <input type="text" class="form-input" id="reorg-edit-custom-type" value="${isPreset ? '' : esc(unit.unitType)}" placeholder="例: 対策群、院、グループ">
+                </div>
+              </div>
+              <div class="form-group">
+                <label class="form-label">直属定員枠（名）</label>
+                <input type="number" class="form-input" id="reorg-edit-quota" value="${unit.quota || 0}" min="0" max="250">
+              </div>
+              <div class="form-group">
+                <label class="form-label">所掌業務（1〜2分野に絞ると専任高効率）</label>
+                ${domainChecks('reorg-edit-domain', unit.domains)}
+              </div>
+            `
+            : ''
+        }
+        <div class="form-group">
+          <label class="form-label">改編理由メモ（年表・系譜に記録）</label>
+          <input type="text" class="form-input" id="reorg-edit-memo" placeholder="例：DX推進体制の強化に伴う改組">
+        </div>
+        <button class="btn btn-primary" data-action="exec-edit-unit" ${!canEdit ? 'disabled' : ''}>✅ この内容で改編決裁</button>
+      `;
+    } else if (tab === 'create') {
+      formHtml = `
+        <p style="margin-top:0; font-size:12px; color:#475569;">
+          現在選択中の「<strong>${esc(unit.name)}（${esc(unit.unitType)}）</strong>」の直下に新部署を設置します。部の下に「局」を置くことや、本庁直下に「特命係」を置くことも自由に可能です。
+        </p>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+          <div class="form-group">
+            <label class="form-label">新設部署の区分</label>
+            <select class="form-select" id="reorg-create-type">${unitTypeOptions('係')}</select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">または独自区分名を入力</label>
+            <input type="text" class="form-input" id="reorg-create-custom-type" placeholder="例: 特命班、対策本部">
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns:2fr 1fr; gap:8px;">
+          <div class="form-group">
+            <label class="form-label">新設する部署名</label>
+            <input type="text" class="form-input" id="reorg-create-name" placeholder="例: 感染症対策局、税務企画係...">
+          </div>
+          <div class="form-group">
+            <label class="form-label">定員枠（名）</label>
+            <input type="number" class="form-input" id="reorg-create-quota" value="14" min="0" max="200">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">所掌業務（中間管理部局の場合は未選択でもOK）</label>
+          ${domainChecks('reorg-create-domain', [])}
+        </div>
+        <div class="form-group">
+          <label class="form-label">改編理由メモ</label>
+          <input type="text" class="form-input" id="reorg-create-memo" placeholder="例：時事需要急増に対応する専門部署の新設">
+        </div>
+        <button class="btn btn-primary" data-action="exec-create-unit" ${!canEdit ? 'disabled' : ''}>➕ 傘下に新部署を発足</button>
+      `;
+    } else if (tab === 'split') {
+      if (isRoot) {
+        formHtml = '<div style="color:#64748b; padding:12px;">最上位機関自体は分割できません。組織図から部・局・課・係などを選択してください。</div>';
+      } else {
+        const curDomains = unit.domains || [];
+        const domHalfA = curDomains.length > 1 ? curDomains.slice(0, Math.ceil(curDomains.length / 2)) : curDomains;
+        const domHalfB = curDomains.length > 1 ? curDomains.slice(Math.ceil(curDomains.length / 2)) : curDomains;
+        const qA = Math.max(1, Math.ceil((unit.quota || 12) / 2));
+        const qB = Math.max(1, Math.floor((unit.quota || 12) / 2));
+        const childUnits = Models.getChildrenUnits(org, unit.id);
+
+        formHtml = `
+          <p style="margin-top:0; font-size:12px; color:#475569;">
+            「<strong>${esc(unit.name)}</strong>」（定員${unit.quota}名）を2つの部署に分割し、所属職員を業務適性に合わせて自動振り分けします。
+          </p>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            <div style="border:1px solid #cbd5e1; border-radius:6px; padding:8px; background:#f8fafc;">
+              <strong style="color:#1d4ed8; font-size:12px;">🅰️ 存続・改称側</strong>
+              <div class="form-group" style="margin-top:6px;">
+                <label class="form-label">部署名</label>
+                <input type="text" class="form-input" id="split-name-a" value="${esc(unit.name)}">
+              </div>
+              <div class="form-group">
+                <label class="form-label">区分 ／ 定員</label>
+                <div style="display:flex; gap:5px;">
+                  <select class="form-select" id="split-type-a">${unitTypeOptions(unit.unitType)}</select>
+                  <input type="number" class="form-input" id="split-quota-a" value="${qA}" min="0" max="200" style="width:80px;">
+                </div>
+              </div>
+              <label class="form-label">A側の所掌業務</label>
+              ${domainChecks('split-dom-a', domHalfA)}
             </div>
-            <div style="display:flex; gap:6px;">
-              ${canEdit ? `<button class="btn btn-primary btn-sm" data-action="auto-assign-idle">✨ 適材適所へ一括配属</button>` : ''}
-              <button class="btn btn-sm" data-action="goto-idle-staff">名簿で確認</button>
+
+            <div style="border:1px solid #93c5fd; border-radius:6px; padding:8px; background:#eff6ff;">
+              <strong style="color:#047857; font-size:12px;">🅱️ 分割独立（新設）側</strong>
+              <div class="form-group" style="margin-top:6px;">
+                <label class="form-label">新部署名</label>
+                <input type="text" class="form-input" id="split-name-b" placeholder="例: 第二${esc(unit.name)}">
+              </div>
+              <div class="form-group">
+                <label class="form-label">区分 ／ 定員</label>
+                <div style="display:flex; gap:5px;">
+                  <select class="form-select" id="split-type-b">${unitTypeOptions(unit.unitType)}</select>
+                  <input type="number" class="form-input" id="split-quota-b" value="${qB}" min="0" max="200" style="width:80px;">
+                </div>
+              </div>
+              <label class="form-label">B側の所掌業務</label>
+              ${domainChecks('split-dom-b', domHalfB)}
             </div>
           </div>
-        `
-        : '';
 
-    const aiNotice = org.aiControlled
-      ? `
-        <div style="background:#f1f5f9; border:1px solid #94a3b8; border-radius:6px; padding:9px 12px; margin-bottom:12px; font-size:12.5px;">
-          🤖 <strong>現在この組織はAIが自動運営しています。</strong> 組織図や改編履歴を自由に閲覧できます。自分で直接改編したい場合は右上の「自分で直接指揮する」を押してください。
-        </div>
-      `
-      : '';
-
-    const staffRowsHtml =
-      directStaff.length === 0
-        ? `<div style="font-size:12px; color:#64748b; padding:8px 0;">${
-            Models.getChildrenUnits(org, selUnit.id).length > 0
-              ? '（中間統括部署のため、職員は傘下の各課・係に所属しています）'
-              : '直属の職員が配置されていません。待機職員や他部署から異動させてください。'
-          }</div>`
-        : directStaff
-            .map((st) => {
-              const rank = Data.RANKS[st.rankIndex] || Data.RANKS[0];
-              const jt = Data.JOB_TYPE_MAP[st.jobType];
-              const qualText = st.qualifications
-                .map((q) => (Data.QUAL_MAP[q] ? Data.QUAL_MAP[q].name : ''))
-                .filter(Boolean)
-                .join('・');
-              return `
-                <div class="mini-staff-row">
-                  <div>
-                    <strong><a href="#" data-action="open-staff-modal" data-staff-id="${esc(st.id)}" style="color:#1d4ed8; text-decoration:none;">${esc(st.name)}</a></strong>
-                    <span style="color:#64748b;">(${st.age}歳・${esc(rank.name)})</span>
-                    <div style="font-size:11px; color:#475569;">
-                      [${esc(jt.short)}] 実${st.stats.clerical}/専${st.stats.expertise} ｜ 疲労:${st.fatigue}
-                      ${qualText ? `｜ 🎓${esc(qualText)}` : ''}
-                    </div>
-                  </div>
-                  <div style="display:flex; gap:4px;">
-                    <button class="btn btn-sm" data-action="open-staff-modal" data-staff-id="${esc(st.id)}">詳細・異動</button>
+          ${
+            childUnits.length > 0
+              ? `
+                <div class="form-group" style="margin-top:8px;">
+                  <label class="form-label">傘下にある子部署のうち、B側へ移す部署を選択</label>
+                  <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                    ${childUnits
+                      .map(
+                        (ch, idx) => `
+                          <label class="domain-check-item">
+                            <input type="checkbox" name="split-move-child" value="${esc(ch.id)}" ${idx >= Math.ceil(childUnits.length / 2) ? 'checked' : ''}>
+                            <span>${esc(ch.name)}</span>
+                          </label>
+                        `
+                      )
+                      .join('')}
                   </div>
                 </div>
-              `;
-            })
-            .join('');
+              `
+              : ''
+          }
 
-    const lineageHtml = (selUnit.lineage || [])
-      .slice()
-      .reverse()
+          <div class="form-group" style="margin-top:8px;">
+            <label style="font-size:12px; cursor:pointer; display:flex; align-items:center; gap:5px;">
+              <input type="checkbox" id="split-place-under-a">
+              B側を同格並列ではなく、A側の直下（内部組織）として分離設置する
+            </label>
+          </div>
+          <div class="form-group">
+            <label class="form-label">分割理由メモ</label>
+            <input type="text" class="form-input" id="split-memo" placeholder="例：肥大化した業務の専門分化による効率化">
+          </div>
+          <button class="btn btn-primary" data-action="exec-split-unit" ${!canEdit ? 'disabled' : ''}>✂️ 2部署へ分割を実行</button>
+        `;
+      }
+    } else if (tab === 'move') {
+      if (isRoot) {
+        formHtml = '<div style="color:#64748b; padding:12px;">最上位機関自体は移管できません。</div>';
+      } else {
+        const exclude = [unit.id].concat(Models.getDescendantUnitIds(org, unit.id));
+        if (!uiState.pickedMoveParentId || exclude.indexOf(uiState.pickedMoveParentId) !== -1) {
+          uiState.pickedMoveParentId = unit.parentId;
+        }
+        formHtml = `
+          <p style="margin-top:0; font-size:12px; color:#475569;">
+            「<strong>${esc(unit.name)}（${esc(unit.unitType)}）</strong>」の新しい移管先（親部署）を下の組織ツリーからクリックして選択してください（階層制限はありません）。
+          </p>
+          ${renderVisualUnitPicker(org, {
+            pickedId: uiState.pickedMoveParentId,
+            excludeIds: exclude,
+            actionName: 'pick-move-parent',
+            maxHeight: 230
+          })}
+          <div class="form-group" style="margin-top:8px;">
+            <label class="form-label">移管理由メモ</label>
+            <input type="text" class="form-input" id="reorg-move-memo" placeholder="例：総務部の下に税務局として再配置">
+          </div>
+          <button class="btn btn-primary" data-action="exec-move-unit" ${!canEdit ? 'disabled' : ''}>🔀 選択した親部署の下へ移管</button>
+        `;
+      }
+    } else if (tab === 'merge') {
+      if (isRoot) {
+        formHtml = '<div style="color:#64748b; padding:12px;">最上位機関自体は統合できません。</div>';
+      } else {
+        const exclude = [org.rootUnitId, unit.id].concat(Models.getDescendantUnitIds(org, unit.id));
+        org.units.forEach((u) => {
+          if (Models.getDescendantUnitIds(org, u.id).indexOf(unit.id) !== -1) exclude.push(u.id);
+        });
+        formHtml = `
+          <p style="margin-top:0; font-size:12px; color:#475569;">
+            「<strong>${esc(unit.name)}</strong>」に吸収統合する相手部署を下のツリーからクリックして選択してください。
+          </p>
+          ${renderVisualUnitPicker(org, {
+            pickedId: uiState.pickedMergeTargetId,
+            excludeIds: exclude,
+            disallowRoot: true,
+            actionName: 'pick-merge-target',
+            maxHeight: 190
+          })}
+          <div style="display:grid; grid-template-columns:2fr 1fr; gap:8px; margin-top:8px;">
+            <div class="form-group">
+              <label class="form-label">統合後の部署名</label>
+              <input type="text" class="form-input" id="reorg-merge-name" value="${esc(unit.name)}">
+            </div>
+            <div class="form-group">
+              <label class="form-label">統合後の区分</label>
+              <select class="form-select" id="reorg-merge-type">${unitTypeOptions(unit.unitType)}</select>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">統合理由メモ</label>
+            <input type="text" class="form-input" id="reorg-merge-memo" placeholder="例：行革による関連部署のワンストップ統合">
+          </div>
+          <button class="btn btn-primary" data-action="exec-merge-unit" ${!canEdit || !uiState.pickedMergeTargetId ? 'disabled' : ''}>🔗 2部署を統合する</button>
+        `;
+      }
+    } else if (tab === 'abolish') {
+      if (isRoot) {
+        formHtml = '<div style="color:#64748b; padding:12px;">最上位機関自体は廃止できません。</div>';
+      } else {
+        const agg = Models.getUnitAggregate(org, unit.id);
+        const subCnt = Models.getDescendantUnitIds(org, unit.id).length;
+        const lineageHtml = (unit.lineage || [])
+          .map((l) => `<div style="font-size:11.5px;">・<strong>${esc(l.dateStr)}</strong> ${esc(l.text)}</div>`)
+          .join('');
+        formHtml = `
+          <div style="background:#fef2f2; border:1px solid #fca5a5; border-radius:6px; padding:10px; margin-bottom:10px; font-size:12px;">
+            <strong>🗑️ 「${esc(unit.name)}」${subCnt > 0 ? `（ほか傘下${subCnt}部署）` : ''}を廃止します</strong>
+            <div style="margin-top:4px; color:#475569;">
+              所属職員 <strong>${agg.headcount}名</strong> は解雇されず、${org.automation.autoStaffAssign ? '自動配置設定により他部署の欠員へ即時再配置されます。' : '人事待機枠へ移ります。'}
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">廃止理由メモ</label>
+            <input type="text" class="form-input" id="reorg-abolish-memo" placeholder="例：緊急対策完了に伴う発展的解消">
+          </div>
+          <button class="btn btn-danger" data-action="exec-abolish-unit" ${!canEdit ? 'disabled' : ''}>🗑️ この部署を廃止する</button>
+          <hr style="border:none; border-top:1px solid #e2e8f0; margin:12px 0;">
+          <strong style="font-size:12px;">📜 この部署の系譜履歴</strong>
+          <div style="margin-top:5px;">${lineageHtml}</div>
+        `;
+      }
+    }
+
+    return `
+      <div style="font-size:12px; margin-bottom:8px; padding:5px 8px; background:#eff6ff; border-radius:5px; border:1px solid #bfdbfe;">
+        編集対象：<strong>[${esc(unit.unitType)}] ${esc(Models.getUnitPathNames(org, unit.id))}</strong>
+        <span style="color:#64748b; font-size:11px;">（組織図ウィンドウで別部署をクリックすると連動して切り替わります）</span>
+      </div>
+      <div class="sub-tabs">
+        <button class="btn btn-sm ${tab === 'edit' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="edit">✏️ 編集・区分変更</button>
+        <button class="btn btn-sm ${tab === 'create' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="create">➕ 傘下新設</button>
+        <button class="btn btn-sm ${tab === 'split' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="split">✂️ 2部署へ分割</button>
+        <button class="btn btn-sm ${tab === 'move' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="move">🔀 上位移管</button>
+        <button class="btn btn-sm ${tab === 'merge' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="merge">🔗 統合</button>
+        <button class="btn btn-sm ${tab === 'abolish' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="abolish">🗑️ 廃止・系譜</button>
+      </div>
+      ${formHtml}
+    `;
+  }
+
+  // [3] 世間需要・時事分析ウィンドウ
+  function renderDemandWindowBody(state, org) {
+    const eventsHtml = (state.activeEvents || [])
       .map(
-        (item) => `
-          <div class="lineage-item">
-            <span class="lineage-date">${esc(item.dateStr)}</span>
-            <span>${esc(item.text)}</span>
+        (ev) => `
+          <div style="background:#fef2f2; border:1px solid #fca5a5; border-left:4px solid #dc2626; border-radius:5px; padding:7px 10px; margin-bottom:8px; font-size:12px;">
+            <strong>🚨 ${esc(ev.title)}（残り ${ev.remainingDays}日）</strong>
+            <div style="color:#475569; margin-top:2px;">${esc(ev.desc)} <strong>💡 ${esc(ev.hint)}</strong></div>
           </div>
         `
       )
       .join('');
 
-    const siloPct = Math.round((org.siloMult || 1) * 100);
-    const dxPct = Math.round((org.dxOrgBonus || 1) * 100);
-
-    return `
-      ${aiNotice}
-      ${idleStaffBanner}
-      <div class="org-layout">
-        <div class="panel-card">
-          <div class="panel-header">
-            <h2 class="panel-title">🗂️ ${esc(org.name)} 現行組織図ツリー</h2>
-            <div style="font-size:12px; color:#475569;">
-              階層構造：<strong>${org.levels.map(esc).join(' › ')}</strong> ｜
-              組織調整効率：<strong>${siloPct}%</strong> ｜ DX事務補正：<strong>${dxPct}%</strong>
-            </div>
-          </div>
-          <div class="panel-body org-tree-root">
-            ${renderUnitTreeRecursive(org, org.rootUnitId)}
-          </div>
-        </div>
-
-        <div class="panel-card inspector-sticky">
-          <div class="panel-header">
-            <div>
-              <div class="inspector-path">${esc(Models.getUnitPathNames(org, selUnit.id))}</div>
-              <h3 class="panel-title">
-                <span class="lvl-tag">${esc(org.levels[selUnit.levelIndex] || '部署')}</span>
-                ${esc(selUnit.name)}
-              </h3>
-            </div>
-            <span style="font-size:11px; color:#64748b;">設置：${esc(selUnit.foundedDate)}</span>
-          </div>
-          <div class="panel-body">
-            <div class="diag-grid">
-              <div class="diag-box">
-                <div class="diag-box-label">現員 / 定員(傘下含)</div>
-                <div class="diag-box-val">${selAgg.headcount} / ${selAgg.quota}名</div>
-              </div>
-              <div class="diag-box">
-                <div class="diag-box-label">部署実効効率</div>
-                <div class="diag-box-val">${selDiag.efficiencyPct || 100}%</div>
-              </div>
-              <div class="diag-box">
-                <div class="diag-box-label">習熟度 / 平均疲労</div>
-                <div class="diag-box-val">${selDiag.avgFamiliarity || '-'} / ${selDiag.avgFatigue || '-'}</div>
-              </div>
-            </div>
-
-            <div style="font-size:12px; margin-bottom:8px;">
-              <strong>所掌業務：</strong>
-              ${
-                (selUnit.domains || []).length > 0
-                  ? selUnit.domains
-                      .map((id) => (Data.DOMAIN_MAP[id] ? `<span class="domain-chip">${esc(Data.DOMAIN_MAP[id].name)}</span>` : ''))
-                      .join(' ')
-                  : '<span style="color:#64748b;">なし（上位統括部署、または未割当）</span>'
-              }
-              ${
-                (selUnit.domains || []).length >= 3
-                  ? '<div style="color:#b45309; font-size:11.5px; margin-top:4px;">⚠️ 1部署の担当業務が多いため分散ロスが発生しています。係の分割・新設が有効です。</div>'
-                  : ''
-              }
-            </div>
-
-            <div class="reorg-btn-grid">
-              <button class="btn btn-primary" data-action="modal-create-unit" ${!canEdit || selUnit.levelIndex >= maxLevel ? 'disabled' : ''}>
-                ➕ 傘下に新部署設置
-              </button>
-              <button class="btn" data-action="modal-edit-unit" ${!canEdit ? 'disabled' : ''}>
-                ✏️ 名称・定員・業務編集
-              </button>
-              <button class="btn" data-action="modal-level-unit" data-dir="promote" ${!canEdit || isRoot || selUnit.levelIndex <= 1 ? 'disabled' : ''}>
-                ⬆️ 1階層へ昇格(格上げ)
-              </button>
-              <button class="btn" data-action="modal-level-unit" data-dir="demote" ${!canEdit || isRoot || selUnit.levelIndex >= maxLevel ? 'disabled' : ''}>
-                ⬇️ 1階層へ格下げ
-              </button>
-              <button class="btn" data-action="modal-move-unit" ${!canEdit || isRoot ? 'disabled' : ''}>
-                🔀 上位部署を移管
-              </button>
-              <button class="btn" data-action="modal-merge-unit" ${!canEdit || isRoot ? 'disabled' : ''}>
-                🔗 他部署と統合(合併)
-              </button>
-              <button class="btn" data-action="modal-assign-here" ${!canEdit || isRoot ? 'disabled' : ''}>
-                👤 ここへ職員を呼ぶ
-              </button>
-              <button class="btn btn-danger" data-action="modal-abolish-unit" ${!canEdit || isRoot ? 'disabled' : ''}>
-                🗑️ この部署を廃止
-              </button>
-            </div>
-
-            <hr style="border:none; border-top:1px solid #e2e8f0; margin:12px 0;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-              <strong style="font-size:12.5px;">👥 直属配置メンバー（${directStaff.length}名）</strong>
-              ${
-                !isRoot && directStaff.length > 0 && !selDiag.hasLeader
-                  ? '<span style="font-size:11px; color:#b45309;">⚠️ 係長級以上が不在 (-7%)</span>'
-                  : ''
-              }
-            </div>
-            <div class="mini-staff-list">
-              ${staffRowsHtml}
-            </div>
-
-            <hr style="border:none; border-top:1px solid #e2e8f0; margin:12px 0;">
-            <strong style="font-size:12.5px; display:block; margin-bottom:6px;">📜 この部署の系譜・変遷履歴</strong>
-            <div class="lineage-list">
-              ${lineageHtml}
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  // ====== タブ2：世間需要・時事分析 ======
-  function renderDemandTab(state, org) {
-    const era = Data.getEraForYear(state.date.year);
-    const inter = state.interGovEffects || {};
-    const unassigned = Data.DOMAINS.filter((d) => (org.domainStats[d.id] ? org.domainStats[d.id].assignedUnits === 0 : false));
-
-    const blankWarningHtml =
-      unassigned.length > 0
-        ? `
-          <div class="event-alert critical" style="margin-bottom:14px;">
-            <div>
-              <div class="event-alert-title">⚠️ 所掌部署が存在しない「空白の行政業務」があります！</div>
-              <div class="event-alert-desc">
-                現在、<strong>${unassigned.map((d) => d.name).join('、')}</strong> を担当する係・課が1つもありません（供給力0・不満急増中）。組織図から係の新設または業務割当を行ってください。
-              </div>
-            </div>
-            <button class="btn btn-sm btn-primary" data-action="goto-tab" data-tab="org">組織図で割り当てる</button>
-          </div>
-        `
-        : '';
-
-    const rowsHtml = Data.DOMAINS.map((d) => {
+    const rows = Data.DOMAINS.map((d) => {
       const st = org.domainStats[d.id] || { demand: 0, capacity: 0, fulfillment: 100, backlog: 0 };
       const f = st.fulfillment;
       const barColor = f >= 98 ? '#059669' : f >= 80 ? '#d97706' : '#dc2626';
       const barWidth = Math.min(100, Math.round((st.capacity / Math.max(1, st.demand * 1.25)) * 100));
-      const demandMarker = Math.min(100, Math.round((st.demand / Math.max(1, st.demand * 1.25)) * 100));
-
-      const handlingUnits = org.units.filter((u) => u.domains && u.domains.indexOf(d.id) !== -1);
-      const unitLinks =
-        handlingUnits.length > 0
-          ? handlingUnits
+      const handling = org.units.filter((u) => u.domains && u.domains.indexOf(d.id) !== -1);
+      const unitBtns =
+        handling.length > 0
+          ? handling
+              .slice(0, 3)
               .map(
                 (u) =>
-                  `<button class="btn btn-sm" style="padding:2px 7px; font-size:11px;" data-action="jump-to-unit" data-unit-id="${esc(u.id)}">${esc(u.name)}</button>`
+                  `<button class="btn btn-sm" style="padding:1px 5px; font-size:10.5px;" data-action="focus-unit-in-org" data-unit-id="${esc(u.id)}">${esc(u.name)}</button>`
               )
-              .join(' ')
-          : '<span style="color:#dc2626; font-weight:700; font-size:12px;">⚠️ 未割当（0部署）</span>';
-
-      const dupNote =
-        handlingUnits.length >= 3
-          ? `<span style="font-size:11px; color:#b45309; display:block;">※${handlingUnits.length}部署重複（二重行政ロス）</span>`
-          : '';
-
-      // イベントによる倍率表示
-      let evMult = 1.0;
-      (state.activeEvents || []).forEach((ev) => {
-        if (ev.multipliers && ev.multipliers[d.id]) evMult *= ev.multipliers[d.id];
-      });
-      const evBadge =
-        evMult > 1.02
-          ? `<span style="background:#fee2e2; color:#b91c1c; font-size:10.5px; font-weight:700; padding:1px 5px; border-radius:4px; margin-left:4px;">時事×${evMult.toFixed(2)}</span>`
-          : '';
+              .join(' ') + (handling.length > 3 ? `<small>+${handling.length - 3}</small>` : '')
+          : '<span class="surface-bad" style="font-weight:700;">⚠️ 未割当</span>';
 
       return `
         <tr>
-          <td><span style="font-size:11px; color:#64748b;">${esc(d.category)}</span></td>
-          <td>
-            <strong>${esc(d.name)}</strong>${evBadge}
-            <div style="font-size:11px; color:#64748b;">${esc(d.desc)}</div>
-          </td>
-          <td>${unitLinks}${dupNote}</td>
-          <td style="min-width:190px;">
-            <div style="display:flex; justify-content:space-between; font-size:11.5px; margin-bottom:3px;">
-              <span>供給 <strong>${st.capacity}</strong></span>
-              <span>需要 <strong>${st.demand}</strong></span>
+          <td><strong>${esc(d.shortName)}</strong></td>
+          <td>${unitBtns}</td>
+          <td style="min-width:145px;">
+            <div style="display:flex; justify-content:space-between; font-size:11px;">
+              <span>供給 ${st.capacity.toLocaleString()}</span>
+              <span>需要 ${st.demand.toLocaleString()}</span>
             </div>
-            <div class="progress-track" title="縦線が現在の需要ライン（80%位置）です">
+            <div class="progress-track">
               <div class="progress-fill" style="width:${barWidth}%; background:${barColor};"></div>
-              <div style="position:absolute; top:0; bottom:0; left:${demandMarker}%; width:2px; background:#0f172a;"></div>
+              <div style="position:absolute; top:0; bottom:0; left:80%; width:2px; background:#0f172a;"></div>
             </div>
           </td>
-          <td>
-            <strong class="${f >= 98 ? 'val-good' : f >= 80 ? 'val-warn' : 'val-bad'}">${f}%</strong>
-          </td>
-          <td>
-            ${st.backlog > 0 ? `<span class="val-bad" style="font-weight:700;">${st.backlog.toFixed(1)}</span>` : '<span style="color:#94a3b8;">0</span>'}
-          </td>
+          <td><strong class="${f >= 98 ? 'surface-good' : f >= 80 ? 'surface-warn' : 'surface-bad'}">${f}%</strong></td>
+          <td>${st.backlog > 0 ? `<strong class="surface-bad">${st.backlog.toFixed(0)}</strong>` : '0'}</td>
         </tr>
       `;
     }).join('');
 
     return `
-      ${blankWarningHtml}
-      <div class="panel-card" style="margin-bottom:14px;">
-        <div class="panel-header">
-          <h2 class="panel-title">🌏 時代潮流と国・都道府県・市町村間の連携状況</h2>
-          <button class="btn btn-sm" data-action="force-random-event" title="組織の耐久テスト用に今すぐ時事イベントを1件発生させます">
-            🎲 時事イベントを今すぐ発生させる（テスト）
-          </button>
-        </div>
-        <div class="panel-body" style="display:flex; gap:20px; flex-wrap:wrap; justify-content:space-between;">
-          <div style="flex:2; min-width:280px;">
-            <strong>現在の時代：${esc(era.name)}（${era.startYear}年〜）</strong>
-            <p style="margin:4px 0 0 0; font-size:12.5px; color:#475569;">${esc(era.summary)}</p>
-          </div>
-          <div style="flex:1; min-width:250px; background:#f8fafc; padding:8px 12px; border-radius:6px; border:1px solid #e2e8f0; font-size:12px;">
-            <div>🏛️ 国の交付金・財源支援補正：<strong>${Math.round((inter.nationalGrantMult || 1) * 100)}%</strong></div>
-            <div>💻 全国標準化・制度支援補正：<strong>${Math.round((inter.nationalPolicyEff || 1) * 100)}%</strong></div>
-            <div>🏢 広域医療・防災バックアップ：<strong>${Math.round((inter.prefRegionalSupport || 1) * 100)}%</strong></div>
-          </div>
-        </div>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <span style="font-size:12px; color:#475569;">バー黒線＝100%充足ライン。部署名クリックで組織図の該当部署を選択します。</span>
+        <button class="btn btn-sm" data-action="force-random-event">🎲 テスト時事発生</button>
       </div>
-
-      <div class="panel-card">
-        <div class="panel-header">
-          <h2 class="panel-title">📊 ${esc(org.name)} ― 16分野の世間需要 vs 行政処理能力</h2>
-          <span style="font-size:12px; color:#64748b;">バー上の黒縦線＝必要需要水準（100%ライン）。下回ると未処理残務と世間の不満度が蓄積します。</span>
-        </div>
-        <div style="overflow-x:auto;">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>区分</th>
-                <th>行政分野・効果</th>
-                <th>現在の所掌部署（クリックで移動）</th>
-                <th>供給能力 ／ 世間需要</th>
-                <th>充足率</th>
-                <th>未処理残務</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${rowsHtml}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      ${eventsHtml}
+      <table class="data-table">
+        <thead>
+          <tr><th>業務分野</th><th>所掌部署</th><th>供給能力 ／ 需要</th><th>充足率</th><th>残務</th></tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
     `;
   }
 
-  // ====== タブ3：職員名簿・人事採用 ======
-  function renderStaffTab(state, org) {
+  // [4] 予算・人員 統計グラフ分析ウィンドウ（円グラフ・棒グラフ・ピラミッド・折れ線）
+  function renderStatsWindowBody(state, org) {
+    const sub = uiState.statsSubTab;
+    let content = '';
+    if (sub === 'budget') {
+      content = `
+        <strong style="font-size:13px; display:block; margin-bottom:8px;">💰 月次歳出予算構成（円グラフ）</strong>
+        ${Charts.renderBudgetBreakdownHtml(state, org)}
+        <hr style="border:none; border-top:1px solid #e2e8f0; margin:14px 0;">
+        <strong style="font-size:13px; display:block; margin-bottom:8px;">🏢 直轄部局別の人員規模・人件費比較（横棒グラフ）</strong>
+        ${Charts.renderDepartmentBarsHtml(org)}
+      `;
+    } else if (sub === 'workforce') {
+      content = Charts.renderWorkforceStructureHtml(org);
+    } else {
+      content = Charts.renderMetricsLineChartSvg(org.metricsHistory);
+    }
+
+    return `
+      <div class="sub-tabs">
+        <button class="btn btn-sm ${sub === 'budget' ? 'btn-primary' : ''}" data-action="set-stats-sub" data-sub="budget">💰 予算円グラフ・部局別棒グラフ</button>
+        <button class="btn btn-sm ${sub === 'workforce' ? 'btn-primary' : ''}" data-action="set-stats-sub" data-sub="workforce">📐 1〜10級ピラミッド・職種・年齢</button>
+        <button class="btn btn-sm ${sub === 'trend' ? 'btn-primary' : ''}" data-action="set-stats-sub" data-sub="trend">📉 長期運営推移グラフ</button>
+      </div>
+      ${content}
+    `;
+  }
+
+  // [5] 人事異動ボード（2ペイン直感ツリー選択！）＆ 高速ページング名簿ウィンドウ
+  function renderHrWindowBody(state, org) {
+    const sub = uiState.hrSubTab;
     const canEdit = !org.aiControlled;
-    const search = (uiState.staffSearch || '').trim().toLowerCase();
+    let body = '';
 
-    let list = org.staff.filter((st) => {
-      if (uiState.staffFilterUnit === '__idle__' && st.unitId !== null) return false;
-      if (uiState.staffFilterUnit !== 'all' && uiState.staffFilterUnit !== '__idle__' && st.unitId !== uiState.staffFilterUnit) {
-        return false;
-      }
-      if (uiState.staffFilterJob !== 'all' && st.jobType !== uiState.staffFilterJob) return false;
-      if (search) {
-        const qualNames = st.qualifications.map((q) => (Data.QUAL_MAP[q] ? Data.QUAL_MAP[q].name : '')).join(' ');
-        const hay = `${st.name} ${st.education} ${qualNames}`.toLowerCase();
-        if (hay.indexOf(search) === -1) return false;
-      }
-      return true;
+    if (sub === 'board') {
+      const srcId = uiState.boardSourceUnitId;
+      const srcMembers = org.staff.filter((s) => (srcId === '__idle__' ? s.unitId === null : s.unitId === srcId));
+      const checkedIds = Object.keys(uiState.boardSelectedStaffIds).filter((id) => uiState.boardSelectedStaffIds[id]);
+      const sampleStaff = checkedIds.length > 0 ? org.staff.find((s) => s.id === checkedIds[0]) : srcMembers[0];
+
+      const memberListHtml = srcMembers
+        .slice(0, 120)
+        .map((st) => {
+          const pos = Models.getPositionById(org, st.positionId);
+          const jt = Data.JOB_TYPE_MAP[st.jobType];
+          const checked = Boolean(uiState.boardSelectedStaffIds[st.id]);
+          return `
+            <div style="display:flex; align-items:center; justify-content:space-between; padding:4px 6px; border-bottom:1px solid #f1f5f9; font-size:11.5px;">
+              <label style="display:flex; align-items:center; gap:6px; cursor:pointer; flex:1;">
+                <input type="checkbox" class="board-staff-chk" value="${esc(st.id)}" ${checked ? 'checked' : ''}>
+                <span><strong>${esc(st.name)}</strong> (${st.age})</span>
+                <span class="lvl-tag" style="font-size:10px;">${esc(pos ? pos.name : '')}</span>
+                <span style="color:${jt.color}; font-weight:700;">${esc(jt.short)}</span>
+                ${st.lockedUnit ? '<span title="自動異動ロック中">📌</span>' : ''}
+              </label>
+              <button class="btn btn-sm" style="padding:1px 5px;" data-action="open-staff-card" data-staff-id="${esc(st.id)}">🪪</button>
+            </div>
+          `;
+        })
+        .join('');
+
+      const destName =
+        uiState.boardDestUnitId === '__idle__'
+          ? '人事待機枠'
+          : uiState.boardDestUnitId
+          ? Models.getUnitNameById(org, uiState.boardDestUnitId)
+          : '（右ツリーから異動先をクリック選択）';
+
+      body = `
+        <div class="transfer-board-grid">
+          <div>
+            <strong style="font-size:12.5px; display:block; margin-bottom:4px;">① 送り出し元部署をクリック選択</strong>
+            ${renderVisualUnitPicker(org, {
+              pickedId: srcId,
+              includeIdle: true,
+              disallowRoot: false,
+              actionName: 'pick-board-source',
+              maxHeight: 165
+            })}
+            <div style="display:flex; justify-content:space-between; align-items:center; margin:8px 0 4px 0;">
+              <strong style="font-size:12px;">所属メンバー (${srcMembers.length}名) ― 異動者をチェック</strong>
+              <div style="display:flex; gap:4px;">
+                <button class="btn btn-sm" data-action="board-select-unlocked">未ロック全選択</button>
+                <button class="btn btn-sm" data-action="board-clear-selection">解除</button>
+              </div>
+            </div>
+            <div style="max-height:195px; overflow-y:auto; border:1px solid #cbd5e1; border-radius:5px; background:#fff;">
+              ${memberListHtml || '<div style="padding:14px; color:#64748b; text-align:center;">この枠に職員はいません</div>'}
+            </div>
+          </div>
+
+          <div>
+            <strong style="font-size:12.5px; display:block; margin-bottom:4px;">② 異動先部署をビジュアルツリーから選択（適性表示つき）</strong>
+            ${renderVisualUnitPicker(org, {
+              pickedId: uiState.boardDestUnitId,
+              includeIdle: true,
+              actionName: 'pick-board-dest',
+              staffForFit: sampleStaff,
+              maxHeight: 330
+            })}
+            <div style="margin-top:10px; padding:8px 10px; background:#eff6ff; border:1px solid #93c5fd; border-radius:6px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <div style="font-size:12px;">
+                選択中：<strong>${checkedIds.length}名</strong> ➡️ 異動先：<strong>${esc(destName)}</strong>
+              </div>
+              <button class="btn btn-primary" data-action="exec-board-transfer" ${!canEdit || checkedIds.length === 0 || !uiState.boardDestUnitId ? 'disabled' : ''}>
+                ➡️ 一括異動を発令
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (sub === 'ledger') {
+      const posMap = {};
+      org.positions.forEach((p) => {
+        posMap[p.id] = p;
+      });
+      const q = (uiState.ledgerSearch || '').trim().toLowerCase();
+
+      const filtered = org.staff.filter((st) => {
+        if (uiState.ledgerJob !== 'all' && st.jobType !== uiState.ledgerJob) return false;
+        const pos = posMap[st.positionId];
+        if (uiState.ledgerGrade !== 'all' && (!pos || String(pos.grade) !== uiState.ledgerGrade)) return false;
+        if (q) {
+          const uName = st.unitId ? Models.getUnitNameById(org, st.unitId) : '待機';
+          const pName = pos ? pos.name : '';
+          const hay = `${st.name} ${uName} ${pName} ${st.education}`.toLowerCase();
+          if (hay.indexOf(q) === -1) return false;
+        }
+        return true;
+      });
+
+      filtered.sort((a, b) => {
+        const pa = posMap[a.positionId] || { grade: 1 };
+        const pb = posMap[b.positionId] || { grade: 1 };
+        if (uiState.ledgerSort === 'power') {
+          return (
+            b.stats.clerical + b.stats.expertise + b.stats.policy - (a.stats.clerical + a.stats.expertise + a.stats.policy)
+          );
+        }
+        if (uiState.ledgerSort === 'fatigue') return b.fatigue - a.fatigue;
+        if (uiState.ledgerSort === 'age') return b.age - a.age;
+        return pb.grade - pa.grade || b.serviceYears - a.serviceYears;
+      });
+
+      const pageSize = 40;
+      const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+      uiState.ledgerPage = Models.clamp(uiState.ledgerPage, 1, totalPages);
+      const startIdx = (uiState.ledgerPage - 1) * pageSize;
+      const pageItems = filtered.slice(startIdx, startIdx + pageSize);
+
+      const rows = pageItems
+        .map((st) => {
+          const pos = posMap[st.positionId] || { name: '職員', grade: 1 };
+          const jt = Data.JOB_TYPE_MAP[st.jobType];
+          const uName = st.unitId ? Models.getUnitPathNames(org, st.unitId) : '⚠️ 人事待機枠';
+          return `
+            <tr>
+              <td>
+                <strong><a href="#" data-action="open-staff-card" data-staff-id="${esc(st.id)}" style="color:#1d4ed8; text-decoration:none;">${esc(st.name)}</a></strong>
+                <span style="color:#64748b;">(${st.age}歳)</span>
+              </td>
+              <td><span class="lvl-tag">${pos.grade}級 ${esc(pos.name)}</span></td>
+              <td style="color:${jt.color}; font-weight:700;">${esc(jt.short)}</td>
+              <td>${esc(uName)}</td>
+              <td>実${st.stats.clerical}/企${st.stats.policy}/専${st.stats.expertise}</td>
+              <td>士${st.morale} / 疲<strong class="${st.fatigue > 70 ? 'surface-bad' : ''}">${st.fatigue}</strong></td>
+              <td>
+                <button class="btn btn-sm" data-action="toggle-staff-lock" data-staff-id="${esc(st.id)}" title="自動異動ロック切替">${st.lockedUnit ? '📌固定中' : '🔓'}</button>
+                <button class="btn btn-sm" data-action="open-staff-card" data-staff-id="${esc(st.id)}">🪪 カルテ</button>
+              </td>
+            </tr>
+          `;
+        })
+        .join('');
+
+      body = `
+        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
+          <input type="text" class="form-input" id="ledger-search-input" style="max-width:190px;" placeholder="氏名・部署・職名・学歴検索..." value="${esc(uiState.ledgerSearch)}">
+          <select class="form-select" id="ledger-job-select" style="max-width:145px;">
+            <option value="all">全職種</option>
+            ${Data.JOB_TYPES.map((j) => `<option value="${esc(j.id)}" ${uiState.ledgerJob === j.id ? 'selected' : ''}>${esc(j.name)}</option>`).join('')}
+          </select>
+          <select class="form-select" id="ledger-sort-select" style="max-width:145px;">
+            <option value="grade" ${uiState.ledgerSort === 'grade' ? 'selected' : ''}>級・職位順</option>
+            <option value="power" ${uiState.ledgerSort === 'power' ? 'selected' : ''}>能力順</option>
+            <option value="fatigue" ${uiState.ledgerSort === 'fatigue' ? 'selected' : ''}>疲労順</option>
+            <option value="age" ${uiState.ledgerSort === 'age' ? 'selected' : ''}>年齢順</option>
+          </select>
+          <div style="margin-left:auto; display:flex; align-items:center; gap:5px; font-size:12px;">
+            <span>全 ${filtered.length.toLocaleString()}名 (${uiState.ledgerPage}/${totalPages}頁)</span>
+            <button class="btn btn-sm" data-action="ledger-page" data-delta="-1" ${uiState.ledgerPage <= 1 ? 'disabled' : ''}>◀ 前頁</button>
+            <button class="btn btn-sm" data-action="ledger-page" data-delta="1" ${uiState.ledgerPage >= totalPages ? 'disabled' : ''}>次頁 ▶</button>
+          </div>
+        </div>
+        <table class="data-table">
+          <thead>
+            <tr><th>氏名(年齢)</th><th>級・職名</th><th>職種</th><th>所属部署</th><th>能力</th><th>状態</th><th>操作</th></tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      `;
+    } else {
+      body = `
+        <p style="margin-top:0; font-size:12px; color:#475569;">
+          感染症流行やDX推進など急な体制強化時に、有資格・経験者を1〜50名まとめて中途採用できます（1名あたり採用研修費 260万円 ／ 現在基金：${esc(Data.formatMoney(org.finance.fund))}）。
+        </p>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:8px;">
+          <div class="form-group">
+            <label class="form-label">採用する専門職種</label>
+            <select class="form-select" id="rec-job-select">
+              ${Data.JOB_TYPES.map((j) => `<option value="${esc(j.id)}">${esc(j.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">採用人数（1〜50名）</label>
+            <input type="number" class="form-input" id="rec-count-input" value="5" min="1" max="50">
+          </div>
+        </div>
+        <label class="form-label">初期配属先（未選択または「待機」なら自動配置設定に従い適材配属）</label>
+        ${renderVisualUnitPicker(org, {
+          pickedId: uiState.recruitDestUnitId || '__idle__',
+          includeIdle: true,
+          actionName: 'pick-recruit-dest',
+          maxHeight: 210
+        })}
+        <div style="margin-top:10px;">
+          <button class="btn btn-primary" data-action="exec-emergency-recruit" ${!canEdit ? 'disabled' : ''}>🎓 即戦力中途採用を実施</button>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="sub-tabs" style="justify-content:space-between; align-items:center;">
+        <div style="display:flex; gap:5px; flex-wrap:wrap;">
+          <button class="btn btn-sm ${sub === 'board' ? 'btn-primary' : ''}" data-action="set-hr-sub" data-sub="board">🔀 直感2ペイン異動ボード</button>
+          <button class="btn btn-sm ${sub === 'ledger' ? 'btn-primary' : ''}" data-action="set-hr-sub" data-sub="ledger">📋 全庁名簿 (${org.staff.length.toLocaleString()}名)</button>
+          <button class="btn btn-sm ${sub === 'recruit' ? 'btn-primary' : ''}" data-action="set-hr-sub" data-sub="recruit">🎓 即戦力中途採用</button>
+        </div>
+        <button class="btn btn-sm" data-action="auto-reshuffle-all" ${!canEdit ? 'disabled' : ''}>🔄 全庁適材リバランス</button>
+      </div>
+      ${body}
+    `;
+  }
+
+  // [6] 10級職制・独自職名エディタウィンドウ（Point 1！）
+  function renderPositionsWindowBody(state, org) {
+    const canEdit = !org.aiControlled;
+    const holderCounts = {};
+    org.staff.forEach((s) => {
+      holderCounts[s.positionId] = (holderCounts[s.positionId] || 0) + 1;
     });
 
-    list.sort((a, b) => {
-      if (uiState.staffSort === 'power') {
-        const pa = a.stats.clerical + a.stats.expertise + a.stats.policy + a.stats.coordination;
-        const pb = b.stats.clerical + b.stats.expertise + b.stats.policy + b.stats.coordination;
-        return pb - pa;
-      }
-      if (uiState.staffSort === 'fatigue') return b.fatigue - a.fatigue;
-      if (uiState.staffSort === 'age') return b.age - a.age;
-      return b.rankIndex - a.rankIndex || b.serviceYears - a.serviceYears;
-    });
-
-    const unitOptions = org.units
-      .filter((u) => u.parentId !== null)
-      .map(
-        (u) =>
-          `<option value="${esc(u.id)}" ${uiState.staffFilterUnit === u.id ? 'selected' : ''}>${esc(Models.getUnitPathNames(org, u.id))}</option>`
-      )
-      .join('');
-
-    const jobOptions = Data.JOB_TYPES.map(
-      (j) => `<option value="${esc(j.id)}" ${uiState.staffFilterJob === j.id ? 'selected' : ''}>${esc(j.name)}</option>`
-    ).join('');
-
-    const staffRows = list
-      .map((st) => {
-        const rank = Data.RANKS[st.rankIndex] || Data.RANKS[0];
-        const jt = Data.JOB_TYPE_MAP[st.jobType];
-        const uName = st.unitId ? Models.getUnitPathNames(org, st.unitId) : '⚠️ 人事待機枠（未配属）';
-        const quals = st.qualifications
-          .map((q) => (Data.QUAL_MAP[q] ? `<span class="domain-chip" style="background:#eff6ff; border-color:#bfdbfe;">${esc(Data.QUAL_MAP[q].name)}</span>` : ''))
-          .join(' ');
-        const specs = st.specialties
-          .map((dId) => (Data.DOMAIN_MAP[dId] ? Data.DOMAIN_MAP[dId].shortName : ''))
-          .filter(Boolean)
-          .join('・');
-
+    const rows = org.positions
+      .map((p) => {
+        const roleLabel =
+          p.roleType === 'line_manager'
+            ? 'ライン管理職'
+            : p.roleType === 'specialist'
+            ? '専門・スタッフ職(+14%)'
+            : '一般実務職';
         return `
           <tr>
+            <td><strong>${p.grade}級</strong></td>
             <td>
-              <strong><a href="#" data-action="open-staff-modal" data-staff-id="${esc(st.id)}" style="color:#1d4ed8; text-decoration:none;">${esc(st.name)}</a></strong>
-              <div style="font-size:11.5px; color:#64748b;">${st.age}歳（勤続${st.serviceYears}年・${st.joinYear}年入庁）</div>
-            </td>
-            <td><span class="lvl-tag">${esc(rank.name)}</span></td>
-            <td><strong style="color:${jt.color}; font-size:12.5px;">${esc(jt.short)}</strong></td>
-            <td style="font-size:12px;">${esc(uName)}</td>
-            <td>
-              <div style="font-size:12px;">${esc(st.education)}</div>
-              <div style="margin-top:2px;">${quals || '<span style="font-size:11px; color:#94a3b8;">資格なし</span>'}</div>
-            </td>
-            <td style="font-size:12px;">${esc(specs)}</td>
-            <td style="font-variant-numeric:tabular-nums; font-size:12px;">
-              実<strong>${st.stats.clerical}</strong> / 企<strong>${st.stats.policy}</strong> / 調<strong>${st.stats.coordination}</strong> / 専<strong>${st.stats.expertise}</strong>
-            </td>
-            <td style="font-size:12px;">
-              士気:${st.morale} ／ 疲労:<strong class="${st.fatigue > 70 ? 'val-bad' : ''}">${st.fatigue}</strong> ／ 習熟:${st.familiarity}%
+              <input type="text" class="form-input" style="padding:3px 6px; font-weight:700;" id="pos-name-${esc(p.id)}" value="${esc(p.name)}" ${!canEdit ? 'disabled' : ''}>
             </td>
             <td>
-              <button class="btn btn-sm" data-action="open-staff-modal" data-staff-id="${esc(st.id)}">カルテ・異動</button>
+              <select class="form-select" style="padding:3px 5px; font-size:11.5px;" id="pos-role-${esc(p.id)}" ${!canEdit ? 'disabled' : ''}>
+                <option value="line_manager" ${p.roleType === 'line_manager' ? 'selected' : ''}>ライン管理職</option>
+                <option value="specialist" ${p.roleType === 'specialist' ? 'selected' : ''}>専門・スタッフ職</option>
+                <option value="general" ${p.roleType === 'general' ? 'selected' : ''}>一般実務職</option>
+              </select>
+            </td>
+            <td>
+              <input type="number" step="0.05" min="0.6" max="3.0" class="form-input" style="width:74px; padding:3px 5px;" id="pos-mult-${esc(p.id)}" value="${p.salaryMult}" ${!canEdit ? 'disabled' : ''}>
+            </td>
+            <td><strong>${holderCounts[p.id] || 0}名</strong></td>
+            <td>
+              <button class="btn btn-sm btn-primary" data-action="save-pos-row" data-pos-id="${esc(p.id)}" ${!canEdit ? 'disabled' : ''}>保存</button>
+              ${
+                p.isCustom
+                  ? `<button class="btn btn-sm btn-danger" data-action="delete-pos-row" data-pos-id="${esc(p.id)}" ${!canEdit ? 'disabled' : ''}>削除</button>`
+                  : `<span style="font-size:10.5px; color:#94a3b8; margin-left:3px;" title="${roleLabel}">標準</span>`
+              }
             </td>
           </tr>
         `;
@@ -683,333 +1233,213 @@
       .join('');
 
     return `
-      <div class="panel-card" style="margin-bottom:14px;">
-        <div class="panel-header">
-          <h2 class="panel-title">👥 人事発令・採用コマンド（総職員数：${org.staff.length}名）</h2>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button class="btn" data-action="auto-assign-idle" ${!canEdit || !org.idleStaffCount ? 'disabled' : ''}>
-              ✨ 待機職員（${org.idleStaffCount || 0}名）を自動配属
-            </button>
-            <button class="btn" data-action="auto-reshuffle-all" ${!canEdit ? 'disabled' : ''} title="全職員の資格・職種・需要逼迫度を見て全庁の適材適所異動を実施します">
-              🔄 全庁の適材適所異動を実施
-            </button>
-            <button class="btn btn-primary" data-action="modal-emergency-recruit" ${!canEdit ? 'disabled' : ''}>
-              🎓 即戦力・専門職の中途採用
-            </button>
+      <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; padding:9px 11px; margin-bottom:12px;">
+        <strong style="font-size:12.5px; color:#1e40af; display:block; margin-bottom:6px;">✨ プレイヤー独自の職名（役職・専門ポスト）を新規創設</strong>
+        <div style="display:grid; grid-template-columns:2fr 1fr 1.3fr 1fr auto; gap:6px; align-items:end;">
+          <div>
+            <label class="form-label" style="font-size:11px;">新しい職名</label>
+            <input type="text" class="form-input" id="new-pos-name" placeholder="例: DX推進監、首席防疫官、上席主査">
           </div>
-        </div>
-        <div class="panel-body" style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
-          <input type="text" class="form-input" style="max-width:220px;" placeholder="氏名・大学・資格で検索..." id="staff-search-input" value="${esc(uiState.staffSearch)}">
-          <select class="form-select" style="max-width:250px;" id="staff-filter-unit">
-            <option value="all" ${uiState.staffFilterUnit === 'all' ? 'selected' : ''}>すべての所属部署</option>
-            <option value="__idle__" ${uiState.staffFilterUnit === '__idle__' ? 'selected' : ''}>⚠️ 人事待機枠（未配属）のみ</option>
-            ${unitOptions}
-          </select>
-          <select class="form-select" style="max-width:170px;" id="staff-filter-job">
-            <option value="all" ${uiState.staffFilterJob === 'all' ? 'selected' : ''}>すべての職種</option>
-            ${jobOptions}
-          </select>
-          <select class="form-select" style="max-width:170px;" id="staff-sort-select">
-            <option value="rank" ${uiState.staffSort === 'rank' ? 'selected' : ''}>職位・年次順</option>
-            <option value="power" ${uiState.staffSort === 'power' ? 'selected' : ''}>総合能力が高い順</option>
-            <option value="fatigue" ${uiState.staffSort === 'fatigue' ? 'selected' : ''}>疲労が溜まっている順</option>
-            <option value="age" ${uiState.staffSort === 'age' ? 'selected' : ''}>年齢順</option>
-          </select>
-          <span style="font-size:12px; color:#64748b;">該当：${list.length}名</span>
+          <div>
+            <label class="form-label" style="font-size:11px;">職位級(1〜10級)</label>
+            <input type="number" class="form-input" id="new-pos-grade" value="7" min="1" max="10">
+          </div>
+          <div>
+            <label class="form-label" style="font-size:11px;">職責タイプ</label>
+            <select class="form-select" id="new-pos-role">
+              <option value="specialist" selected>専門・スタッフ職(+出力)</option>
+              <option value="line_manager">ライン管理職(+統率)</option>
+              <option value="general">一般実務職</option>
+            </select>
+          </div>
+          <div>
+            <label class="form-label" style="font-size:11px;">給与倍率</label>
+            <input type="number" step="0.05" class="form-input" id="new-pos-mult" value="1.45" min="0.6" max="3.0">
+          </div>
+          <button class="btn btn-primary" data-action="create-custom-pos" ${!canEdit ? 'disabled' : ''}>＋ 創設</button>
         </div>
       </div>
 
-      <div class="panel-card">
-        <div style="overflow-x:auto;">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>氏名・年齢・入庁</th>
-                <th>職位</th>
-                <th>職種</th>
-                <th>現所属部署</th>
-                <th>最終学歴・保有資格</th>
-                <th>得意分野</th>
-                <th>能力(実/企/調/専)</th>
-                <th>状態(士気/疲労/習熟)</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${staffRows || '<tr><td colspan="9" style="text-align:center; padding:24px; color:#64748b;">条件に一致する職員がいません。</td></tr>'}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <strong style="font-size:12.5px; display:block; margin-bottom:6px;">📋 現行の職制・職名テーブル（既存の標準職も自由改称可能！）</strong>
+      <table class="data-table">
+        <thead>
+          <tr><th>級</th><th>職名（直接書き換え可）</th><th>職責特性</th><th>給与倍率</th><th>現員</th><th>操作</th></tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
     `;
   }
 
-  // ====== タブ4：給与・福利厚生・財政 ======
-  function renderHrFinanceTab(state, org) {
+  // [7] オートメーション・給与・福利厚生ウィンドウ（Point 5！）
+  function renderPolicyWindowBody(state, org) {
     const canEdit = !org.aiControlled;
-    const fin = Sim.computeMonthlyFinance(state, org);
+    const auto = org.automation || {};
     const curYear = state.date.year;
 
-    const welfareCards = Data.WELFARE_POLICIES.map((p) => {
+    const autoItems = [
+      {
+        key: 'autoStaffAssign',
+        title: '① 職員配置・欠員補充の自動化（おすすめ）',
+        desc: 'ONにすると、部署の新設・分割・廃止や採用時に自動で適材適所へ異動発令します（📌固定した職員は動きません）。マクロ運営に集中したい時に最適です。'
+      },
+      {
+        key: 'autoAnnualRecruit',
+        title: '② 毎年4月1日の新卒採用数 自動算定',
+        desc: 'ONにすると、定年退職者数と総定員の空き具合から最適な新卒採用人数を人事課が自動算定します。'
+      },
+      {
+        key: 'autoPromote',
+        title: '③ 年次昇任の自動発令（1級〜9級）',
+        desc: 'ONにすると、勤続年数と能力に応じて毎年4月に自動で昇級・昇任を行います（独自創設職の任命者は維持されます）。'
+      },
+      {
+        key: 'autoQuotaTune',
+        title: '④ 繁忙係の定員枠 自動微調整',
+        desc: 'ONにすると、四半期ごとに極端な人手不足・余剰がある単一業務係の定員を総務課が自動で微調整します。'
+      }
+    ];
+
+    const autoHtml = autoItems
+      .map(
+        (it) => `
+          <label style="display:flex; align-items:flex-start; gap:8px; padding:7px 9px; border:1px solid #cbd5e1; border-radius:6px; background:${auto[it.key] ? '#eff6ff' : '#fff'}; margin-bottom:6px; cursor:pointer;">
+            <input type="checkbox" data-action="toggle-automation" data-auto-key="${esc(it.key)}" ${auto[it.key] ? 'checked' : ''} ${!canEdit ? 'disabled' : ''} style="margin-top:3px;">
+            <div>
+              <strong style="font-size:12.5px;">${esc(it.title)}</strong>
+              <div style="font-size:11.5px; color:#475569;">${esc(it.desc)}</div>
+            </div>
+          </label>
+        `
+      )
+      .join('');
+
+    const welfareHtml = Data.WELFARE_POLICIES.map((p) => {
       const unlocked = curYear >= p.minYear;
       const isOn = Boolean(org.hrPolicy.welfare[p.id]) && unlocked;
-      const monthlyTotal = Math.round(p.costPerStaff * org.staff.length);
+      const cost = Math.round(p.costPerStaff * org.staff.length);
       return `
-        <div class="welfare-card ${isOn ? 'enabled' : ''} ${!unlocked ? 'locked' : ''}">
+        <div style="border:1px solid ${isOn ? '#3b82f6' : '#cbd5e1'}; background:${isOn ? '#f8fbff' : unlocked ? '#fff' : '#f1f5f9'}; border-radius:6px; padding:8px 10px; display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
           <div>
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-              <strong>${esc(p.name)}</strong>
-              <span style="font-size:11.5px; color:#475569; font-weight:700;">約 ${monthlyTotal}万円/月</span>
-            </div>
-            <p style="font-size:12px; color:#475569; margin:6px 0 0 0;">${esc(p.desc)}</p>
+            <strong>${esc(p.name)}</strong> <span style="font-size:11px; color:#64748b;">(${esc(Data.formatMoney(cost))}/月)</span>
+            <div style="font-size:11.5px; color:#475569;">${unlocked ? esc(p.desc) : `🔒 ${p.minYear}年以降に解禁`}</div>
           </div>
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
-            <span style="font-size:11px; color:#64748b;">
-              ${unlocked ? `1人あたり ${p.costPerStaff}万/月` : `🔒 ${p.minYear}年以降に制度解禁`}
-            </span>
-            <button class="btn btn-sm ${isOn ? 'btn-primary' : ''}" data-action="toggle-welfare" data-welfare-id="${esc(p.id)}" ${!canEdit || !unlocked ? 'disabled' : ''}>
-              ${isOn ? '✓ 導入中（クリックで停止）' : '導入する'}
-            </button>
-          </div>
+          <button class="btn btn-sm ${isOn ? 'btn-primary' : ''}" data-action="toggle-welfare" data-welfare-id="${esc(p.id)}" ${!canEdit || !unlocked ? 'disabled' : ''}>
+            ${isOn ? '✓ 導入中' : '導入'}
+          </button>
         </div>
       `;
     }).join('');
 
-    const jobFocusOpts = Data.JOB_TYPES.map(
-      (j) => `<option value="${esc(j.id)}" ${org.hrPolicy.recruitFocusJob === j.id ? 'selected' : ''}>${esc(j.name)}を重点採用</option>`
-    ).join('');
-
     return `
-      <div class="choice-grid" style="margin-bottom:16px;">
-        <div class="panel-card"><div class="panel-body">
-          <div class="kpi-label">財政基金残高（繰越準備金）</div>
-          <div class="kpi-value" style="font-size:20px; margin-top:4px;">${Math.round(org.finance.fund).toLocaleString()} 万円</div>
-          <div style="font-size:11.5px; color:#64748b; margin-top:4px;">マイナスになると行政停滞で不満度が上昇します</div>
-        </div></div>
-        <div class="panel-card"><div class="panel-body">
-          <div class="kpi-label">月次歳入見込（税収・交付金）</div>
-          <div class="kpi-value val-good" style="font-size:20px; margin-top:4px;">+${fin.monthlyRevenue.toLocaleString()} 万円/月</div>
-          <div style="font-size:11.5px; color:#64748b; margin-top:4px;">「税務・歳入徴収」「産業振興」の充足率で増加</div>
-        </div></div>
-        <div class="panel-card"><div class="panel-body">
-          <div class="kpi-label">月次歳出見込（人件費・福利・組織維持）</div>
-          <div class="kpi-value" style="font-size:20px; margin-top:4px;">-${(fin.salaryTotal + fin.welfareTotal + fin.overheadTotal).toLocaleString()} 万円/月</div>
-          <div style="font-size:11.5px; color:#64748b; margin-top:4px;">給与:${fin.salaryTotal}万 ／ 福利:${fin.welfareTotal}万 ／ 組織維持:${fin.overheadTotal}万</div>
-        </div></div>
-        <div class="panel-card"><div class="panel-body">
-          <div class="kpi-label">月次財政収支見込</div>
-          <div class="kpi-value ${fin.balance >= 0 ? 'val-good' : 'val-bad'}" style="font-size:20px; margin-top:4px;">
-            ${fin.balance >= 0 ? '+' : ''}${fin.balance.toLocaleString()} 万円/月
-          </div>
-          <div style="font-size:11.5px; color:#64748b; margin-top:4px;">「予算・行財政管理」充足で組織維持費を圧縮可能</div>
-        </div></div>
-      </div>
+      <strong style="font-size:13px; display:block; margin-bottom:6px;">🤖 マクロ／ミクロ運営・項目別オートメーション設定</strong>
+      ${autoHtml}
 
-      <div class="compare-grid" style="margin-bottom:16px;">
-        <div class="panel-card">
-          <div class="panel-header"><h2 class="panel-title">💴 職員給与ベース（俸給水準）設定</h2></div>
-          <div class="panel-body">
-            <p style="font-size:12.5px; color:#475569; margin-top:0;">
-              ラスパイレス指数（基準100）に相当する給与水準を設定します。引き上げると職員の<strong>士気・採用応募者の質・定着率</strong>が向上しますが、毎月の人件費が増大します。
-            </p>
-            <div style="display:flex; align-items:center; gap:12px; margin:14px 0;">
-              <button class="btn btn-sm" data-action="adj-salary" data-delta="-5" ${!canEdit ? 'disabled' : ''}>-5%</button>
-              <button class="btn btn-sm" data-action="adj-salary" data-delta="-1" ${!canEdit ? 'disabled' : ''}>-1%</button>
-              <div style="flex:1; text-align:center; font-size:18px; font-weight:700; color:#1d4ed8;">
-                対基準比：${org.hrPolicy.salaryIndex}%
-              </div>
-              <button class="btn btn-sm" data-action="adj-salary" data-delta="1" ${!canEdit ? 'disabled' : ''}>+1%</button>
-              <button class="btn btn-sm" data-action="adj-salary" data-delta="5" ${!canEdit ? 'disabled' : ''}>+5%</button>
-            </div>
-            <div style="font-size:12px; color:#475569; background:#f8fafc; padding:8px 10px; border-radius:6px;">
-              現在の月次給与総額：<strong>${fin.salaryTotal.toLocaleString()}万円</strong> ｜
-              士気補正：<strong>${org.hrPolicy.salaryIndex >= 100 ? '+' : ''}${Math.round((org.hrPolicy.salaryIndex - 100) * 0.55)}</strong>
-            </div>
+      <hr style="border:none; border-top:1px solid #e2e8f0; margin:12px 0;">
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
+        <div style="border:1px solid #cbd5e1; border-radius:6px; padding:9px;">
+          <strong style="font-size:12.5px;">💴 職員給与水準（ラスパイレス指数）</strong>
+          <div style="display:flex; align-items:center; gap:8px; margin-top:8px;">
+            <button class="btn btn-sm" data-action="adj-salary" data-delta="-5" ${!canEdit ? 'disabled' : ''}>-5%</button>
+            <button class="btn btn-sm" data-action="adj-salary" data-delta="-1" ${!canEdit ? 'disabled' : ''}>-1%</button>
+            <strong style="flex:1; text-align:center; font-size:16px; color:#1d4ed8;">${org.hrPolicy.salaryIndex}%</strong>
+            <button class="btn btn-sm" data-action="adj-salary" data-delta="1" ${!canEdit ? 'disabled' : ''}>+1%</button>
+            <button class="btn btn-sm" data-action="adj-salary" data-delta="5" ${!canEdit ? 'disabled' : ''}>+5%</button>
           </div>
         </div>
-
-        <div class="panel-card">
-          <div class="panel-header"><h2 class="panel-title">🌸 毎年4月1日の新規定期採用計画</h2></div>
-          <div class="panel-body">
-            <p style="font-size:12.5px; color:#475569; margin-top:0;">
-              毎年4月1日の年度替わりに採用する新卒職員数と重点職種を指定します（定年退職者の補充および組織拡大のベースとなります）。
-            </p>
-            <div style="display:flex; align-items:center; gap:12px; margin-bottom:12px;">
-              <label style="font-weight:700; font-size:13px;">年間新卒採用枠：</label>
-              <button class="btn btn-sm" data-action="adj-recruit" data-delta="-1" ${!canEdit ? 'disabled' : ''}>-1名</button>
-              <strong style="font-size:16px; min-width:55px; text-align:center;">${org.hrPolicy.annualRecruitCount} 名</strong>
-              <button class="btn btn-sm" data-action="adj-recruit" data-delta="1" ${!canEdit ? 'disabled' : ''}>+1名</button>
-            </div>
-            <div>
-              <label class="form-label">重点採用職種方針</label>
-              <select class="form-select" id="recruit-focus-select" ${!canEdit ? 'disabled' : ''}>
-                <option value="auto" ${org.hrPolicy.recruitFocusJob === 'auto' ? 'selected' : ''}>自動判定（その時点で最も人手不足の業務に合う職種を優先）</option>
-                ${jobFocusOpts}
-              </select>
-            </div>
+        <div style="border:1px solid #cbd5e1; border-radius:6px; padding:9px;">
+          <strong style="font-size:12.5px;">🌸 次年度 新卒採用枠（手動設定時）</strong>
+          <div style="display:flex; align-items:center; gap:8px; margin-top:8px;">
+            <button class="btn btn-sm" data-action="adj-recruit" data-delta="-5" ${!canEdit || auto.autoAnnualRecruit ? 'disabled' : ''}>-5</button>
+            <button class="btn btn-sm" data-action="adj-recruit" data-delta="-1" ${!canEdit || auto.autoAnnualRecruit ? 'disabled' : ''}>-1</button>
+            <strong style="flex:1; text-align:center; font-size:15px;">${org.hrPolicy.annualRecruitCount}名 ${auto.autoAnnualRecruit ? '(自動)' : ''}</strong>
+            <button class="btn btn-sm" data-action="adj-recruit" data-delta="1" ${!canEdit || auto.autoAnnualRecruit ? 'disabled' : ''}>+1</button>
+            <button class="btn btn-sm" data-action="adj-recruit" data-delta="5" ${!canEdit || auto.autoAnnualRecruit ? 'disabled' : ''}>+5</button>
           </div>
         </div>
       </div>
 
-      <div class="panel-card">
-        <div class="panel-header">
-          <h2 class="panel-title">🏥 福利厚生・職場環境・庁内DX制度（ON/OFF切替）</h2>
-          <span style="font-size:12px; color:#64748b;">時代が進むとテレワークや電子決裁などの新しい制度が解禁されます</span>
-        </div>
-        <div class="panel-body">
-          <div class="welfare-grid">
-            ${welfareCards}
-          </div>
-        </div>
-      </div>
+      <strong style="font-size:13px; display:block; margin-bottom:6px;">🏥 福利厚生・職場環境・庁内DX制度</strong>
+      ${welfareHtml}
     `;
   }
 
-  // ====== タブ5：組織改編史・アーカイブ ======
-  function renderSnapshotTreeStatic(node) {
-    if (!node) return '';
-    const domText = (node.domains || [])
-      .map((dId) => (Data.DOMAIN_MAP[dId] ? Data.DOMAIN_MAP[dId].shortName : ''))
-      .filter(Boolean)
-      .join('・');
-    const childrenHtml =
-      node.children && node.children.length > 0
-        ? `<div class="tree-children">${node.children.map((c) => renderSnapshotTreeStatic(c)).join('')}</div>`
-        : '';
+  // [8] 組織改編史・過去比較アーカイブウィンドウ
+  function renderArchiveWindowBody(state, org) {
+    const sub = uiState.archiveSubTab;
+    let content = '';
 
-    return `
-      <div>
-        <div style="border:1px solid #cbd5e1; border-left:3px solid #3b82f6; border-radius:5px; padding:5px 9px; background:#fff; display:flex; justify-content:space-between; font-size:12px; gap:8px;">
-          <div>
-            <span class="lvl-tag" style="font-size:10px;">${esc(node.levelLabel)}</span>
-            <strong>${esc(node.name)}</strong>
-            ${domText ? `<span style="color:#475569; font-size:11px; margin-left:4px;">[${esc(domText)}]</span>` : ''}
-          </div>
-          <span style="font-variant-numeric:tabular-nums; color:#334155; font-weight:600;">${node.headcount}/${node.quota}名</span>
-        </div>
-        ${childrenHtml}
-      </div>
-    `;
-  }
-
-  function renderMetricsSvgChart(metrics) {
-    if (!metrics || metrics.length < 2) {
-      return '<div style="padding:28px; text-align:center; color:#64748b;">時間を進めて月次データが蓄積されると、ここに長期推移折れ線グラフが描画されます。</div>';
-    }
-    const w = 820;
-    const h = 260;
-    const padL = 48;
-    const padR = 24;
-    const padT = 20;
-    const padB = 34;
-    const plotW = w - padL - padR;
-    const plotH = h - padT - padB;
-
-    const maxStaff = Math.max(100, ...metrics.map((m) => m.staffCount));
-
-    function makePolyline(getter, maxY, color) {
-      const pts = metrics
-        .map((m, idx) => {
-          const x = padL + (idx / (metrics.length - 1)) * plotW;
-          const val = Models.clamp(getter(m), 0, maxY);
-          const y = padT + plotH - (val / maxY) * plotH;
-          return `${x.toFixed(1)},${y.toFixed(1)}`;
-        })
-        .join(' ');
-      return `<polyline fill="none" stroke="${color}" stroke-width="2.5" points="${pts}" />`;
-    }
-
-    const firstLabel = metrics[0].label;
-    const midLabel = metrics[Math.floor(metrics.length / 2)].label;
-    const lastLabel = metrics[metrics.length - 1].label;
-
-    return `
-      <div style="margin-bottom:10px; display:flex; gap:18px; flex-wrap:wrap; font-size:12.5px;">
-        <span><strong style="color:#059669;">━━</strong> 平均充足率 (0〜130%)</span>
-        <span><strong style="color:#dc2626;">━━</strong> 世間不満度 (0〜100%)</span>
-        <span><strong style="color:#2563eb;">━━</strong> 総職員数 (最大目盛:${maxStaff}名)</span>
-      </div>
-      <svg viewBox="0 0 ${w} ${h}" style="width:100%; max-width:920px; height:auto; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px;">
-        <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="#cbd5e1" stroke-dasharray="4" />
-        <line x1="${padL}" y1="${padT + plotH / 2}" x2="${w - padR}" y2="${padT + plotH / 2}" stroke="#cbd5e1" stroke-dasharray="4" />
-        <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="#94a3b8" />
-        <text x="8" y="${padT + 5}" font-size="11" fill="#64748b">100%+</text>
-        <text x="14" y="${padT + plotH / 2 + 4}" font-size="11" fill="#64748b">50%</text>
-        <text x="20" y="${padT + plotH + 4}" font-size="11" fill="#64748b">0%</text>
-        ${makePolyline((m) => m.fulfillment, 130, '#059669')}
-        ${makePolyline((m) => m.dissatisfaction, 100, '#dc2626')}
-        ${makePolyline((m) => m.staffCount, maxStaff, '#2563eb')}
-        <text x="${padL}" y="${h - 10}" font-size="11" fill="#475569">${esc(firstLabel)}</text>
-        <text x="${padL + plotW / 2 - 20}" y="${h - 10}" font-size="11" fill="#475569">${esc(midLabel)}</text>
-        <text x="${w - padR - 48}" y="${h - 10}" font-size="11" fill="#475569">${esc(lastLabel)}</text>
-      </svg>
-    `;
-  }
-
-  function renderArchiveTab(state, org) {
-    let bodyContent = '';
-
-    if (uiState.archiveSubTab === 'timeline') {
+    if (sub === 'timeline') {
       const items = org.history.filter((h) => uiState.timelineFilter === 'all' || h.category === uiState.timelineFilter);
-      const listHtml = items
-        .map(
-          (h) => `
-            <div class="timeline-card cat-${esc(h.category)}">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-                <strong>${esc(h.title)}</strong>
-                <span style="font-size:11.5px; color:#64748b;">${esc(h.dateStr)}</span>
-              </div>
-              ${h.detail ? `<div style="font-size:12.5px; color:#475569; margin-top:3px;">${esc(h.detail)}</div>` : ''}
-              ${h.memo ? `<div style="font-size:12px; color:#1d4ed8; margin-top:3px;">📝 改編理由メモ：${esc(h.memo)}</div>` : ''}
-            </div>
-          `
-        )
-        .join('');
-
-      bodyContent = `
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
-          <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <button class="btn btn-sm ${uiState.timelineFilter === 'all' ? 'btn-primary' : ''}" data-action="set-tl-filter" data-filter="all">すべて (${org.history.length})</button>
-            <button class="btn btn-sm ${uiState.timelineFilter === 'reorg' ? 'btn-primary' : ''}" data-action="set-tl-filter" data-filter="reorg">組織改編のみ</button>
-            <button class="btn btn-sm ${uiState.timelineFilter === 'hr' ? 'btn-primary' : ''}" data-action="set-tl-filter" data-filter="hr">人事・採用</button>
-            <button class="btn btn-sm ${uiState.timelineFilter === 'event' ? 'btn-primary' : ''}" data-action="set-tl-filter" data-filter="event">時代・時事イベント</button>
+      content = `
+        <div style="display:flex; justify-content:space-between; gap:6px; flex-wrap:wrap; margin-bottom:8px;">
+          <div style="display:flex; gap:4px; flex-wrap:wrap;">
+            <button class="btn btn-sm ${uiState.timelineFilter === 'all' ? 'btn-primary' : ''}" data-action="set-tl-filter" data-filter="all">すべて(${org.history.length})</button>
+            <button class="btn btn-sm ${uiState.timelineFilter === 'reorg' ? 'btn-primary' : ''}" data-action="set-tl-filter" data-filter="reorg">組織改編・分割・統合</button>
+            <button class="btn btn-sm ${uiState.timelineFilter === 'hr' ? 'btn-primary' : ''}" data-action="set-tl-filter" data-filter="hr">職制・人事</button>
+            <button class="btn btn-sm ${uiState.timelineFilter === 'event' ? 'btn-primary' : ''}" data-action="set-tl-filter" data-filter="event">時代・時事</button>
           </div>
-          <button class="btn btn-sm" data-action="manual-snapshot">📸 現時点の組織図を手動記念保存</button>
+          <button class="btn btn-sm" data-action="manual-snapshot">📸 現組織図を記念保存</button>
         </div>
-        <div class="timeline-list">
-          ${listHtml || '<div style="padding:20px; color:#64748b;">該当する履歴はまだありません。</div>'}
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          ${items
+            .slice(0, 120)
+            .map(
+              (h) => `
+                <div style="border:1px solid #e2e8f0; border-left:4px solid ${h.category === 'reorg' ? '#2563eb' : h.category === 'hr' ? '#8b5cf6' : '#d97706'}; border-radius:5px; padding:6px 10px; font-size:12px;">
+                  <div style="display:flex; justify-content:space-between; gap:8px;">
+                    <strong>${esc(h.title)}</strong>
+                    <span style="color:#64748b; font-size:11px;">${esc(h.dateStr)}</span>
+                  </div>
+                  ${h.detail ? `<div style="color:#475569; margin-top:2px;">${esc(h.detail)}</div>` : ''}
+                  ${h.memo ? `<div style="color:#1d4ed8; margin-top:2px;">📝 ${esc(h.memo)}</div>` : ''}
+                </div>
+              `
+            )
+            .join('')}
         </div>
       `;
-    } else if (uiState.archiveSubTab === 'compare') {
+    } else if (sub === 'compare') {
       const snaps = org.snapshots || [];
       const oldest = snaps[snaps.length - 1];
       if (!uiState.compareLeftSnapId || !snaps.find((s) => s.id === uiState.compareLeftSnapId)) {
         uiState.compareLeftSnapId = oldest ? oldest.id : null;
       }
 
-      // 現在のライブ状態を仮想スナップショット化
+      function renderStaticTree(node) {
+        if (!node) return '';
+        const ch =
+          node.children && node.children.length > 0
+            ? `<div class="tree-children">${node.children.map((c) => renderStaticTree(c)).join('')}</div>`
+            : '';
+        return `
+          <div>
+            <div style="border:1px solid #cbd5e1; border-radius:4px; padding:3px 7px; background:#fff; display:flex; justify-content:space-between; font-size:11.5px;">
+              <span><span class="lvl-tag" style="font-size:9.5px;">${esc(node.unitType)}</span> <strong>${esc(node.name)}</strong></span>
+              <span>${node.headcount}/${node.quota}名</span>
+            </div>
+            ${ch}
+          </div>
+        `;
+      }
+
       const liveSnap = {
         id: '__current__',
-        label: `現在（${Models.formatYearMonth(state.date)} 最新編成）`,
+        label: `現在（${Models.formatYearMonth(state.date)} 最新）`,
         stats: {
           staffCount: org.staff.length,
           quotaTotal: Models.getUnitAggregate(org, org.rootUnitId).quota,
-          sectionCount: org.units.filter((u) => u.parentId !== null && Models.getChildrenUnits(org, u.id).length === 0).length,
-          deptCount: org.units.filter((u) => u.parentId !== null && Models.getChildrenUnits(org, u.id).length > 0).length,
-          dissatisfaction: Math.round(org.dissatisfaction * 10) / 10,
-          fund: Math.round(org.finance.fund)
+          dissatisfaction: Math.round(org.dissatisfaction * 10) / 10
         },
-        tree: (function buildLive(uId) {
+        tree: (function buildL(uId) {
           const u = Models.getUnitById(org, uId);
           if (!u) return null;
           const agg = Models.getUnitAggregate(org, uId);
           return {
             name: u.name,
-            levelLabel: org.levels[u.levelIndex] || '部署',
+            unitType: u.unitType,
             headcount: agg.headcount,
             quota: agg.quota,
-            domains: u.domains || [],
-            children: Models.getChildrenUnits(org, uId).map((c) => buildLive(c.id))
+            children: Models.getChildrenUnits(org, uId).map((c) => buildL(c.id))
           };
         })(org.rootUnitId)
       };
@@ -1020,740 +1450,298 @@
           ? liveSnap
           : snaps.find((s) => s.id === uiState.compareRightSnapId) || liveSnap;
 
-      const leftOpts = snaps
-        .map(
-          (s) =>
-            `<option value="${esc(s.id)}" ${leftSnap && leftSnap.id === s.id ? 'selected' : ''}>${esc(s.label)} (${esc(s.shortDate)})</option>`
-        )
-        .join('');
-      const rightOpts =
-        `<option value="__current__" ${uiState.compareRightSnapId === '__current__' ? 'selected' : ''}>現在（最新編成）</option>` +
-        snaps
-          .map(
-            (s) =>
-              `<option value="${esc(s.id)}" ${uiState.compareRightSnapId === s.id ? 'selected' : ''}>${esc(s.label)} (${esc(s.shortDate)})</option>`
-          )
-          .join('');
-
-      bodyContent = `
-        <p style="margin-top:0; font-size:12.5px; color:#475569;">
-          発足当初や過去の改編時点と、現在の組織図・定員・職員数を並べて比較できます（毎年4月1日および組織改編のたびに自動保存されます）。
-        </p>
-        <div class="compare-grid">
-          <div class="panel-card" style="background:#f8fafc;">
-            <div class="panel-header">
-              <strong>🕰️ 比較元（過去時点）</strong>
-              <select class="form-select" style="max-width:280px;" id="compare-left-select">${leftOpts}</select>
-            </div>
-            <div class="panel-body">
-              <div style="font-size:12px; margin-bottom:10px; background:#fff; padding:8px; border-radius:6px; border:1px solid #e2e8f0;">
-                職員数：<strong>${leftSnap.stats.staffCount}名</strong>（定員${leftSnap.stats.quotaTotal}） ｜
-                中間部課：<strong>${leftSnap.stats.deptCount}</strong> ／ 末端係：<strong>${leftSnap.stats.sectionCount}</strong> ｜
-                不満度：<strong>${leftSnap.stats.dissatisfaction}%</strong>
-              </div>
-              ${renderSnapshotTreeStatic(leftSnap.tree)}
-            </div>
+      content = `
+        <div class="transfer-board-grid">
+          <div style="background:#f8fafc; padding:8px; border-radius:6px; border:1px solid #cbd5e1;">
+            <select class="form-select" id="compare-left-select" style="margin-bottom:6px;">
+              ${snaps.map((s) => `<option value="${esc(s.id)}" ${leftSnap.id === s.id ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
+            </select>
+            <div style="font-size:11.5px; margin-bottom:6px;">職員: <strong>${leftSnap.stats.staffCount.toLocaleString()}名</strong> ／ 不満度: <strong>${leftSnap.stats.dissatisfaction}%</strong></div>
+            ${renderStaticTree(leftSnap.tree)}
           </div>
-
-          <div class="panel-card" style="background:#f8fafc;">
-            <div class="panel-header">
-              <strong>🏛️ 比較先（現在または別時点）</strong>
-              <select class="form-select" style="max-width:280px;" id="compare-right-select">${rightOpts}</select>
-            </div>
-            <div class="panel-body">
-              <div style="font-size:12px; margin-bottom:10px; background:#fff; padding:8px; border-radius:6px; border:1px solid #e2e8f0;">
-                職員数：<strong>${rightSnap.stats.staffCount}名</strong>（定員${rightSnap.stats.quotaTotal}） ｜
-                中間部課：<strong>${rightSnap.stats.deptCount}</strong> ／ 末端係：<strong>${rightSnap.stats.sectionCount}</strong> ｜
-                不満度：<strong>${rightSnap.stats.dissatisfaction}%</strong>
-              </div>
-              ${renderSnapshotTreeStatic(rightSnap.tree)}
-            </div>
+          <div style="background:#f8fafc; padding:8px; border-radius:6px; border:1px solid #cbd5e1;">
+            <select class="form-select" id="compare-right-select" style="margin-bottom:6px;">
+              <option value="__current__" ${uiState.compareRightSnapId === '__current__' ? 'selected' : ''}>現在（最新編成）</option>
+              ${snaps.map((s) => `<option value="${esc(s.id)}" ${uiState.compareRightSnapId === s.id ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
+            </select>
+            <div style="font-size:11.5px; margin-bottom:6px;">職員: <strong>${rightSnap.stats.staffCount.toLocaleString()}名</strong> ／ 不満度: <strong>${rightSnap.stats.dissatisfaction}%</strong></div>
+            ${renderStaticTree(rightSnap.tree)}
           </div>
         </div>
       `;
-    } else if (uiState.archiveSubTab === 'abolished') {
-      const abList = org.abolishedUnits || [];
-      bodyContent =
-        abList.length === 0
-          ? '<div style="padding:24px; text-align:center; color:#64748b;">まだ統合・廃止された旧部署はありません。組織改編で統合や廃止を行うと、ここに旧部署の記録と系譜が永久保存されます。</div>'
-          : `<div class="timeline-list">${abList
+    } else {
+      const ab = org.abolishedUnits || [];
+      content =
+        ab.length === 0
+          ? '<div style="padding:20px; color:#64748b; text-align:center;">廃止・統合された旧部署はまだありません。</div>'
+          : ab
               .map(
                 (u) => `
-                  <div class="timeline-card" style="border-left-color:#64748b;">
-                    <div style="display:flex; justify-content:space-between; flex-wrap:wrap;">
-                      <strong>旧「${esc(u.name)}」（${esc(org.levels[u.levelIndex] || '部署')}）</strong>
-                      <span style="font-size:12px; color:#64748b;">存続期間：${esc(u.foundedDate)} 〜 ${esc(u.abolishedDate)}</span>
-                    </div>
-                    <div style="font-size:12px; color:#475569; margin-top:4px;">
-                      事由・継承先：<strong>${esc(u.abolishedReason || u.successorName)}</strong>
-                    </div>
-                    <div style="margin-top:6px; padding-left:8px; border-left:2px solid #cbd5e1; font-size:11.5px; color:#475569;">
-                      ${(u.lineage || []).map((l) => `<div>・${esc(l.dateStr)}：${esc(l.text)}</div>`).join('')}
-                    </div>
+                  <div style="border:1px solid #cbd5e1; border-radius:5px; padding:8px 10px; margin-bottom:6px; font-size:12px;">
+                    <strong>旧「${esc(u.name)}」（${esc(u.unitType)}）</strong>
+                    <span style="color:#64748b; float:right;">${esc(u.foundedDate)} 〜 ${esc(u.abolishedDate)}</span>
+                    <div style="color:#475569; margin-top:3px;">事由：${esc(u.abolishedReason || u.successorName)}</div>
                   </div>
                 `
               )
-              .join('')}</div>`;
-    } else {
-      bodyContent = renderMetricsSvgChart(org.metricsHistory);
+              .join('');
     }
 
     return `
-      <div class="panel-card">
-        <div class="panel-header">
-          <h2 class="panel-title">📜 ${esc(org.name)} ― 組織改編史・アーカイブ</h2>
-          <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <button class="btn btn-sm ${uiState.archiveSubTab === 'timeline' ? 'btn-primary' : ''}" data-action="set-archive-sub" data-sub="timeline">📖 改編・行政史年表</button>
-            <button class="btn btn-sm ${uiState.archiveSubTab === 'compare' ? 'btn-primary' : ''}" data-action="set-archive-sub" data-sub="compare">🕰️ 過去組織図との新旧比較 (${org.snapshots.length})</button>
-            <button class="btn btn-sm ${uiState.archiveSubTab === 'abolished' ? 'btn-primary' : ''}" data-action="set-archive-sub" data-sub="abolished">🏛️ 廃止・統合部署の記録 (${(org.abolishedUnits || []).length})</button>
-            <button class="btn btn-sm ${uiState.archiveSubTab === 'chart' ? 'btn-primary' : ''}" data-action="set-archive-sub" data-sub="chart">📈 長期運営推移グラフ</button>
+      <div class="sub-tabs">
+        <button class="btn btn-sm ${sub === 'timeline' ? 'btn-primary' : ''}" data-action="set-archive-sub" data-sub="timeline">📖 改編・行政史年表</button>
+        <button class="btn btn-sm ${sub === 'compare' ? 'btn-primary' : ''}" data-action="set-archive-sub" data-sub="compare">🕰️ 過去組織図との新旧比較 (${org.snapshots.length})</button>
+        <button class="btn btn-sm ${sub === 'abolished' ? 'btn-primary' : ''}" data-action="set-archive-sub" data-sub="abolished">🏛️ 廃止・統合部署アーカイブ (${(org.abolishedUnits || []).length})</button>
+      </div>
+      ${content}
+    `;
+  }
+
+  // [9] 個別職員カルテウィンドウ（複数人同時に並べて比較可能！ビジュアルツリー異動＆職名任命つき！）
+  function renderStaffCardWindowBody(state, org, win) {
+    const st = org.staff.find((s) => s.id === win.payload.staffId);
+    if (!st) return '<div style="padding:16px; color:#64748b;">該当する職員は退職または別機関所属です。</div>';
+
+    const pos = Models.getPositionById(org, st.positionId) || { name: '職員', grade: 1 };
+    const jt = Data.JOB_TYPE_MAP[st.jobType];
+    const canEdit = !org.aiControlled;
+    const quals = st.qualifications.map((q) => (Data.QUAL_MAP[q] ? Data.QUAL_MAP[q].name : '')).join('・') || 'なし';
+    const specs = st.specialties.map((d) => (Data.DOMAIN_MAP[d] ? Data.DOMAIN_MAP[d].name : '')).join('・');
+    const pickedDest = win.payload.pickedDestUnitId !== undefined ? win.payload.pickedDestUnitId : st.unitId || '__idle__';
+
+    const posBtns = org.positions
+      .map(
+        (p) =>
+          `<button class="btn btn-sm ${p.id === st.positionId ? 'btn-primary' : ''}" data-action="appoint-staff-pos" data-win-id="${esc(win.id)}" data-staff-id="${esc(st.id)}" data-pos-id="${esc(p.id)}" ${!canEdit ? 'disabled' : ''}>${p.grade}級:${esc(p.name)}</button>`
+      )
+      .join(' ');
+
+    return `
+      <div style="display:flex; justify-content:space-between; align-items:center; background:#f8fafc; padding:8px 10px; border-radius:6px; border:1px solid #e2e8f0; margin-bottom:10px;">
+        <div>
+          <strong style="font-size:14px;">${esc(st.name)}</strong>（${st.age}歳・勤続${st.serviceYears}年）
+          <span class="lvl-tag">${pos.grade}級 ${esc(pos.name)}</span>
+          <div style="font-size:11.5px; color:#475569; margin-top:2px;">
+            職種：<strong>${esc(jt.name)}</strong> ｜ 学歴：${esc(st.education)} ｜ 資格：${esc(quals)}
+          </div>
+          <div style="font-size:11.5px; color:#475569;">得意分野：${esc(specs)} ｜ 現所属：<strong>${esc(Models.getUnitPathNames(org, st.unitId))}</strong></div>
+        </div>
+        <button class="btn btn-sm ${st.lockedUnit ? 'btn-primary' : ''}" data-action="toggle-staff-lock" data-staff-id="${esc(st.id)}">
+          ${st.lockedUnit ? '📌 専任固定中' : '🔓 自動異動可'}
+        </button>
+      </div>
+
+      <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:6px; text-align:center; margin-bottom:10px; font-size:11.5px;">
+        <div style="background:#f1f5f9; padding:5px; border-radius:4px;">実務 <strong>${st.stats.clerical}</strong></div>
+        <div style="background:#f1f5f9; padding:5px; border-radius:4px;">企画 <strong>${st.stats.policy}</strong></div>
+        <div style="background:#f1f5f9; padding:5px; border-radius:4px;">統率 <strong>${st.stats.coordination}</strong></div>
+        <div style="background:#f1f5f9; padding:5px; border-radius:4px;">専門 <strong>${st.stats.expertise}</strong></div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">🎖️ 職名・役職の任命（独自創設した職名にもワンクリック補職）</label>
+        <div style="display:flex; gap:4px; flex-wrap:wrap;">${posBtns}</div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">🔀 異動先をビジュアル組織ツリーからクリック発令</label>
+        ${renderVisualUnitPicker(org, {
+          pickedId: pickedDest,
+          includeIdle: true,
+          actionName: `staffcard-pick-dest:${win.id}:${st.id}`,
+          staffForFit: st,
+          maxHeight: 165
+        })}
+      </div>
+
+      <strong style="font-size:11.5px;">📜 異動・昇任履歴</strong>
+      <div style="font-size:11.5px; color:#475569; margin-top:4px; max-height:95px; overflow-y:auto;">
+        ${(st.careerLog || []).slice().reverse().map((c) => `<div>・<strong>${esc(c.dateStr)}</strong> ${esc(c.text)}</div>`).join('')}
+      </div>
+    `;
+  }
+
+  // [10] セーブ・ロード管理ウィンドウ（.exeローカルファイル保存＋JSON入出力対応！）
+  function renderSaveLoadWindowBody(app) {
+    const isExeHost = Boolean(app.hasLocalDiskApi);
+    const diskRows = (uiState.diskSaves || [])
+      .map(
+        (f) => `
+          <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 8px; border-bottom:1px solid #e2e8f0; font-size:12px;">
+            <div>
+              <strong>📄 ${esc(f.name)}</strong>
+              <span style="color:#64748b; font-size:11px; margin-left:6px;">${esc(f.updated || '')}</span>
+            </div>
+            <button class="btn btn-sm btn-primary" data-action="load-disk-slot" data-slot="${esc(f.name)}">読み込む</button>
+          </div>
+        `
+      )
+      .join('');
+
+    return `
+      <div style="background:${isExeHost ? '#ecfdf5' : '#f8fafc'}; border:1px solid ${isExeHost ? '#6ee7b7' : '#cbd5e1'}; border-radius:6px; padding:9px 11px; margin-bottom:12px; font-size:12px;">
+        ${
+          isExeHost
+            ? '💻 <strong>実行ファイル（庁舎の系譜.exe）モードで稼働中：</strong> セーブデータはフォルダ内の <code>saves/</code> に直接ファイル保存されるため、GitHub同期やフォルダコピーだけで別PCへそのまま引き継げます！'
+            : '🌐 <strong>ブラウザ直開きモードで稼働中：</strong> ブラウザ内保存のほか、JSONファイル出力・読込で別PCへ引き継げます（<code>庁舎の系譜.exe</code> から起動するとフォルダ直保存も利用できます）。'
+        }
+      </div>
+
+      ${
+        isExeHost
+          ? `
+            <div class="form-group">
+              <label class="form-label">💾 ローカル <code>saves/</code> フォルダへ新規・上書き保存</label>
+              <div style="display:flex; gap:6px;">
+                <input type="text" class="form-input" id="disk-save-name" value="slot1" placeholder="ファイル名（例: slot1, 昭和編データ）">
+                <button class="btn btn-primary" data-action="save-disk-slot">ローカル保存</button>
+              </div>
+            </div>
+            <strong style="font-size:12px; display:block; margin-bottom:4px;">📂 保存済みローカルファイル一覧</strong>
+            <div style="border:1px solid #cbd5e1; border-radius:5px; max-height:160px; overflow-y:auto; margin-bottom:12px; background:#fff;">
+              ${diskRows || '<div style="padding:12px; color:#64748b; text-align:center;">まだsaves/にファイルがありません</div>'}
+            </div>
+          `
+          : ''
+      }
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-primary" data-action="save-browser">💾 クイック保存</button>
+        <button class="btn" data-action="export-save">📥 セーブをファイル書き出し(.json)</button>
+        <button class="btn" data-action="import-save">📤 ファイルから読み込む(.json)</button>
+      </div>
+    `;
+  }
+
+  // [11] 新規ゲーム開始ウィンドウ
+  function renderNewGameWindowBody(app) {
+    const curTier = (app.state && app.state.playerTier) || 'municipality';
+    const curMode = (app.state && app.state.gameMode) || 'single_ai';
+    const curYear = 2025;
+
+    return `
+      <div id="newgame-form-box" data-sel-tier="${esc(curTier)}" data-sel-mode="${esc(curMode)}" data-sel-year="${curYear}">
+        <div class="form-group">
+          <label class="form-label">1. 管理モードを選択</label>
+          <div class="choice-grid">
+            <div class="choice-card ${curMode === 'single_ai' ? 'selected' : ''}" data-action="pick-ng-mode" data-mode="single_ai">
+              <strong>👤 単一組織専任 ＋ 他機関AI運営モード</strong>
+              <div style="font-size:11.5px; color:#475569; margin-top:3px;">選んだ1機関に集中し、他の省庁・県・市・公社はAIが自律改編します。</div>
+            </div>
+            <div class="choice-card ${curMode === 'full_control' ? 'selected' : ''}" data-action="pick-ng-mode" data-mode="full_control">
+              <strong>🌐 国〜都道府県〜市町村〜団体 全体統括モード</strong>
+              <div style="font-size:11.5px; color:#475569; margin-top:3px;">4機関すべての組織図・職制・人事をプレイヤー自身が横断操作します。</div>
+            </div>
           </div>
         </div>
-        <div class="panel-body">
-          ${bodyContent}
+
+        <div class="form-group">
+          <label class="form-label">2. 担当する組織を選択（リアル大規模編成）</label>
+          <div class="choice-grid" id="ng-org-grid">
+            ${Data.ORG_TEMPLATES.map(
+              (tpl) => `
+                <div class="choice-card ${tpl.tier === curTier ? 'selected' : ''}" data-action="pick-ng-org" data-tier="${esc(tpl.tier)}">
+                  <strong>${tpl.icon} ${esc(tpl.tierLabel)}：${esc(tpl.name)}</strong>
+                  <div style="font-size:11px; color:#1d4ed8; font-weight:600;">${esc(tpl.subtitle)}</div>
+                  <div style="font-size:11.5px; color:#475569; margin-top:3px;">${esc(tpl.desc)}</div>
+                </div>
+              `
+            ).join('')}
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">組織名の自由変更（空欄なら標準名称）</label>
+          <input type="text" class="form-input" id="ng-custom-name" placeholder="例: さくら市役所、内務環境省、みどり県庁...">
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">3. 開始時代を選択</label>
+          <div class="choice-grid" id="ng-year-grid">
+            ${Data.START_SCENARIOS.map(
+              (sc) => `
+                <div class="choice-card ${sc.year === curYear ? 'selected' : ''}" data-action="pick-ng-year" data-year="${sc.year}">
+                  <div style="font-size:10.5px; color:#1d4ed8; font-weight:700;">${esc(sc.badge)}</div>
+                  <strong>${esc(sc.title)}</strong>
+                  <div style="font-size:11.5px; color:#475569; margin-top:2px;">${esc(sc.desc)}</div>
+                </div>
+              `
+            ).join('')}
+          </div>
+        </div>
+
+        <div style="text-align:right; margin-top:10px;">
+          <button class="btn btn-primary" data-action="start-newgame-confirm" style="padding:8px 18px; font-size:13.5px;">🚀 この設定で行政運営を開始する</button>
         </div>
       </div>
     `;
   }
 
-  function renderWorkspace(app, isBackgroundTick) {
-    const state = app.state;
-    if (!state) return;
-    const wsEl = document.getElementById('workspace-root');
-    if (!wsEl) return;
+  function renderSingleWindow(app, win, isBackgroundTick) {
+    if (!app.state || win.minimized) return;
+    const bodyEl = document.getElementById(`body-${win.id}`);
+    if (!bodyEl) return;
 
-    // 入力欄・セレクト操作中はバックグラウンドティックでフォーカスを奪わない
+    // 入力操作中のウィンドウはバックグラウンドティックで上書きしない
     if (isBackgroundTick) {
       const active = document.activeElement;
-      if (active && wsEl.contains(active)) {
+      if (active && bodyEl.contains(active)) {
         const tag = active.tagName;
-        if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
-          return;
-        }
+        if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
       }
-      // 名簿・給与・アーカイブは月替わり以外の通常日ティックでは再描画不要（高速＆安定）
+      // フォーム系ウィンドウはバックグラウンド日次更新をスキップし快適操作を維持
       if (
-        state.date.day !== 1 &&
-        (uiState.activeTab === 'staff' || uiState.activeTab === 'hr' || uiState.activeTab === 'archive')
+        win.type === 'reorg' ||
+        win.type === 'newgame' ||
+        win.type === 'saveload' ||
+        win.type === 'positions' ||
+        win.type === 'staff_card' ||
+        (win.type === 'hr' && app.state.date.day !== 1) ||
+        (win.type === 'policy' && app.state.date.day !== 1) ||
+        (win.type === 'archive' && app.state.date.day !== 1)
       ) {
         return;
       }
     }
 
-    const org = getActiveOrg(state);
-    if (uiState.activeTab === 'org') {
-      wsEl.innerHTML = renderOrgTab(state, org);
-    } else if (uiState.activeTab === 'demand') {
-      wsEl.innerHTML = renderDemandTab(state, org);
-    } else if (uiState.activeTab === 'staff') {
-      wsEl.innerHTML = renderStaffTab(state, org);
-    } else if (uiState.activeTab === 'hr') {
-      wsEl.innerHTML = renderHrFinanceTab(state, org);
-    } else if (uiState.activeTab === 'archive') {
-      wsEl.innerHTML = renderArchiveTab(state, org);
-    }
+    const prevScroll = bodyEl.scrollTop;
+    const org = getActiveOrg(app.state);
+
+    let html = '';
+    if (win.type === 'org') html = renderOrgWindowBody(app.state, org);
+    else if (win.type === 'reorg') html = renderReorgWindowBody(app.state, org);
+    else if (win.type === 'demand') html = renderDemandWindowBody(app.state, org);
+    else if (win.type === 'stats') html = renderStatsWindowBody(app.state, org);
+    else if (win.type === 'hr') html = renderHrWindowBody(app.state, org);
+    else if (win.type === 'positions') html = renderPositionsWindowBody(app.state, org);
+    else if (win.type === 'policy') html = renderPolicyWindowBody(app.state, org);
+    else if (win.type === 'archive') html = renderArchiveWindowBody(app.state, org);
+    else if (win.type === 'staff_card') html = renderStaffCardWindowBody(app.state, org, win);
+    else if (win.type === 'saveload') html = renderSaveLoadWindowBody(app);
+    else if (win.type === 'newgame') html = renderNewGameWindowBody(app);
+
+    bodyEl.innerHTML = html;
+    bodyEl.scrollTop = prevScroll;
   }
 
   function renderAll(app, isBackgroundTick) {
     renderChrome(app);
-    renderWorkspace(app, isBackgroundTick);
-  }
-
-  // ====== モーダルダイアログ群 ======
-  function closeModal() {
-    const modalRoot = document.getElementById('modal-root');
-    if (modalRoot) modalRoot.innerHTML = '';
-  }
-
-  function buildDomainCheckboxes(selectedIds) {
-    const set = {};
-    (selectedIds || []).forEach((id) => {
-      set[id] = true;
+    uiState.windows.forEach((win) => {
+      mountWindowDom(app, win);
+      renderSingleWindow(app, win, isBackgroundTick);
     });
-    return `
-      <div class="domain-check-grid">
-        ${Data.DOMAINS.map(
-          (d) => `
-            <label class="domain-check-item">
-              <input type="checkbox" name="modal-domain" value="${esc(d.id)}" ${set[d.id] ? 'checked' : ''}>
-              <span>${esc(d.name)}</span>
-            </label>
-          `
-        ).join('')}
-      </div>
-    `;
-  }
-
-  // 1. 新部署設置モーダル
-  function openCreateUnitModal(app) {
-    const org = getActiveOrg(app.state);
-    const parent = Models.getUnitById(org, uiState.selectedUnitId) || Models.getUnitById(org, org.rootUnitId);
-    const maxLevel = org.levels.length - 1;
-    const defaultLevel = Math.min(maxLevel, parent.levelIndex + 1);
-
-    const levelOptions = org.levels
-      .map((lbl, idx) => {
-        if (idx <= parent.levelIndex) return '';
-        return `<option value="${idx}" ${idx === defaultLevel ? 'selected' : ''}>${esc(lbl)}</option>`;
-      })
-      .join('');
-
-    const modalRoot = document.getElementById('modal-root');
-    modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-box">
-          <div class="modal-header">
-            <h3 class="modal-title">➕ 「${esc(parent.name)}」の傘下に新部署を設置</h3>
-            <button class="btn btn-sm" data-action="close-modal">✕</button>
-          </div>
-          <div class="modal-body">
-            <div class="form-group">
-              <label class="form-label">新設する部署の階層区分</label>
-              <select class="form-select" id="modal-unit-level">${levelOptions}</select>
-            </div>
-            <div class="form-group">
-              <label class="form-label">新しい部署名（例：感染症対策係、DX推進課、危機管理室 など）</label>
-              <input type="text" class="form-input" id="modal-unit-name" placeholder="部署名を入力...">
-            </div>
-            <div class="form-group">
-              <label class="form-label">定員枠（実働係・直轄室の場合は3〜8名が目安。中間統括部課なら0名でOK）</label>
-              <input type="number" class="form-input" id="modal-unit-quota" value="${defaultLevel === maxLevel ? 4 : 0}" min="0" max="30">
-            </div>
-            <div class="form-group">
-              <label class="form-label">所掌業務（末端の係・実働対策室に割り当てる業務を選択。1〜2業務に絞ると高効率！）</label>
-              ${buildDomainCheckboxes([])}
-            </div>
-            <div class="form-group">
-              <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer;">
-                <input type="checkbox" id="modal-autofill-idle" checked>
-                人事待機枠に未配属職員がいれば自動的に定員まで初期配属する
-              </label>
-            </div>
-            <div class="form-group">
-              <label class="form-label">改編理由メモ（任意・年表と部署系譜に記録されます）</label>
-              <input type="text" class="form-input" id="modal-unit-memo" placeholder="例：感染症拡大に備えた専門係の独立新設">
-            </div>
-          </div>
-          <div class="modal-footer">
-            <button class="btn" data-action="close-modal">キャンセル</button>
-            <button class="btn btn-primary" data-action="confirm-create-unit" data-parent-id="${esc(parent.id)}">この内容で新設する</button>
-          </div>
-        </div>
-      </div>
-    `;
-    const input = document.getElementById('modal-unit-name');
-    if (input) input.focus();
-  }
-
-  // 2. 名称・定員・業務編集モーダル
-  function openEditUnitModal(app) {
-    const org = getActiveOrg(app.state);
-    const unit = Models.getUnitById(org, uiState.selectedUnitId);
-    if (!unit) return;
-    const isRoot = unit.parentId === null;
-
-    const modalRoot = document.getElementById('modal-root');
-    modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-box">
-          <div class="modal-header">
-            <h3 class="modal-title">✏️ 「${esc(unit.name)}」の名称・定員・所掌業務を編集</h3>
-            <button class="btn btn-sm" data-action="close-modal">✕</button>
-          </div>
-          <div class="modal-body">
-            <div class="form-group">
-              <label class="form-label">部署名（改称すると系譜と年表に記録されます）</label>
-              <input type="text" class="form-input" id="modal-edit-name" value="${esc(unit.name)}">
-            </div>
-            ${
-              !isRoot
-                ? `
-                  <div class="form-group">
-                    <label class="form-label">直属定員枠（名）</label>
-                    <input type="number" class="form-input" id="modal-edit-quota" value="${unit.quota || 0}" min="0" max="40">
-                  </div>
-                  <div class="form-group">
-                    <label class="form-label">所掌業務（チェックで追加・解除）</label>
-                    ${buildDomainCheckboxes(unit.domains || [])}
-                  </div>
-                `
-                : '<p style="font-size:12px; color:#64748b;">最上位機関の名称を変更できます。</p>'
-            }
-            <div class="form-group">
-              <label class="form-label">改編理由メモ（任意）</label>
-              <input type="text" class="form-input" id="modal-edit-memo" placeholder="例：時代の変化に合わせ電算情報係からDX推進係へ改称">
-            </div>
-          </div>
-          <div class="modal-footer">
-            <button class="btn" data-action="close-modal">キャンセル</button>
-            <button class="btn btn-primary" data-action="confirm-edit-unit" data-unit-id="${esc(unit.id)}">変更を決裁する</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  // 3. 昇格・格下げモーダル
-  function openLevelUnitModal(app, dir) {
-    const org = getActiveOrg(app.state);
-    const unit = Models.getUnitById(org, uiState.selectedUnitId);
-    if (!unit || unit.parentId === null) return;
-    const targetLevel = dir === 'promote' ? unit.levelIndex - 1 : unit.levelIndex + 1;
-    const targetLabel = org.levels[targetLevel];
-    if (!targetLabel) return;
-
-    const word = dir === 'promote' ? '昇格（格上げ）' : '格下げ再編';
-    const modalRoot = document.getElementById('modal-root');
-    modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-box">
-          <div class="modal-header">
-            <h3 class="modal-title">${dir === 'promote' ? '⬆️' : '⬇️'} 「${esc(unit.name)}」を${esc(targetLabel)}へ${word}</h3>
-            <button class="btn btn-sm" data-action="close-modal">✕</button>
-          </div>
-          <div class="modal-body">
-            <p style="font-size:13px; color:#475569; margin-top:0;">
-              現在の階層「<strong>${esc(org.levels[unit.levelIndex])}</strong>」から「<strong>${esc(targetLabel)}</strong>」へ変更します。合わせて名称を変更することも可能です（例：〇〇係 → 〇〇課・室）。
-            </p>
-            <div class="form-group">
-              <label class="form-label">改組後の部署名</label>
-              <input type="text" class="form-input" id="modal-lvl-name" value="${esc(unit.name)}">
-            </div>
-            <div class="form-group">
-              <label class="form-label">改編理由メモ（任意）</label>
-              <input type="text" class="form-input" id="modal-lvl-memo" placeholder="例：業務重要度の高まりに伴う課への格上げ">
-            </div>
-          </div>
-          <div class="modal-footer">
-            <button class="btn" data-action="close-modal">キャンセル</button>
-            <button class="btn btn-primary" data-action="confirm-level-unit" data-unit-id="${esc(unit.id)}" data-dir="${esc(dir)}">${word}を実行</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  // 4. 上位部署の移管モーダル
-  function openMoveUnitModal(app) {
-    const org = getActiveOrg(app.state);
-    const unit = Models.getUnitById(org, uiState.selectedUnitId);
-    if (!unit || unit.parentId === null) return;
-    const descIds = Models.getDescendantUnitIds(org, unit.id);
-    const maxLevel = org.levels.length - 1;
-
-    const candidates = org.units.filter(
-      (u) => u.id !== unit.id && descIds.indexOf(u.id) === -1 && u.levelIndex < maxLevel
-    );
-    const opts = candidates
-      .map(
-        (u) =>
-          `<option value="${esc(u.id)}" ${u.id === unit.parentId ? 'selected' : ''}>[${esc(org.levels[u.levelIndex])}] ${esc(Models.getUnitPathNames(org, u.id))}</option>`
-      )
-      .join('');
-
-    const modalRoot = document.getElementById('modal-root');
-    modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-box">
-          <div class="modal-header">
-            <h3 class="modal-title">🔀 「${esc(unit.name)}」の上位組織を移管</h3>
-            <button class="btn btn-sm" data-action="close-modal">✕</button>
-          </div>
-          <div class="modal-body">
-            <div class="form-group">
-              <label class="form-label">新しい移管先（親部署）を選択</label>
-              <select class="form-select" id="modal-move-parent">${opts}</select>
-            </div>
-            <div class="form-group">
-              <label class="form-label">改編理由メモ（任意）</label>
-              <input type="text" class="form-input" id="modal-move-memo" placeholder="例：窓口・福祉連携強化のため市民福祉部傘下へ移管">
-            </div>
-          </div>
-          <div class="modal-footer">
-            <button class="btn" data-action="close-modal">キャンセル</button>
-            <button class="btn btn-primary" data-action="confirm-move-unit" data-unit-id="${esc(unit.id)}">移管を決裁する</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  // 5. 他部署との統合モーダル
-  function openMergeUnitModal(app) {
-    const org = getActiveOrg(app.state);
-    const unit = Models.getUnitById(org, uiState.selectedUnitId);
-    if (!unit || unit.parentId === null) return;
-    const descIds = Models.getDescendantUnitIds(org, unit.id);
-
-    const candidates = org.units.filter((u) => {
-      if (u.parentId === null || u.id === unit.id) return false;
-      if (descIds.indexOf(u.id) !== -1) return false;
-      const theirDesc = Models.getDescendantUnitIds(org, u.id);
-      if (theirDesc.indexOf(unit.id) !== -1) return false;
-      return true;
-    });
-
-    if (candidates.length === 0) {
-      showToast('統合できる他部署がありません', '親子関係にない別の部署が必要です。', 'warn');
-      return;
-    }
-
-    const opts = candidates
-      .map(
-        (u) =>
-          `<option value="${esc(u.id)}">[${esc(org.levels[u.levelIndex])}] ${esc(Models.getUnitPathNames(org, u.id))}（定員${u.quota}）</option>`
-      )
-      .join('');
-
-    const modalRoot = document.getElementById('modal-root');
-    modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-box">
-          <div class="modal-header">
-            <h3 class="modal-title">🔗 「${esc(unit.name)}」と他部署を統合（合併）</h3>
-            <button class="btn btn-sm" data-action="close-modal">✕</button>
-          </div>
-          <div class="modal-body">
-            <p style="font-size:12.5px; color:#475569; margin-top:0;">
-              選択した相手部署の<strong>所属職員・所掌業務・傘下部署</strong>をすべて引き継ぎ、相手部署は「統合廃止アーカイブ」へ歴史保存されます。
-            </p>
-            <div class="form-group">
-              <label class="form-label">統合する相手部署</label>
-              <select class="form-select" id="modal-merge-target">${opts}</select>
-            </div>
-            <div class="form-group">
-              <label class="form-label">統合後の新しい部署名</label>
-              <input type="text" class="form-input" id="modal-merge-name" value="${esc(unit.name)}">
-            </div>
-            <div class="form-group">
-              <label class="form-label">改編理由メモ（任意）</label>
-              <input type="text" class="form-input" id="modal-merge-memo" placeholder="例：行財政改革に伴う関連係の集約・ワンストップ化">
-            </div>
-          </div>
-          <div class="modal-footer">
-            <button class="btn" data-action="close-modal">キャンセル</button>
-            <button class="btn btn-primary" data-action="confirm-merge-unit" data-unit-id="${esc(unit.id)}">2部署を統合する</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  // 6. 部署廃止確認モーダル
-  function openAbolishUnitModal(app) {
-    const org = getActiveOrg(app.state);
-    const unit = Models.getUnitById(org, uiState.selectedUnitId);
-    if (!unit || unit.parentId === null) return;
-    const agg = Models.getUnitAggregate(org, unit.id);
-    const subCount = Models.getDescendantUnitIds(org, unit.id).length;
-
-    const modalRoot = document.getElementById('modal-root');
-    modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-box">
-          <div class="modal-header">
-            <h3 class="modal-title">🗑️ 「${esc(unit.name)}」の廃止確認</h3>
-            <button class="btn btn-sm" data-action="close-modal">✕</button>
-          </div>
-          <div class="modal-body">
-            <p style="font-size:13px; color:#0f172a; margin-top:0;">
-              「<strong>${esc(unit.name)}</strong>」${subCount > 0 ? `および傘下 ${subCount} 部署` : ''}を廃止しますか？
-            </p>
-            <ul style="font-size:12.5px; color:#475569;">
-              <li>所属している職員 <strong>${agg.headcount}名</strong> は解雇されず「人事待機枠」へ移ります（すぐに他部署へ再配置できます）。</li>
-              <li>この部署のこれまでの系譜は「廃止・統合部署の記録」に永久保存されます。</li>
-            </ul>
-            <div class="form-group">
-              <label class="form-label">廃止理由メモ（任意）</label>
-              <input type="text" class="form-input" id="modal-abolish-memo" placeholder="例：緊急事態収束に伴う臨時対策室の廃止">
-            </div>
-          </div>
-          <div class="modal-footer">
-            <button class="btn" data-action="close-modal">キャンセル</button>
-            <button class="btn btn-danger" data-action="confirm-abolish-unit" data-unit-id="${esc(unit.id)}">廃止を実行する</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  // 7. この部署へ職員を呼ぶモーダル
-  function openAssignHereModal(app) {
-    const org = getActiveOrg(app.state);
-    const unit = Models.getUnitById(org, uiState.selectedUnitId);
-    if (!unit) return;
-
-    const candidates = org.staff
-      .filter((s) => s.unitId !== unit.id)
-      .map((s) => ({
-        staff: s,
-        fit: Math.round(Models.scoreStaffForUnit(org, s, unit))
-      }))
-      .sort((a, b) => {
-        const aIdle = a.staff.unitId === null ? 1 : 0;
-        const bIdle = b.staff.unitId === null ? 1 : 0;
-        return bIdle - aIdle || b.fit - a.fit;
-      });
-
-    const rows = candidates
-      .slice(0, 40)
-      .map(({ staff, fit }) => {
-        const jt = Data.JOB_TYPE_MAP[staff.jobType];
-        const curLoc = staff.unitId ? Models.getUnitNameById(org, staff.unitId) : '★人事待機枠';
-        const quals = staff.qualifications.map((q) => (Data.QUAL_MAP[q] ? Data.QUAL_MAP[q].name : '')).join('・');
-        return `
-          <tr>
-            <td><strong>${esc(staff.name)}</strong> (${staff.age}歳)</td>
-            <td>${esc(jt.short)}</td>
-            <td>${esc(curLoc)}</td>
-            <td style="font-size:11.5px;">${esc(quals || '-')}</td>
-            <td><strong>${fit}</strong></td>
-            <td>
-              <button class="btn btn-sm btn-primary" data-action="quick-pull-staff" data-staff-id="${esc(staff.id)}" data-target-unit="${esc(unit.id)}">ここへ異動</button>
-            </td>
-          </tr>
-        `;
-      })
-      .join('');
-
-    const modalRoot = document.getElementById('modal-root');
-    modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-box modal-lg">
-          <div class="modal-header">
-            <h3 class="modal-title">👤 「${esc(unit.name)}」へ職員を異動配置（適性順）</h3>
-            <button class="btn btn-sm" data-action="close-modal">✕</button>
-          </div>
-          <div class="modal-body">
-            <table class="data-table">
-              <thead>
-                <tr><th>氏名</th><th>職種</th><th>現所属</th><th>保有資格</th><th>適性値</th><th>発令</th></tr>
-              </thead>
-              <tbody>${rows || '<tr><td colspan="6">異動可能な他部署職員がいません。</td></tr>'}</tbody>
-            </table>
-          </div>
-          <div class="modal-footer">
-            <button class="btn" data-action="close-modal">閉じる</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  // 8. 職員個人カルテ＆異動モーダル
-  function openStaffDetailModal(app, staffId) {
-    const org = getActiveOrg(app.state);
-    const st = org.staff.find((s) => s.id === staffId);
-    if (!st) return;
-    const rank = Data.RANKS[st.rankIndex] || Data.RANKS[0];
-    const jt = Data.JOB_TYPE_MAP[st.jobType];
-    const canEdit = !org.aiControlled;
-
-    const unitOpts =
-      `<option value="" ${st.unitId === null ? 'selected' : ''}>人事待機枠（未配属）</option>` +
-      org.units
-        .filter((u) => u.parentId !== null)
-        .map(
-          (u) =>
-            `<option value="${esc(u.id)}" ${st.unitId === u.id ? 'selected' : ''}>[${esc(org.levels[u.levelIndex])}] ${esc(Models.getUnitPathNames(org, u.id))} (${org.staff.filter((x) => x.unitId === u.id).length}/${u.quota}名)</option>`
-        )
-        .join('');
-
-    const qualBadges = st.qualifications
-      .map((q) => (Data.QUAL_MAP[q] ? `<span class="domain-chip">${esc(Data.QUAL_MAP[q].name)}</span>` : ''))
-      .join(' ');
-    const specBadges = st.specialties
-      .map((d) => (Data.DOMAIN_MAP[d] ? `<span class="domain-chip">${esc(Data.DOMAIN_MAP[d].name)}</span>` : ''))
-      .join(' ');
-
-    const careerHtml = (st.careerLog || [])
-      .slice()
-      .reverse()
-      .map((c) => `<div class="lineage-item"><span class="lineage-date">${esc(c.dateStr)}</span>${esc(c.text)}</div>`)
-      .join('');
-
-    const modalRoot = document.getElementById('modal-root');
-    modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-box">
-          <div class="modal-header">
-            <h3 class="modal-title">🪪 職員人事カルテ：${esc(st.name)}（${st.age}歳）</h3>
-            <button class="btn btn-sm" data-action="close-modal">✕</button>
-          </div>
-          <div class="modal-body">
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; background:#f8fafc; padding:12px; border-radius:6px; border:1px solid #e2e8f0; margin-bottom:12px; font-size:12.5px;">
-              <div><strong>職位：</strong>${esc(rank.name)}</div>
-              <div><strong>職種区分：</strong>${esc(jt.name)}</div>
-              <div><strong>入庁年・勤続：</strong>${st.joinYear}年入庁（勤続${st.serviceYears}年）</div>
-              <div><strong>最終学歴：</strong>${esc(st.education)}</div>
-              <div><strong>保有資格：</strong>${qualBadges || 'なし'}</div>
-              <div><strong>得意分野：</strong>${specBadges || 'なし'}</div>
-            </div>
-
-            <div class="diag-grid">
-              <div class="diag-box"><div class="diag-box-label">実務処理 / 政策企画</div><div class="diag-box-val">${st.stats.clerical} / ${st.stats.policy}</div></div>
-              <div class="diag-box"><div class="diag-box-label">調整統率 / 専門知見</div><div class="diag-box-val">${st.stats.coordination} / ${st.stats.expertise}</div></div>
-              <div class="diag-box"><div class="diag-box-label">士気 / 疲労 / 習熟</div><div class="diag-box-val">${st.morale} / ${st.fatigue} / ${st.familiarity}%</div></div>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label">配置転換（異動先部署の指定）</label>
-              <div style="display:flex; gap:8px;">
-                <select class="form-select" id="modal-staff-dest" ${!canEdit ? 'disabled' : ''}>${unitOpts}</select>
-                <button class="btn btn-primary" data-action="confirm-transfer-staff" data-staff-id="${esc(st.id)}" ${!canEdit ? 'disabled' : ''}>異動発令</button>
-              </div>
-            </div>
-
-            <strong style="font-size:12.5px; display:block; margin:12px 0 6px 0;">📜 個人異動・任用履歴</strong>
-            <div class="lineage-list">${careerHtml}</div>
-          </div>
-          <div class="modal-footer">
-            <button class="btn" data-action="close-modal">閉じる</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  // 9. 即戦力中途採用モーダル
-  function openEmergencyRecruitModal(app) {
-    const org = getActiveOrg(app.state);
-    const jobOpts = Data.JOB_TYPES.map((j) => `<option value="${esc(j.id)}">${esc(j.name)}</option>`).join('');
-    const unitOpts =
-      `<option value="">人事待機枠へ入れる（あとで配属）</option>` +
-      org.units
-        .filter((u) => Models.isOperationalUnit(org, u))
-        .map((u) => `<option value="${esc(u.id)}">${esc(Models.getUnitPathNames(org, u.id))} (${org.staff.filter((x) => x.unitId === u.id).length}/${u.quota}名)</option>`)
-        .join('');
-
-    const modalRoot = document.getElementById('modal-root');
-    modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-box">
-          <div class="modal-header">
-            <h3 class="modal-title">🎓 即戦力・専門職の中途採用</h3>
-            <button class="btn btn-sm" data-action="close-modal">✕</button>
-          </div>
-          <div class="modal-body">
-            <p style="font-size:12.5px; color:#475569; margin-top:0;">
-              感染症拡大やDX対応など急な需要増に対し、年度途中でも社会人経験者・有資格者を緊急採用できます（採用・研修費：<strong>1名あたり 280万円</strong> ／ 現在基金：${Math.round(org.finance.fund).toLocaleString()}万円）。
-            </p>
-            <div class="form-group">
-              <label class="form-label">募集する専門職種</label>
-              <select class="form-select" id="modal-rec-job">${jobOpts}</select>
-            </div>
-            <div class="form-group">
-              <label class="form-label">採用人数（1〜8名）</label>
-              <input type="number" class="form-input" id="modal-rec-count" value="2" min="1" max="8">
-            </div>
-            <div class="form-group">
-              <label class="form-label">初期配属先</label>
-              <select class="form-select" id="modal-rec-unit">${unitOpts}</select>
-            </div>
-          </div>
-          <div class="modal-footer">
-            <button class="btn" data-action="close-modal">キャンセル</button>
-            <button class="btn btn-primary" data-action="confirm-emergency-recruit">中途採用を実施する</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  // 10. 新規ゲーム開始・設定モーダル
-  function openNewGameModal(app, canCancel) {
-    const curTier = (app.state && app.state.playerTier) || 'municipality';
-    const curMode = (app.state && app.state.gameMode) || 'single_ai';
-    const curYear = 2025;
-
-    const orgCards = Data.ORG_TEMPLATES.map(
-      (tpl) => `
-        <div class="choice-card ${tpl.tier === curTier ? 'selected' : ''}" data-action="pick-ng-org" data-tier="${esc(tpl.tier)}">
-          <div style="font-size:15px; font-weight:700;">${tpl.icon} ${esc(tpl.tierLabel)}：${esc(tpl.name)}</div>
-          <div style="font-size:11.5px; color:#1d4ed8; font-weight:600; margin:2px 0 5px 0;">階層：${tpl.levels.map(esc).join(' › ')}</div>
-          <div style="font-size:12px; color:#475569;">${esc(tpl.desc)}</div>
-        </div>
-      `
-    ).join('');
-
-    const yearCards = Data.START_SCENARIOS.map(
-      (sc) => `
-        <div class="choice-card ${sc.year === curYear ? 'selected' : ''}" data-action="pick-ng-year" data-year="${sc.year}">
-          <div style="font-size:11px; font-weight:700; color:#1d4ed8;">${esc(sc.badge)}</div>
-          <div style="font-size:13.5px; font-weight:700; margin:2px 0 4px 0;">${esc(sc.title)}</div>
-          <div style="font-size:12px; color:#475569;">${esc(sc.desc)}</div>
-        </div>
-      `
-    ).join('');
-
-    const modalRoot = document.getElementById('modal-root');
-    modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-box modal-lg">
-          <div class="modal-header">
-            <h3 class="modal-title">🏛️ 役所組織運営ゲーム ― 新規運営スタート設定</h3>
-            ${canCancel ? '<button class="btn btn-sm" data-action="close-modal">✕</button>' : ''}
-          </div>
-          <div class="modal-body" id="newgame-form-box" data-sel-tier="${esc(curTier)}" data-sel-mode="${esc(curMode)}" data-sel-year="${curYear}">
-            <div class="form-group">
-              <label class="form-label">1. 管理モードを選択</label>
-              <div class="choice-grid">
-                <div class="choice-card ${curMode === 'single_ai' ? 'selected' : ''}" data-action="pick-ng-mode" data-mode="single_ai">
-                  <div style="font-weight:700;">👤 単一組織専任 ＋ 他機関AI自動運営モード（おすすめ）</div>
-                  <div style="font-size:12px; color:#475569; margin-top:4px;">選んだ1つの役所をじっくり運営し、他の省庁・県・市・団体はAIが時世に合わせて自動で改編・連携します。</div>
-                </div>
-                <div class="choice-card ${curMode === 'full_control' ? 'selected' : ''}" data-action="pick-ng-mode" data-mode="full_control">
-                  <div style="font-weight:700;">🌐 国〜都道府県〜市町村〜団体 全体統括モード</div>
-                  <div style="font-size:12px; color:#475569; margin-top:4px;">国の省庁から県庁・市役所・公社まですべての組織図と人事をプレイヤー自身が横断的に操作できます。</div>
-                </div>
-              </div>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label">2. 最初に担当する組織を選択（省庁・都道府県・市町村・その他団体）</label>
-              <div class="choice-grid" id="ng-org-grid">
-                ${orgCards}
-              </div>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label">任意の組織名カスタマイズ（空欄なら上記の標準名称になります）</label>
-              <input type="text" class="form-input" id="ng-custom-name" placeholder="例：さくら市役所、厚生環境省、みどり県庁 など自由に入力可能">
-            </div>
-
-            <div class="form-group">
-              <label class="form-label">3. 開始する時代を選択（どの時代から始めても歴史が未来へ進行します）</label>
-              <div class="choice-grid" id="ng-year-grid">
-                ${yearCards}
-              </div>
-            </div>
-          </div>
-          <div class="modal-footer">
-            ${canCancel ? '<button class="btn" data-action="close-modal">キャンセル</button>' : ''}
-            <button class="btn btn-primary" data-action="start-newgame-confirm" style="padding:9px 20px; font-size:14px;">🚀 この設定で行政運営を開始する</button>
-          </div>
-        </div>
-      </div>
-    `;
   }
 
   GovSim.UI = {
     uiState,
     getActiveOrg,
     showToast,
+    openWindow,
+    closeWindow,
+    focusWindow,
+    tileWindows,
     renderChrome,
-    renderWorkspace,
-    renderAll,
-    closeModal,
-    openCreateUnitModal,
-    openEditUnitModal,
-    openLevelUnitModal,
-    openMoveUnitModal,
-    openMergeUnitModal,
-    openAbolishUnitModal,
-    openAssignHereModal,
-    openStaffDetailModal,
-    openEmergencyRecruitModal,
-    openNewGameModal
+    renderSingleWindow,
+    renderAll
   };
 })();

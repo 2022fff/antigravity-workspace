@@ -5,7 +5,6 @@
   const Data = GovSim.Data;
   const Models = GovSim.Models;
 
-  // 福利厚生の総合補正集計
   function getWelfareEffects(org, currentYear) {
     const eff = {
       outputMult: 1.0,
@@ -39,13 +38,12 @@
     return eff;
   }
 
-  // 国・都道府県・市町村・団体間の相互波及効果を計算
   function computeInterGovEffects(state) {
     const effects = {
       nationalGrantMult: 1.0,
       nationalPolicyEff: 1.0,
       prefRegionalSupport: 1.0,
-      localSpillover: {} // domainId -> extra multiplier
+      localSpillover: {}
     };
     if (!state.organizations || state.organizations.length === 0) return effects;
 
@@ -56,7 +54,6 @@
     if (ministry && ministry.domainStats) {
       const finF = (ministry.domainStats.budget_fin && ministry.domainStats.budget_fin.fulfillment) || 100;
       const dxF = (ministry.domainStats.digital_dx && ministry.domainStats.digital_dx.fulfillment) || 100;
-      // 国の行財政・DXが充実していると地方への交付金・標準化支援が向上
       effects.nationalGrantMult = Models.clamp(0.92 + (finF / 100) * 0.10, 0.88, 1.06);
       effects.nationalPolicyEff = Models.clamp(0.96 + (dxF / 100) * 0.06, 0.94, 1.05);
     }
@@ -67,7 +64,6 @@
       effects.prefRegionalSupport = Models.clamp(0.95 + ((medF + disF) / 200) * 0.08, 0.92, 1.06);
     }
 
-    // 基礎自治体が特定分野で深刻な残務を抱えると、県や公社・国へ広域応援需要が波及
     if (muni && muni.domainStats) {
       Data.DOMAINS.forEach((d) => {
         const st = muni.domainStats[d.id];
@@ -81,7 +77,7 @@
     return effects;
   }
 
-  // 1組織の需要・供給能力・部署診断の再計算
+  // 1組織の高速一括再計算（O(U + N) ツリー集計キャッシュ付き）
   function recalculateOrg(state, org) {
     const year = state.date.year;
     const era = Data.getEraForYear(year);
@@ -93,63 +89,107 @@
       localSpillover: {}
     };
 
+    // 高速参照用の職制マップと子部署マップを作成
+    const posMap = {};
+    org.positions.forEach((p) => {
+      posMap[p.id] = p;
+    });
+
+    const childrenMap = {};
+    org.units.forEach((u) => {
+      childrenMap[u.id] = [];
+    });
+    org.units.forEach((u) => {
+      if (u.parentId && childrenMap[u.parentId]) {
+        childrenMap[u.parentId].push(u);
+      }
+    });
+
+    const staffByUnit = {};
+    const salaryRatio = ((org.hrPolicy && org.hrPolicy.salaryIndex) || 100) / 100;
+    org.staff.forEach((s) => {
+      const key = s.unitId || '__idle__';
+      if (!staffByUnit[key]) staffByUnit[key] = [];
+      staffByUnit[key].push(s);
+    });
+
+    // ボトムアップ再帰で各部署の現員・定員・人件費をO(U+N)で集計キャッシュ
+    function computeAgg(unitId) {
+      const u = Models.getUnitById(org, unitId);
+      if (!u) return { directHeadcount: 0, headcount: 0, quota: 0, directSalaryCost: 0, totalSalaryCost: 0 };
+      const directList = staffByUnit[u.id] || [];
+      let directSalary = 0;
+      for (let i = 0; i < directList.length; i++) {
+        const pos = posMap[directList[i].positionId] || org.positions[org.positions.length - 1];
+        directSalary += 35 * (pos ? pos.salaryMult : 0.9) * salaryRatio;
+      }
+      let headcount = directList.length;
+      let quota = u.quota || 0;
+      let totalSalary = directSalary;
+
+      const ch = childrenMap[u.id] || [];
+      for (let i = 0; i < ch.length; i++) {
+        const subAgg = computeAgg(ch[i].id);
+        headcount += subAgg.headcount;
+        quota += subAgg.quota;
+        totalSalary += subAgg.totalSalaryCost;
+      }
+
+      u.agg = {
+        directHeadcount: directList.length,
+        headcount,
+        directQuota: u.quota || 0,
+        quota,
+        directSalaryCost: Math.round(directSalary),
+        totalSalaryCost: Math.round(totalSalary)
+      };
+      return u.agg;
+    }
+    computeAgg(org.rootUnitId);
+
     const yearsElapsed = Math.max(0, year - state.startYear);
     const organicGrowth = 1 + Math.min(0.35, yearsElapsed * 0.008);
+    const dScale = org.demandScale || 1.0;
 
-    // 1. 各分野の現在需要を算出
+    // 1. 各分野の現在需要算出
     const demands = {};
     Data.DOMAINS.forEach((d) => {
       const tierWeight = org.domainWeights[d.id] || 1.0;
       const eraMult = (era.multipliers && era.multipliers[d.id]) || 1.0;
       let eventMult = 1.0;
       (state.activeEvents || []).forEach((ev) => {
-        if (ev.multipliers && ev.multipliers[d.id]) {
-          eventMult *= ev.multipliers[d.id];
-        }
+        if (ev.multipliers && ev.multipliers[d.id]) eventMult *= ev.multipliers[d.id];
       });
       const spillover =
         org.tier !== 'municipality' && interGov.localSpillover[d.id] ? interGov.localSpillover[d.id] : 1.0;
 
-      const rawDemand = d.baseDemand * tierWeight * eraMult * eventMult * org.scale * organicGrowth * spillover;
-      demands[d.id] = Math.max(8, Math.round(rawDemand));
+      const rawDemand = d.baseDemand * tierWeight * eraMult * eventMult * dScale * organicGrowth * spillover;
+      demands[d.id] = Math.max(10, Math.round(rawDemand));
     });
 
-    // 2. 組織全体の構造補正（縦割り・DX・中間管理職比率）
-    const middleUnits = org.units.filter((u) => u.parentId !== null && Models.getChildrenUnits(org, u.id).length > 0);
-    const opUnits = org.units.filter((u) => Models.isOperationalUnit(org, u));
+    // 2. 組織全体の縦割り・DX補正
+    const middleUnits = org.units.filter((u) => u.parentId !== null && (childrenMap[u.id] || []).length > 0);
+    const opUnits = org.units.filter((u) => u.parentId !== null && ((u.domains && u.domains.length > 0) || (childrenMap[u.id] || []).length === 0));
 
-    // 実働係に対して中間管理部署（部・課）が多すぎると屋上屋（縦割り）ペナルティ
     let siloMult = 1.0;
     if (opUnits.length > 0 && middleUnits.length > opUnits.length * 0.85) {
       const excess = middleUnits.length - opUnits.length * 0.85;
-      const rawPenalty = Math.min(0.18, excess * 0.025) * welfareEff.siloPenaltyMult;
-      siloMult = 1.0 - rawPenalty;
+      siloMult = 1.0 - Math.min(0.18, excess * 0.02) * welfareEff.siloPenaltyMult;
     }
 
-    // 前回のDX充足による全庁事務効率ボーナス
     const prevDxFulfill =
-      (org.domainStats && org.domainStats.digital_dx && org.domainStats.digital_dx.fulfillment) || 95;
+      (org.domainStats && org.domainStats.digital_dx && org.domainStats.digital_dx.fulfillment) || 96;
     const dxOrgBonus = Models.clamp(0.94 + Math.min(130, prevDxFulfill) * 0.0012, 0.92, 1.12);
 
-    // 各ドメインを何部署が重複して所掌しているかカウント（二重行政チェック）
+    // 同一業務を抱える部署数（標準3〜4係までは専門分担として適正、過度に細分化・乱立すると二重行政ロス）
     const domainUnitCount = {};
     Data.DOMAINS.forEach((d) => {
       domainUnitCount[d.id] = 0;
     });
     opUnits.forEach((u) => {
       (u.domains || []).forEach((dId) => {
-        if (domainUnitCount[dId] !== undefined) {
-          domainUnitCount[dId]++;
-        }
+        if (domainUnitCount[dId] !== undefined) domainUnitCount[dId]++;
       });
-    });
-
-    // 職員を所属部署ごとにグルーピング
-    const staffByUnit = {};
-    org.staff.forEach((s) => {
-      const key = s.unitId || '__idle__';
-      if (!staffByUnit[key]) staffByUnit[key] = [];
-      staffByUnit[key].push(s);
     });
 
     const capacities = {};
@@ -157,13 +197,12 @@
       capacities[d.id] = 0;
     });
 
-    // 3. 各部署の出力・診断値を計算
+    // 3. 各部署の出力・診断値算出
     org.units.forEach((u) => {
       const directStaff = staffByUnit[u.id] || [];
       const uDomains = u.domains || [];
-      const isOp = Models.isOperationalUnit(org, u);
+      const isOp = u.parentId !== null && (uDomains.length > 0 || (childrenMap[u.id] || []).length === 0);
 
-      // 多重所掌補正（1係1業務なら専任ボーナス+8%、3業務以上で分散低下）
       let focusMult = 1.0;
       let focusTag = '標準';
       if (uDomains.length === 1) {
@@ -180,31 +219,32 @@
         focusTag = '業務過多混乱 (-28%)';
       }
 
-      // 1つの係に人数を詰め込みすぎた場合の過密調整ロス（9名超から緩やかに減衰）
+      // 大規模対応：1つの末端部署が32名を超えるとスパン・オブ・コントロール過密減衰（分割を促す）
       let spanMult = 1.0;
-      if (directStaff.length > 9) {
-        spanMult = Math.max(0.78, 1.0 - (directStaff.length - 9) * 0.03);
+      if (directStaff.length > 32) {
+        spanMult = Math.max(0.75, 1.0 - (directStaff.length - 32) * 0.012);
       }
 
-      // 係長級以上のリーダー有無ボーナス
-      const hasLeader = directStaff.some((s) => s.rankIndex >= 2);
-      const leaderMult = directStaff.length > 0 ? (hasLeader ? 1.05 : 0.93) : 1.0;
-
+      // ライン管理職または4級（係長級）以上がいれば統率ボーナス
+      let hasLeader = false;
       let avgFamiliarity = 0;
       let avgFatigue = 0;
+      for (let i = 0; i < directStaff.length; i++) {
+        const s = directStaff[i];
+        const p = posMap[s.positionId];
+        if (p && (p.roleType === 'line_manager' || p.grade >= 4)) hasLeader = true;
+        avgFamiliarity += s.familiarity;
+        avgFatigue += s.fatigue;
+      }
       if (directStaff.length > 0) {
-        directStaff.forEach((s) => {
-          avgFamiliarity += s.familiarity;
-          avgFatigue += s.fatigue;
-        });
         avgFamiliarity = Math.round(avgFamiliarity / directStaff.length);
         avgFatigue = Math.round(avgFatigue / directStaff.length);
       }
+      const leaderMult = directStaff.length > 0 ? (hasLeader ? 1.05 : 0.92) : 1.0;
 
       let unitTotalOutput = 0;
 
       if (isOp && uDomains.length > 0 && directStaff.length > 0) {
-        // 需要比率に応じて係内のエフォート配分を決定
         let domDemandSum = 0;
         uDomains.forEach((dId) => {
           domDemandSum += demands[dId] || 30;
@@ -215,20 +255,28 @@
           if (!domDef) return;
           const share = domDemandSum > 0 ? (demands[dId] || 30) / domDemandSum : 1 / uDomains.length;
 
-          // 二重行政（重複所掌）補正
+          // 大規模省庁では1分野を3〜5係（企画係・基準係・監査係など）で分担するのが自然なため、6部署以上乱立時から重複調整ロス発生
           const dupCount = domainUnitCount[dId] || 1;
-          const dupMult = dupCount === 1 ? 1.0 : dupCount === 2 ? 0.92 : Math.max(0.75, 1.0 - (dupCount - 1) * 0.09);
+          const dupMult = dupCount <= 5 ? 1.0 : Math.max(0.76, 1.0 - (dupCount - 5) * 0.05);
 
           let domainOut = 0;
-          directStaff.forEach((st) => {
+          for (let i = 0; i < directStaff.length; i++) {
+            const st = directStaff[i];
+            const pos = posMap[st.positionId];
             const rawStat =
               st.stats.clerical * 0.34 +
               st.stats.expertise * 0.32 +
               st.stats.policy * 0.18 +
               st.stats.coordination * 0.16;
-            let individual = rawStat / 4.85; // 1人あたり基礎出力 約11〜16
+            let individual = rawStat / 5.15;
 
-            // 職種・得意分野・資格の一致ボーナス
+            // 専門スタッフ職（参事官・主幹・専門官・独自専門職）ボーナス
+            if (pos && pos.roleType === 'specialist') {
+              individual *= 1.14;
+            } else if (pos && pos.grade >= 6) {
+              individual *= 1.06;
+            }
+
             if (domDef.jobTypes.indexOf(st.jobType) !== -1) individual *= 1.24;
             if (st.specialties.indexOf(dId) !== -1) individual *= 1.14;
             let qualMatched = false;
@@ -238,15 +286,14 @@
                 break;
               }
             }
-            if (qualMatched) individual *= 1.16;
+            if (qualMatched) individual *= 1.15;
 
-            // 習熟度・士気・疲労補正
-            const famMult = 0.68 + (st.familiarity / 100) * 0.37;
+            const famMult = 0.70 + (st.familiarity / 100) * 0.35;
             const moraleMult = 0.82 + (st.morale / 100) * 0.26;
             const fatigueMult = st.fatigue > 70 ? Math.max(0.62, 1.0 - (st.fatigue - 70) * 0.012) : 1.0;
 
             domainOut += individual * famMult * moraleMult * fatigueMult;
-          });
+          }
 
           const effectiveOut =
             domainOut *
@@ -281,7 +328,6 @@
       };
     });
 
-    // 4. ドメイン統計更新
     Data.DOMAINS.forEach((d) => {
       const prev = org.domainStats[d.id] || { backlog: 0 };
       const dem = demands[d.id];
@@ -301,21 +347,18 @@
     org.idleStaffCount = (staffByUnit.__idle__ || []).length;
   }
 
-  // 月次財政収支プレビュー＆決済計算
+  // 月次財政収支計算（円グラフ用の5項目内訳も同時に返却）
   function computeMonthlyFinance(state, org) {
     const year = state.date.year;
     const welfareEff = getWelfareEffects(org, year);
     const interGov = state.interGovEffects || { nationalGrantMult: 1.0 };
 
-    // 税務充足率による歳入補正
     const taxF = (org.domainStats.tax_rev && org.domainStats.tax_rev.fulfillment) || 100;
     const taxFactor = Models.clamp(0.82 + Math.min(120, taxF) * 0.0022, 0.80, 1.09);
 
-    // 予算・行財政管理による間接経費削減補正
     const budF = (org.domainStats.budget_fin && org.domainStats.budget_fin.fulfillment) || 100;
     const overheadSave = Models.clamp(1.16 - Math.min(125, budF) * 0.0022, 0.86, 1.16);
 
-    // イベント補正
     let eventGrantMod = 1.0;
     (state.activeEvents || []).forEach((ev) => {
       if (ev.grantMod) eventGrantMod *= ev.grantMod;
@@ -328,49 +371,58 @@
       (org.baseAnnualGrant / 12) * taxFactor * interGov.nationalGrantMult * eventGrantMod * scaleGrowth
     );
 
-    // 給与支出（基礎単価 35万円/月 × 職位倍率 × 給与指数）
-    const salaryRatio = (org.hrPolicy.salaryIndex || 100) / 100;
-    let salaryTotal = 0;
+    // 1. 給与人件費（rootのagg.totalSalaryCost + 待機職員分）
+    const rootU = Models.getUnitById(org, org.rootUnitId);
+    let salaryTotal = rootU && rootU.agg ? rootU.agg.totalSalaryCost : 0;
+    const salaryRatio = ((org.hrPolicy && org.hrPolicy.salaryIndex) || 100) / 100;
     org.staff.forEach((s) => {
-      const rank = Data.RANKS[s.rankIndex] || Data.RANKS[0];
-      salaryTotal += 34 * rank.salaryMult * salaryRatio;
+      if (!s.unitId) {
+        const pos = Models.getPositionById(org, s.positionId);
+        salaryTotal += Math.round(35 * (pos ? pos.salaryMult : 0.85) * salaryRatio);
+      }
     });
-    salaryTotal = Math.round(salaryTotal);
 
-    // 福利厚生費
+    // 2. 福利厚生費
     const welfareTotal = Math.round(org.staff.length * welfareEff.monthlyCostPerStaff);
 
-    // 組織維持・管理間接費（部・課・係の数に応じて発生）
-    let highDeptCount = 0;
-    let midDeptCount = 0;
-    let leafCount = 0;
+    // 3. 行政事業運営費（各分野の供給活動に伴う直接事業費）
+    let totalDemandScale = 0;
+    Data.DOMAINS.forEach((d) => {
+      totalDemandScale += (org.domainStats[d.id] && org.domainStats[d.id].demand) || 0;
+    });
+    const operationsTotal = Math.round(totalDemandScale * 0.145 * overheadSave);
+
+    // 4. 部局・庁舎維持管理費
+    let largeCount = 0;
+    let mediumCount = 0;
+    let smallCount = 0;
     org.units.forEach((u) => {
       if (u.parentId === null) return;
-      const children = Models.getChildrenUnits(org, u.id);
-      if (children.length > 0 && u.levelIndex <= 1) highDeptCount++;
-      else if (children.length > 0) midDeptCount++;
-      else leafCount++;
+      if (u.overheadTier === 'large') largeCount++;
+      else if (u.overheadTier === 'medium') mediumCount++;
+      else smallCount++;
     });
-
-    const rawOverhead = 160 * org.scale + highDeptCount * 42 + midDeptCount * 20 + leafCount * 7;
+    const rawOverhead = org.staff.length * 4.2 + largeCount * 95 + mediumCount * 38 + smallCount * 12;
     const overheadTotal = Math.round(rawOverhead * overheadSave);
 
-    const balance = monthlyRevenue - (salaryTotal + welfareTotal + overheadTotal);
+    const totalExpense = salaryTotal + welfareTotal + operationsTotal + overheadTotal;
+    const balance = monthlyRevenue - totalExpense;
 
     return {
       monthlyRevenue,
       salaryTotal,
       welfareTotal,
+      operationsTotal,
       overheadTotal,
+      totalExpense,
       balance
     };
   }
 
-  // AI自律運営ロジック（単一組織専任モード時の他組織、またはAI委任組織用）
+  // AI自律運営ロジック（他機関AI運営用）
   function runAiGovernor(state, org) {
     if (!org.aiControlled) return;
 
-    // 1. 所掌部署がゼロになってしまっている空白業務があれば既存係に追加または新設
     const unassignedDomains = Data.DOMAINS.filter(
       (d) => !org.domainStats[d.id] || org.domainStats[d.id].assignedUnits === 0
     );
@@ -386,9 +438,8 @@
       }
     });
 
-    // 2. 充足率が著しく低い（72%未満）最逼迫ドメインへの対応
     let worstDomain = null;
-    let worstFulfill = 72;
+    let worstFulfill = 74;
     Data.DOMAINS.forEach((d) => {
       const st = org.domainStats[d.id];
       if (st && st.fulfillment < worstFulfill) {
@@ -398,61 +449,40 @@
     });
 
     if (worstDomain) {
-      const handlingUnits = org.units.filter(
-        (u) => u.domains && u.domains.indexOf(worstDomain.id) !== -1
-      );
+      const handlingUnits = org.units.filter((u) => u.domains && u.domains.indexOf(worstDomain.id) !== -1);
       if (handlingUnits.length > 0) {
         const target = handlingUnits[0];
-        // もし複数業務を抱えてパンクしていれば、専門係を分離新設！
-        if (target.domains.length >= 2 && org.units.length < 36 && org.finance.fund > 2500) {
-          const remaining = target.domains.filter((id) => id !== worstDomain.id);
-          Models.updateUnitAction(state, org, target.id, {
-            domains: remaining,
-            quota: Math.max(3, target.quota - 1),
-            memo: 'AI自動改編：繁忙業務の分離独立'
+        const stepSize = Math.max(2, Math.round(org.staff.length * 0.012));
+        if (target.domains.length >= 2 && org.units.length < 130) {
+          // 多業務部署ならAIが「分割」機能を使って専門係を独立させる！
+          const otherDomains = target.domains.filter((id) => id !== worstDomain.id);
+          Models.splitUnitAction(state, org, target.id, {
+            nameA: target.name,
+            unitTypeA: target.unitType,
+            domainsA: otherDomains,
+            quotaA: Math.max(6, Math.round(target.quota * 0.55)),
+            nameB: `${worstDomain.shortName}対策係`,
+            unitTypeB: '係',
+            domainsB: [worstDomain.id],
+            quotaB: Math.max(8, Math.round(target.quota * 0.65)),
+            memo: `AI自動分割：「${worstDomain.name}」需要急増への専門対応`
           });
-          Models.createUnitAction(state, org, {
-            parentId: target.parentId || org.rootUnitId,
-            name: `${worstDomain.shortName}対策係`,
-            levelIndex: target.levelIndex,
-            quota: 5,
-            domains: [worstDomain.id],
-            autoFillIdle: true,
-            memo: `AI自動改編：「${worstDomain.name}」需要急増への専門対応`
-          });
-        } else if (target.quota < 9) {
+        } else {
           Models.updateUnitAction(state, org, target.id, {
-            quota: target.quota + 2,
-            memo: `AI自動改編：「${worstDomain.name}」繁忙に伴う定員増`
+            quota: target.quota + stepSize,
+            memo: `AI定員改定：「${worstDomain.name}」繁忙に伴う増員`
           });
         }
       }
 
-      // 財政に余裕があり人員不足なら専門職を1〜2名中途採用
-      if (org.finance.fund > 5500 && org.staff.length < 95) {
-        const prefJob = worstDomain.jobTypes[0] || 'admin';
-        Models.emergencyRecruitAction(state, org, prefJob, 1, null);
+      if (org.finance.fund > org.baseAnnualGrant * 0.15) {
+        const hireNum = Math.max(1, Math.round(org.staff.length * 0.008));
+        Models.emergencyRecruitAction(state, org, worstDomain.jobTypes[0] || 'admin', hireNum, null);
       }
     }
 
-    // 3. 財政赤字が続き基金が減っている場合、過剰定員のスリム化
-    if (org.finance.lastMonthlyBalance < -180 && org.finance.fund < 6000) {
-      const surplusUnit = org.units.find((u) => {
-        if (!u.domains || u.domains.length !== 1 || u.quota <= 3) return false;
-        const st = org.domainStats[u.domains[0]];
-        return st && st.fulfillment > 145;
-      });
-      if (surplusUnit) {
-        Models.updateUnitAction(state, org, surplusUnit.id, {
-          quota: surplusUnit.quota - 1,
-          memo: 'AI行革査定：余剰定員の適正化'
-        });
-      }
-    }
-
-    // 4. 待機職員がいれば自動配属
     if (org.idleStaffCount > 0) {
-      Models.autoAssignStaffAction(state, org, true);
+      Models.autoAssignStaffAction(state, org, true, true);
     }
   }
 
@@ -461,79 +491,91 @@
     const year = state.date.year;
     const welfareEff = getWelfareEffects(org, year);
 
-    // 人事労務の充足度による疲労回復支援
     const hrFulfill = (org.domainStats.hr_labor && org.domainStats.hr_labor.fulfillment) || 100;
     const hrCareBonus = Models.clamp(hrFulfill / 100, 0.75, 1.2);
 
-    // 商工観光の充足による長期税収基盤の微成長
     const indFulfill = (org.domainStats.industry_tour && org.domainStats.industry_tour.fulfillment) || 100;
     if (indFulfill >= 102) {
-      org.finance.economyGrowthBonus = Math.min(0.25, (org.finance.economyGrowthBonus || 0) + 0.0015);
+      org.finance.economyGrowthBonus = Math.min(0.28, (org.finance.economyGrowthBonus || 0) + 0.0015);
     }
 
-    // 各職員のコンディション・成長更新
-    org.staff.forEach((st) => {
-      st.tenureMonths = (st.tenureMonths || 0) + 1;
-      const unit = st.unitId ? Models.getUnitById(org, st.unitId) : null;
+    const unitMap = {};
+    org.units.forEach((u) => {
+      unitMap[u.id] = u;
+    });
 
-      // 習熟度上昇
+    const salaryBonus = ((org.hrPolicy.salaryIndex || 100) - 100) * 0.55;
+
+    for (let i = 0; i < org.staff.length; i++) {
+      const st = org.staff[i];
+      st.tenureMonths = (st.tenureMonths || 0) + 1;
+      const unit = st.unitId ? unitMap[st.unitId] : null;
+
       if (unit) {
         const famGain = Math.round(7.5 * welfareEff.familiarityGainMult);
         st.familiarity = Models.clamp(st.familiarity + famGain, 0, 100);
       }
 
-      // 部署の繁忙度計算
       let workloadRatio = 0.85;
       if (unit && unit.domains && unit.domains.length > 0) {
         let sumLoad = 0;
-        unit.domains.forEach((dId) => {
-          const ds = org.domainStats[dId];
-          if (ds && ds.capacity > 0) {
-            sumLoad += ds.demand / ds.capacity;
-          } else {
-            sumLoad += 1.5;
-          }
-        });
+        for (let d = 0; d < unit.domains.length; d++) {
+          const ds = org.domainStats[unit.domains[d]];
+          sumLoad += ds && ds.capacity > 0 ? ds.demand / ds.capacity : 1.4;
+        }
         workloadRatio = sumLoad / unit.domains.length;
       } else if (!unit) {
         workloadRatio = 0.4;
       }
 
-      // 疲労増減（過負荷なら蓄積、適正以下なら回復）
       if (workloadRatio > 1.08) {
-        const gain = (workloadRatio - 1.0) * 16 * welfareEff.fatigueGainMult;
+        const gain = (workloadRatio - 1.0) * 15 * welfareEff.fatigueGainMult;
         st.fatigue = Models.clamp(Math.round(st.fatigue + gain), 0, 100);
       } else {
         const recov = (6.5 + (1.08 - workloadRatio) * 6) * welfareEff.fatigueRecoveryMult * hrCareBonus;
         st.fatigue = Models.clamp(Math.round(st.fatigue - recov), 0, 100);
       }
 
-      // 士気目標値への収束（給与水準・福利厚生・疲労度で決定）
-      const salaryBonus = ((org.hrPolicy.salaryIndex || 100) - 100) * 0.55;
       const fatigueDrag = st.fatigue > 55 ? (st.fatigue - 55) * 0.45 : 0;
       const moraleTarget = Models.clamp(75 + salaryBonus + welfareEff.moraleTargetBonus - fatigueDrag, 25, 98);
       st.morale = Models.clamp(Math.round(st.morale + (moraleTarget - st.morale) * 0.28), 15, 100);
 
-      // 実務を通じた緩やかな能力成長
-      if (Math.random() < 0.26 * welfareEff.skillGrowthMult) {
+      if (Math.random() < 0.24 * welfareEff.skillGrowthMult) {
         const statKeys = ['clerical', 'policy', 'coordination', 'expertise'];
         const key = Models.pick(statKeys);
-        if (st.stats[key] < 97) {
-          st.stats[key] += 1;
+        if (st.stats[key] < 97) st.stats[key] += 1;
+      }
+    }
+
+    // プレイヤー組織の個別オートメーション実行
+    if (!org.aiControlled && org.automation) {
+      if (org.automation.autoQuotaTune && state.date.month % 3 === 0) {
+        org.units.forEach((u) => {
+          if (!u.domains || u.domains.length !== 1) return;
+          const ds = org.domainStats[u.domains[0]];
+          if (ds && ds.fulfillment < 78 && u.quota < 40) u.quota += 2;
+          else if (ds && ds.fulfillment > 140 && u.quota > 6) u.quota -= 1;
+        });
+      }
+      if (org.automation.autoStaffAssign) {
+        if (org.idleStaffCount > 0) {
+          Models.autoAssignStaffAction(state, org, true, true);
+        } else if (state.date.month === 4 || state.date.month === 10) {
+          // 春・秋の年2回、欠員・過員の緩やかな自動補充を実行
+          Models.autoAssignStaffAction(state, org, false, true);
         }
       }
-    });
+    }
 
-    // 財政決済
     const fin = computeMonthlyFinance(state, org);
     org.finance.fund += fin.balance;
     org.finance.lastMonthlyRevenue = fin.monthlyRevenue;
     org.finance.lastMonthlySalary = fin.salaryTotal;
     org.finance.lastMonthlyWelfare = fin.welfareTotal;
+    org.finance.lastMonthlyOperations = fin.operationsTotal;
     org.finance.lastMonthlyOverhead = fin.overheadTotal;
     org.finance.lastMonthlyBalance = fin.balance;
 
-    // 統計履歴保存（最大120ヶ月＝10年分ローリング＋年次保持）
     let avgF = 0;
     Data.DOMAINS.forEach((d) => {
       avgF += Math.min(130, (org.domainStats[d.id] && org.domainStats[d.id].fulfillment) || 100);
@@ -548,19 +590,18 @@
       dissatisfaction: Math.round(org.dissatisfaction * 10) / 10,
       fulfillment: avgF,
       fund: Math.round(org.finance.fund),
+      revenue: fin.monthlyRevenue,
+      expense: fin.totalExpense,
       balance: fin.balance
     });
-    if (org.metricsHistory.length > 180) {
-      org.metricsHistory.shift();
-    }
+    if (org.metricsHistory.length > 180) org.metricsHistory.shift();
 
-    // AI担当組織なら偶数月または緊急イベント発生中にAI判断を実行
     if (org.aiControlled && (state.date.month % 2 === 0 || (state.activeEvents && state.activeEvents.length > 0))) {
       runAiGovernor(state, org);
     }
   }
 
-  // 年度替わり処理（毎年4月1日：定年退職・離職・昇任・新規採用・年次スナップショット）
+  // 年度初日処理（毎年4月1日）
   function processAnnualAprilFirst(state, org) {
     const year = state.date.year;
     const era = Data.getEraForYear(year);
@@ -569,111 +610,109 @@
 
     let retiredCount = 0;
     let quitCount = 0;
+    let promotedCount = 0;
     const survivors = [];
+    const autoPromote = org.aiControlled || (org.automation && org.automation.autoPromote);
 
-    org.staff.forEach((st) => {
+    for (let i = 0; i < org.staff.length; i++) {
+      const st = org.staff[i];
       st.age += 1;
       st.serviceYears += 1;
 
-      // 定年退職判定
       if (st.age >= retirementAge) {
         retiredCount++;
-        return;
+        continue;
       }
 
-      // 自己都合退職判定（低士気・低給与・高疲労で上昇）
-      let quitProb = 0.018 * welfareEff.quitRateMult;
-      if (org.hrPolicy.salaryIndex < 95) {
-        quitProb += (95 - org.hrPolicy.salaryIndex) * 0.003;
-      }
-      if (st.morale < 55) {
-        quitProb += (55 - st.morale) * 0.0025;
-      }
-      if (st.fatigue > 80) {
-        quitProb += 0.04;
-      }
-      if (Math.random() < quitProb && org.staff.length > 15) {
+      let quitProb = 0.016 * welfareEff.quitRateMult;
+      if (org.hrPolicy.salaryIndex < 95) quitProb += (95 - org.hrPolicy.salaryIndex) * 0.0028;
+      if (st.morale < 55) quitProb += (55 - st.morale) * 0.0022;
+      if (st.fatigue > 80) quitProb += 0.035;
+      if (Math.random() < quitProb && org.staff.length > 40) {
         quitCount++;
-        return;
+        continue;
       }
 
-      // 年次昇任判定
-      if (st.rankIndex === 0 && st.serviceYears >= 5 && st.stats.clerical >= 52) {
-        st.rankIndex = 1;
-      } else if (st.rankIndex === 1 && st.serviceYears >= 10 && st.stats.coordination >= 58 && Math.random() < 0.45) {
-        st.rankIndex = 2;
-      } else if (st.rankIndex === 2 && st.serviceYears >= 17 && st.stats.coordination >= 66 && Math.random() < 0.30) {
-        st.rankIndex = 3;
-      } else if (st.rankIndex === 3 && st.serviceYears >= 24 && st.stats.policy >= 70 && Math.random() < 0.20) {
-        st.rankIndex = 4;
+      // 自動年次昇任（1級〜9級まで経験年数と能力に応じて昇格、独自創設職のスタッフは勝手に上書きしない配慮付き！）
+      if (autoPromote) {
+        const curPos = Models.getPositionById(org, st.positionId);
+        if (curPos && !curPos.isCustom && curPos.grade < 9) {
+          const minYearsForNext = (curPos.grade + 1) * 2.8;
+          if (st.serviceYears >= minYearsForNext && Math.random() < 0.24) {
+            const nextPos = Models.findDefaultPositionForGrade(org, curPos.grade + 1, curPos.roleType);
+            if (nextPos && nextPos.id !== curPos.id) {
+              st.positionId = nextPos.id;
+              promotedCount++;
+            }
+          }
+        }
       }
 
       survivors.push(st);
-    });
+    }
     org.staff = survivors;
 
-    // 4月1日 新規採用
+    // 新規採用数の決定（自動算定ONなら退職補充＋定員比で算出）
     let plannedRecruits = org.hrPolicy.annualRecruitCount;
-    if (org.aiControlled) {
-      // AI組織は退職補充＋定員比で自動決定
+    if (org.aiControlled || (org.automation && org.automation.autoAnnualRecruit)) {
       const rootAgg = Models.getUnitAggregate(org, org.rootUnitId);
-      const shortage = Math.max(0, rootAgg.quota - org.staff.length);
-      plannedRecruits = Models.clamp(retiredCount + quitCount + Math.ceil(shortage * 0.5), 1, 10);
+      const shortage = rootAgg.quota - org.staff.length;
+      plannedRecruits = Models.clamp(
+        Math.round((retiredCount + quitCount) * 0.9 + Math.max(0, shortage * 0.45)),
+        2,
+        Math.max(20, Math.round(rootAgg.quota * 0.09))
+      );
+      org.hrPolicy.annualRecruitCount = plannedRecruits;
     }
 
     const salaryQ = ((org.hrPolicy.salaryIndex || 100) - 100) * 0.5;
     const recruitQuality = Math.round(salaryQ + welfareEff.recruitQualityBonus + (era.recruitmentEase - 1) * 14);
     const focusJob = org.hrPolicy.recruitFocusJob || 'auto';
 
-    let hiredCount = 0;
+    let lowestDomain = Data.DOMAINS[0];
+    let lowestVal = 999;
+    Data.DOMAINS.forEach((d) => {
+      const f = (org.domainStats[d.id] && org.domainStats[d.id].fulfillment) || 100;
+      if (f < lowestVal) {
+        lowestVal = f;
+        lowestDomain = d;
+      }
+    });
+
     for (let i = 0; i < plannedRecruits; i++) {
       let jt = focusJob;
       if (jt === 'auto') {
-        // 現在もっとも充足率が低い分野に合う職種を優先採用
-        let lowestD = Data.DOMAINS[0];
-        let lowestVal = 999;
-        Data.DOMAINS.forEach((d) => {
-          const f = (org.domainStats[d.id] && org.domainStats[d.id].fulfillment) || 100;
-          if (f < lowestVal) {
-            lowestVal = f;
-            lowestD = d;
-          }
-        });
-        jt = Math.random() < 0.65 ? lowestD.jobTypes[0] : Models.pick(Data.JOB_TYPES).id;
+        jt = i % 3 === 0 ? lowestDomain.jobTypes[0] : Models.pick(Data.JOB_TYPES).id;
       }
-      const newSt = Models.generateStaff(state, org, {
-        jobType: jt,
-        isNewGrad: true,
-        qualityBonus: recruitQuality,
-        unitId: null
-      });
-      org.staff.push(newSt);
-      hiredCount++;
+      org.staff.push(
+        Models.generateStaff(state, org, {
+          jobType: jt,
+          isNewGrad: true,
+          qualityBonus: recruitQuality,
+          unitId: null
+        })
+      );
     }
 
-    // 新人を空き定員部署へ自動初期配属
-    if (hiredCount > 0) {
-      Models.autoAssignStaffAction(state, org, true);
+    if (org.aiControlled || (org.automation && org.automation.autoStaffAssign)) {
+      Models.autoAssignStaffAction(state, org, true, true);
     }
 
     Models.addHistory(state, org, {
       category: 'hr',
       subType: 'annual',
-      title: `【${Data.toWareki(year)}度 定期人事】新卒 ${hiredCount}名入庁 ／ 定年退職 ${retiredCount}名・離職 ${quitCount}名`,
-      detail: `年度当初の総職員数：${org.staff.length}名`
+      title: `【${Data.toWareki(year)}度 定期人事】新卒 ${plannedRecruits}名入庁 ／ 定年退職 ${retiredCount}名・離職 ${quitCount}名${promotedCount > 0 ? `・昇任 ${promotedCount}名` : ''}`,
+      detail: `年度当初の総職員数：${org.staff.length.toLocaleString()}名`
     });
 
     recalculateOrg(state, org);
     Models.captureSnapshot(state, org, `${year}年（${Data.toWareki(year)}）4月 当初体制`, 'annual');
   }
 
-  // イベント発生抽選
   function maybeTriggerEvent(state) {
     state.daysSinceLastEvent = (state.daysSinceLastEvent || 0) + 1;
     if ((state.activeEvents || []).length >= 2) return null;
     if (state.daysSinceLastEvent < 45) return null;
-
-    // 45日経過後、毎日約1.8%の確率でイベント発生（平均約100日間隔）
     if (Math.random() > 0.018) return null;
 
     const year = state.date.year;
@@ -701,7 +740,6 @@
     state.activeEvents.push(instance);
     state.daysSinceLastEvent = 0;
 
-    // 全組織の年表に記録
     state.organizations.forEach((org) => {
       Models.addHistory(state, org, {
         category: 'event',
@@ -714,7 +752,6 @@
     return instance;
   }
 
-  // 日付を1日進める
   function advanceCalendarOneDay(date) {
     const daysInMonth = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     const isLeap = (date.year % 4 === 0 && date.year % 100 !== 0) || date.year % 400 === 0;
@@ -731,13 +768,11 @@
     }
   }
 
-  // 1日分のメインシミュレーションステップ
   function stepDay(state) {
     const notifications = [];
     advanceCalendarOneDay(state.date);
     state.totalDays = (state.totalDays || 0) + 1;
 
-    // 1. 時代の切り替わりチェック
     const era = Data.getEraForYear(state.date.year);
     if (era.id !== state.currentEraId) {
       state.currentEraId = era.id;
@@ -757,7 +792,6 @@
       });
     }
 
-    // 2. 進行中イベントの残り日数更新
     const stillActive = [];
     (state.activeEvents || []).forEach((ev) => {
       ev.remainingDays -= 1;
@@ -767,13 +801,13 @@
             category: 'event',
             subType: 'resolved',
             title: `【事態収束】「${ev.title}」の緊急局面が収束`,
-            detail: '臨時増強した組織の恒久化または整理統合を検討できます。'
+            detail: '臨時増設した部署の統合・見直しを検討できます。'
           });
         });
         notifications.push({
           type: 'resolved',
           title: `事態収束：${ev.title}`,
-          body: '急増していた一時的需要が平常水準へ戻りました。不要となった臨時部署の統合・見直しも検討してみましょう。',
+          body: '急増していた緊急需要が平常水準へ戻りました。',
           autoPause: false
         });
       } else {
@@ -782,89 +816,74 @@
     });
     state.activeEvents = stillActive;
 
-    // 3. 新規イベント抽選
     const triggeredEvent = maybeTriggerEvent(state);
     if (triggeredEvent) {
       notifications.push({
         type: 'event',
         severity: triggeredEvent.severity,
         title: `緊急時事：${triggeredEvent.title}`,
-        body: `${triggeredEvent.desc}\n💡 対策ヒント：${triggeredEvent.hint}`,
+        body: `${triggeredEvent.desc}\n💡 ${triggeredEvent.hint}`,
         autoPause: Boolean(state.settings && state.settings.pauseOnEvent)
       });
     }
 
-    // 4. 機関間波及と全組織の再計算
     computeInterGovEffects(state);
     state.organizations.forEach((org) => {
       recalculateOrg(state, org);
     });
 
-    // 5. 日次の残務（バックログ）と世間の不満度変動
     state.organizations.forEach((org) => {
       let weightedShortage = 0;
       let surplusCount = 0;
       let totalBacklog = 0;
+      const dScale = Math.max(1, org.demandScale || 1);
 
-      // 広報広聴の充足による不満緩和係数
       const prF = (org.domainStats.pr_citizen && org.domainStats.pr_citizen.fulfillment) || 100;
       const prCushion = Models.clamp(1.18 - Math.min(130, prF) * 0.0022, 0.85, 1.18);
 
       Data.DOMAINS.forEach((d) => {
         const st = org.domainStats[d.id];
         const gap = st.demand - st.capacity;
-
-        // イベント対象分野は世間の注目度が高い
         let attentionWeight = 1.0;
         (state.activeEvents || []).forEach((ev) => {
-          if (ev.multipliers && ev.multipliers[d.id]) {
-            attentionWeight = 1.65;
-          }
+          if (ev.multipliers && ev.multipliers[d.id]) attentionWeight = 1.65;
         });
 
         if (gap > 0) {
-          st.backlog = Math.min(999, Math.round((st.backlog + gap * 0.14) * 10) / 10);
+          st.backlog = Math.min(9999, Math.round((st.backlog + (gap / dScale) * 0.14) * 10) / 10);
           weightedShortage += (gap / Math.max(20, st.demand)) * attentionWeight;
         } else {
-          const clearSpeed = Math.max(1.2, (st.capacity - st.demand) * 0.25);
+          const clearSpeed = Math.max(1.2, ((st.capacity - st.demand) / dScale) * 0.25);
           st.backlog = Math.max(0, Math.round((st.backlog - clearSpeed) * 10) / 10);
           surplusCount++;
         }
         totalBacklog += st.backlog;
       });
 
-      // 不満度の増減（0〜100）
       let deltaDissat = 0;
       if (weightedShortage > 0.35) {
         deltaDissat = (weightedShortage - 0.25) * 0.11 * prCushion;
       } else {
-        // 全体的に充足していれば不満度が徐々に鎮静化
         deltaDissat = -(0.07 + (surplusCount / 16) * 0.09);
       }
-
-      // 財政枯渇（基金マイナス）時は行政サービス停滞で不満度ペナルティ
-      if (org.finance.fund < 0) {
-        deltaDissat += 0.12;
-      }
+      if (org.finance.fund < 0) deltaDissat += 0.12;
 
       org.dissatisfaction = Models.clamp(org.dissatisfaction + deltaDissat, 0, 100);
       org.trustRating = Models.clamp(100 - org.dissatisfaction * 0.85 - Math.min(15, totalBacklog * 0.02), 5, 99);
     });
 
-    // 6. 年度初日（4月1日）処理
     if (state.date.month === 4 && state.date.day === 1) {
       state.organizations.forEach((org) => {
         processAnnualAprilFirst(state, org);
       });
       notifications.push({
         type: 'annual',
-        title: `${state.date.year}年（${Data.toWareki(state.date.year)}）4月1日 ― 新年度開始`,
-        body: '定年退職・新規採用および年次組織図スナップショットの記録が完了しました。組織改編や人事配置を見直す好機です。',
+        title: `${state.date.year}年（${Data.toWareki(state.date.year)}）4月1日 ― 新年度発足`,
+        body: '定年退職・新規採用・年次昇任および組織図スナップショット保存が完了しました。',
         autoPause: false
       });
     }
 
-    // 7. 月初（毎月1日）処理
     if (state.date.day === 1) {
       state.organizations.forEach((org) => {
         processMonthlyOrg(state, org);
@@ -878,24 +897,23 @@
     return notifications;
   }
 
-  // 新規ゲーム状態の生成
   function createNewGameState(config) {
     config = config || {};
     const startYear = parseInt(config.startYear, 10) || 2025;
     const gameMode = config.gameMode === 'full_control' ? 'full_control' : 'single_ai';
     const selectedTier = config.selectedTier || 'municipality';
-    const customName = (config.customOrgName || '').trim();
+    const customName = String(config.customOrgName || '').trim();
 
     const era = Data.getEraForYear(startYear);
 
     const state = {
-      version: '0.1.0',
+      version: '0.2.0',
       seq: 100,
       startYear,
       date: { year: startYear, month: 4, day: 1 },
       totalDays: 0,
       currentEraId: era.id,
-      gameMode, // 'single_ai' または 'full_control'
+      gameMode,
       playerTier: selectedTier,
       activeOrgId: `org_${selectedTier}`,
       activeEvents: [],
@@ -925,6 +943,7 @@
       org.finance.lastMonthlyRevenue = fin.monthlyRevenue;
       org.finance.lastMonthlySalary = fin.salaryTotal;
       org.finance.lastMonthlyWelfare = fin.welfareTotal;
+      org.finance.lastMonthlyOperations = fin.operationsTotal;
       org.finance.lastMonthlyOverhead = fin.overheadTotal;
       org.finance.lastMonthlyBalance = fin.balance;
       org.metricsHistory.push({
@@ -935,6 +954,8 @@
         dissatisfaction: org.dissatisfaction,
         fulfillment: 100,
         fund: org.finance.fund,
+        revenue: fin.monthlyRevenue,
+        expense: fin.totalExpense,
         balance: fin.balance
       });
       Models.captureSnapshot(state, org, `${startYear}年（${Data.toWareki(startYear)}）4月 発足時編成`, 'initial');
