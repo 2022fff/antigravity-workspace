@@ -1,32 +1,16 @@
 # Antigravity Workspace
 
-Antigravityでの作業成果物をGitで履歴管理し、複数のPC間でシームレスに作業を引き継ぐためのワークスペースです。
+複数PC間でGitHubを通じて作業を引き継ぎながら開発を進めるワークスペースです。
 
-## フォルダ構成
+## 収録プロジェクト
 
-```text
-antigravity-workspace/
-├── AGENTS.md                           # Antigravity共通ルール（全PCで自動適用）
-├── HANDOVER.md                         # 作業進捗・引き継ぎメモ
-├── .agents/
-│   └── skills/
-│       └── handover-sync/SKILL.md      # 作業再開・締め（GitHub同期）用スキル
-├── docs/                               # 調査レポート・設計書・仕様書などの成果物
-└── README.md
-```
+### 🏛️ 役所組織運営ゲーム『庁舎の系譜（仮）』
+時世の変化（昭和・平成・令和・近未来、感染症、災害、公害、行革、DXなど）に合わせて、国の省庁・都道府県・市町村・外郭団体の組織図や人事・給与・所掌業務を改編し、効率的な行政を実現するシミュレーションゲームです。
 
-## 使い方（日常フロー）
+- **すぐ遊ぶには**: [`src/gov-org-sim/index.html`](src/gov-org-sim/index.html) をエクスプローラーからダブルクリックするだけでブラウザで起動します（インストール不要）。
+- **企画・基本設計書**: [`docs/game-design.md`](docs/game-design.md)
+- **遊び方・操作ガイド**: [`docs/how-to-play.md`](docs/how-to-play.md)
 
-### 1. 作業を終えるとき（今のPC）
-Antigravityのチャットで以下のように伝えます：
-> 「今日の作業を締めてGitHubに同期して」
-
-### 2. 別のPCで作業を始めるとき
-1. **初回のみ**：
-   ```powershell
-   git clone https://github.com/2022fff/antigravity-workspace.git
-   ```
-   クローンしたフォルダを Antigravity の **Projects / Workspace** で開きます。
-2. **2回目以降（再開時）**：
-   チャットで以下のように伝えます：
-   > 「GitHubから最新を取得して、前回の続きから再開しよう」
+## ワークスペース運用ルール
+- ルール定義: [`AGENTS.md`](AGENTS.md)
+- 作業引き継ぎメモ: [`HANDOVER.md`](HANDOVER.md)
