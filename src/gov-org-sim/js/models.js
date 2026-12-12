@@ -656,6 +656,12 @@
         welfareMedPct: isShowa ? 22 : 29, // 社会保障・医療・子育て扶助費
         industryDxPct: isShowa ? 19 : 19 // 産業振興・環境・DX推進事業費
       },
+      // 行革ポイント（組織改編リソース）と定期機構改革予約キュー
+      reorgPoints: 60,
+      reorgPointsCap: 120,
+      reorgSchedule: 'april', // 'april'（毎年4月1日） | 'april_october'（4月・10月1日）
+      pendingReorgs: [],
+      lastMonthlyReorgGain: { total: 8, base: 5, trustBonus: 2, adminBonus: 1, fiscalMod: 0 },
       rootUnitId: null,
       units: [],
       abolishedUnits: [],
@@ -1655,6 +1661,355 @@
     return { ok: true, hired, totalCost };
   }
 
+  // ====== 行革ポイント（改編Pt）＆ 4月定期機構改革（予約一斉発令） ======
+
+  function ensureOrgReorgState(org) {
+    if (typeof org.reorgPoints !== 'number' || isNaN(org.reorgPoints)) org.reorgPoints = 60;
+    if (typeof org.reorgPointsCap !== 'number' || isNaN(org.reorgPointsCap)) org.reorgPointsCap = 120;
+    if (!org.reorgSchedule) org.reorgSchedule = 'april';
+    if (!Array.isArray(org.pendingReorgs)) org.pendingReorgs = [];
+    if (!org.lastMonthlyReorgGain) {
+      org.lastMonthlyReorgGain = { total: 8, base: 5, trustBonus: 2, adminBonus: 1, fiscalMod: 0 };
+    }
+  }
+
+  function isScheduledReorgDay(date, org) {
+    ensureOrgReorgState(org);
+    if (!date) return false;
+    if (date.month === 4 && date.day === 1) return true;
+    if (org.reorgSchedule === 'april_october' && date.month === 10 && date.day === 1) return true;
+    return false;
+  }
+
+  function getNextReorgDateInfo(date, org) {
+    ensureOrgReorgState(org);
+    const cur = new Date(Date.UTC(date.year, (date.month || 1) - 1, date.day || 1));
+    const candidates = [];
+    const months = org.reorgSchedule === 'april_october' ? [4, 10] : [4];
+    for (let y = date.year; y <= date.year + 1; y++) {
+      months.forEach((m) => {
+        const dt = new Date(Date.UTC(y, m - 1, 1));
+        if (dt.getTime() > cur.getTime()) {
+          candidates.push({ year: y, month: m, day: 1, dt });
+        }
+      });
+    }
+    candidates.sort((a, b) => a.dt.getTime() - b.dt.getTime());
+    const next = candidates[0] || { year: date.year + 1, month: 4, day: 1, dt: new Date(Date.UTC(date.year + 1, 3, 1)) };
+    const daysLeft = Math.max(1, Math.round((next.dt.getTime() - cur.getTime()) / 86400000));
+    const isToday = isScheduledReorgDay(date, org);
+    return {
+      year: next.year,
+      month: next.month,
+      day: next.day,
+      daysLeft,
+      isToday,
+      shortLabel: `${next.year}年${next.month}月1日`,
+      fullLabel: isToday
+        ? `本日（${date.year}年${date.month}月1日・定期発令日）`
+        : `${next.year}年${next.month}月1日（あと${daysLeft}日）`
+    };
+  }
+
+  function estimateBulkAffectedCount(org, params) {
+    const scopeId = params.scopeUnitId || 'all';
+    const targetIds = scopeId === 'all' ? org.units.map((u) => u.id) : getDescendantUnitIds(org, scopeId);
+    const idSet = {};
+    targetIds.forEach((id) => {
+      idSet[id] = true;
+    });
+    let count = 0;
+    org.units.forEach((u) => {
+      if (u.parentId === null || !idSet[u.id]) return;
+      if (params.mode === 'convert_type') {
+        if (u.unitType === params.fromType) count++;
+      } else if (params.mode === 'rename_keyword') {
+        if (params.findStr && u.name.indexOf(params.findStr) !== -1) count++;
+      } else if (params.mode === 'adjust_quota') {
+        if (isOperationalUnit(org, u)) count++;
+      }
+    });
+    return count;
+  }
+
+  function calcReorgCost(org, opType, params) {
+    params = params || {};
+    if (opType === 'create') {
+      const unitType = String(params.customUnitType || params.unitType || '係').trim();
+      const tier = Data.getUnitTypeMeta(unitType).overheadTier || 'small';
+      if (tier === 'large') return 20;
+      if (tier === 'medium') return 15;
+      return 10;
+    }
+    if (opType === 'edit') {
+      const unit = getUnitById(org, params.unitId);
+      if (!unit) return 5;
+      const nameChanged = params.name !== undefined && String(params.name).trim() !== unit.name;
+      const typeVal = String(params.customUnitType || params.unitType || unit.unitType).trim();
+      const typeChanged = unit.parentId !== null && typeVal !== unit.unitType;
+      const quotaChanged = unit.parentId !== null && params.quota !== undefined && parseInt(params.quota, 10) !== unit.quota;
+      const oldDom = (unit.domains || []).slice().sort().join(',');
+      const newDom = Array.isArray(params.domains) ? params.domains.slice().sort().join(',') : oldDom;
+      const domChanged = unit.parentId !== null && oldDom !== newDom;
+      if (!nameChanged && !typeChanged && !quotaChanged && !domChanged) return 2; // 事務分掌メモ追記のみ
+      return 5;
+    }
+    if (opType === 'split') return 12;
+    if (opType === 'move') return 8;
+    if (opType === 'merge') return 10;
+    if (opType === 'abolish') return 6;
+    if (opType === 'bulk') {
+      const est = estimateBulkAffectedCount(org, params);
+      return clamp(12 + Math.ceil(est * 0.4), 14, 35);
+    }
+    return 8;
+  }
+
+  function queueReorgPlanAction(state, org, opType, params) {
+    ensureOrgReorgState(org);
+    params = Object.assign({}, params);
+    let targetUnitId = null;
+    let targetUnitName = '';
+    let summary = '';
+
+    if (opType === 'create') {
+      const parent = getUnitById(org, params.parentId);
+      if (!parent) return { ok: false, error: '上位部署が見つかりません。' };
+      const name = String(params.name || '').trim();
+      if (!name) return { ok: false, error: '新設する部署名を入力してください。' };
+      if (getUnitDepth(org, parent.id) >= 8) return { ok: false, error: '階層が深すぎます（最大8階層まで）。' };
+      const unitType = String(params.customUnitType || params.unitType || '係').trim() || '係';
+      const quota = clamp(parseInt(params.quota, 10) >= 0 ? parseInt(params.quota, 10) : 5, 0, 50);
+      targetUnitId = parent.id;
+      targetUnitName = parent.name;
+      summary = `➕ 新設：「${parent.name}」の下に「${name}」（${unitType}・定員${quota}名）`;
+    } else if (opType === 'edit') {
+      const unit = getUnitById(org, params.unitId);
+      if (!unit) return { ok: false, error: '対象の部署が見つかりません。' };
+      const newName = String(params.name || '').trim();
+      if (!newName) return { ok: false, error: '部署名を空にはできません。' };
+      targetUnitId = unit.id;
+      targetUnitName = unit.name;
+      const parts = [];
+      if (newName !== unit.name) parts.push(`改称→${newName}`);
+      if (unit.parentId !== null) {
+        const nextType = String(params.customUnitType || params.unitType || unit.unitType).trim();
+        if (nextType !== unit.unitType) parts.push(`区分→${nextType}`);
+        if (params.quota !== undefined && parseInt(params.quota, 10) !== unit.quota) parts.push(`定員${unit.quota}→${parseInt(params.quota, 10)}名`);
+        if (Array.isArray(params.domains)) {
+          const oldK = (unit.domains || []).slice().sort().join(',');
+          const newK = params.domains.slice().sort().join(',');
+          if (oldK !== newK) parts.push('所掌変更');
+        }
+      }
+      if (params.customDutiesText !== undefined) {
+        const oldText = (unit.customDuties || []).join('\n').trim();
+        if (String(params.customDutiesText).trim() !== oldText) parts.push('分掌更新');
+      }
+      if (parts.length === 0) return { ok: false, error: '変更内容がありません。名称・区分・定員・所掌・分掌のいずれかを変更してください。' };
+      summary = `✏️ 改定：「${unit.name}」（${parts.join('・')}）`;
+    } else if (opType === 'split') {
+      const unitA = getUnitById(org, params.unitId);
+      if (!unitA || unitA.parentId === null) return { ok: false, error: 'この部署は分割できません。' };
+      const nameA = String(params.nameA || '').trim() || `${unitA.name}第一`;
+      const nameB = String(params.nameB || '').trim();
+      if (!nameB) return { ok: false, error: '分割して新設する部署（B側）の名称を入力してください。' };
+      targetUnitId = unitA.id;
+      targetUnitName = unitA.name;
+      summary = `✂️ 2分割：「${unitA.name}」→「${nameA}」＆「${nameB}」`;
+    } else if (opType === 'move') {
+      const unit = getUnitById(org, params.unitId);
+      const newParent = getUnitById(org, params.newParentId);
+      if (!unit || !newParent) return { ok: false, error: '移管元または移管先部署を選択してください。' };
+      if (unit.parentId === null) return { ok: false, error: '最上位機関自体は移管できません。' };
+      if (unit.id === newParent.id || getDescendantUnitIds(org, unit.id).indexOf(newParent.id) !== -1) {
+        return { ok: false, error: '自身または自身の傘下部署へは移管できません。' };
+      }
+      if (unit.parentId === newParent.id) return { ok: false, error: 'すでにその上位部署の傘下にあります。' };
+      targetUnitId = unit.id;
+      targetUnitName = unit.name;
+      summary = `🔀 移管：「${unit.name}」を「${newParent.name}」傘下へ`;
+    } else if (opType === 'merge') {
+      const keepU = getUnitById(org, params.keepUnitId);
+      const absorbU = getUnitById(org, params.absorbUnitId);
+      if (!keepU || !absorbU) return { ok: false, error: '統合先部署を選択してください。' };
+      if (keepU.parentId === null || absorbU.parentId === null || keepU.id === absorbU.id) {
+        return { ok: false, error: 'この組み合わせでは統合できません。' };
+      }
+      targetUnitId = keepU.id;
+      targetUnitName = keepU.name;
+      const mergedName = String(params.newName || keepU.name).trim() || keepU.name;
+      summary = `🔗 統合：「${keepU.name}」＋「${absorbU.name}」→「${mergedName}」`;
+    } else if (opType === 'abolish') {
+      const unit = getUnitById(org, params.unitId);
+      if (!unit || unit.parentId === null) return { ok: false, error: 'この部署は廃止できません。' };
+      targetUnitId = unit.id;
+      targetUnitName = unit.name;
+      summary = `🗑️ 廃止：「${unit.name}」（${unit.unitType}）`;
+    } else if (opType === 'bulk') {
+      const estCount = estimateBulkAffectedCount(org, params);
+      if (estCount === 0) return { ok: false, error: '条件に該当する対象部署が0件です。' };
+      targetUnitId = params.scopeUnitId || 'all';
+      const scopeName = targetUnitId === 'all' ? '全庁' : getUnitNameById(org, targetUnitId);
+      if (params.mode === 'convert_type') {
+        const toType = String(params.customToType || params.toType || '班').trim();
+        summary = `🔄 一括改組（${scopeName}）：「${params.fromType}」→「${toType}」（対象 ${estCount}部署）`;
+      } else if (params.mode === 'rename_keyword') {
+        summary = `🔄 一括改称（${scopeName}）：「${params.findStr}」→「${params.replaceStr || ''}」（対象 ${estCount}部署）`;
+      } else {
+        const d = parseInt(params.quotaDelta, 10) || 0;
+        summary = `🔄 一括定数査定（${scopeName}）：一律 ${d > 0 ? '+' : ''}${d}名（対象 ${estCount}部署）`;
+      }
+    } else {
+      return { ok: false, error: '不明な改編種別です。' };
+    }
+
+    const cost = calcReorgCost(org, opType, params);
+    if (org.reorgPoints < cost) {
+      return {
+        ok: false,
+        error: `行革ポイントが不足しています（必要: ${cost} Pt ／ 保有: ${org.reorgPoints} Pt）。毎月1日に自動回復します。`
+      };
+    }
+
+    org.reorgPoints -= cost;
+    const plan = {
+      id: nextId(state, 'plan'),
+      opType,
+      targetUnitId,
+      targetUnitName,
+      params,
+      summary,
+      cost,
+      createdDate: formatDateFull(state.date)
+    };
+    org.pendingReorgs.push(plan);
+    return { ok: true, plan, cost };
+  }
+
+  function cancelReorgPlanAction(state, org, planId) {
+    ensureOrgReorgState(org);
+    const idx = org.pendingReorgs.findIndex((p) => p.id === planId);
+    if (idx === -1) return { ok: false, error: '対象の改編案が見つかりません。' };
+    const removed = org.pendingReorgs.splice(idx, 1)[0];
+    org.reorgPoints = clamp(org.reorgPoints + (removed.cost || 0), 0, org.reorgPointsCap || 120);
+    return { ok: true, removed };
+  }
+
+  function clearPendingReorgsAction(state, org) {
+    ensureOrgReorgState(org);
+    let refunded = 0;
+    org.pendingReorgs.forEach((p) => {
+      refunded += p.cost || 0;
+    });
+    const count = org.pendingReorgs.length;
+    org.pendingReorgs = [];
+    org.reorgPoints = clamp(org.reorgPoints + refunded, 0, org.reorgPointsCap || 120);
+    return { ok: true, count, refunded };
+  }
+
+  function executePendingReorgsAction(state, org, triggerMode) {
+    ensureOrgReorgState(org);
+    const plans = org.pendingReorgs.slice();
+    if (plans.length === 0) return { ok: false, error: '発令待ちの改編案はありません。' };
+
+    const isScheduledDay = isScheduledReorgDay(state.date, org);
+    const totalBaseCost = plans.reduce((acc, p) => acc + (p.cost || 0), 0);
+    const extraCost = triggerMode === 'emergency' && !isScheduledDay ? Math.ceil(totalBaseCost * 0.5) : 0;
+
+    if (extraCost > 0 && org.reorgPoints < extraCost) {
+      return {
+        ok: false,
+        error: `臨時即時発令の追加ポイントが不足しています（追加必要: ${extraCost} Pt ／ 保有: ${org.reorgPoints} Pt）。定期改編日まで待つと追加コストなしで発令されます。`
+      };
+    }
+
+    if (extraCost > 0) {
+      org.reorgPoints -= extraCost;
+    }
+
+    org.pendingReorgs = [];
+    let executed = 0;
+    let skipped = 0;
+    let refunded = 0;
+    const summaryLines = [];
+
+    for (let i = 0; i < plans.length; i++) {
+      const p = plans[i];
+      let res = { ok: false };
+      try {
+        if (p.opType === 'create') {
+          res = createUnitAction(state, org, p.params);
+        } else if (p.opType === 'edit') {
+          res = updateUnitAction(state, org, p.params.unitId, p.params);
+        } else if (p.opType === 'split') {
+          res = splitUnitAction(state, org, p.params.unitId, p.params);
+        } else if (p.opType === 'move') {
+          res = moveUnitAction(state, org, p.params.unitId, p.params.newParentId, p.params.memo);
+        } else if (p.opType === 'merge') {
+          res = mergeUnitsAction(
+            state,
+            org,
+            p.params.keepUnitId,
+            p.params.absorbUnitId,
+            p.params.newName,
+            p.params.newUnitType,
+            p.params.memo
+          );
+        } else if (p.opType === 'abolish') {
+          res = abolishUnitAction(state, org, p.params.unitId, p.params.memo);
+        } else if (p.opType === 'bulk') {
+          res = bulkReorgAction(state, org, p.params);
+        }
+      } catch (_) {
+        res = { ok: false };
+      }
+
+      if (res && res.ok) {
+        executed++;
+        summaryLines.push(p.summary);
+      } else {
+        skipped++;
+        refunded += p.cost || 0;
+      }
+    }
+
+    if (refunded > 0) {
+      org.reorgPoints = clamp(org.reorgPoints + refunded, 0, org.reorgPointsCap || 120);
+    }
+
+    if (executed > 0) {
+      const label =
+        triggerMode === 'scheduled'
+          ? `【${Data.toWareki(state.date.year)}${state.date.month}月 定期機構改革 一斉発令】計 ${executed}件の組織改編を断行`
+          : isScheduledDay
+          ? `【${Data.toWareki(state.date.year)}${state.date.month}月 機構改革 一斉発令】計 ${executed}件の組織改編を断行`
+          : `【臨時機構改革 一斉発令】計 ${executed}件の組織改編を緊急断行（追加行革Pt ${extraCost}）`;
+
+      addHistory(state, org, {
+        category: 'reorg',
+        subType: 'batch',
+        title: label,
+        detail: summaryLines.slice(0, 5).join(' ／ ') + (summaryLines.length > 5 ? ` ほか${summaryLines.length - 5}件` : '')
+      });
+
+      if (org.automation && org.automation.autoStaffAssign) {
+        autoAssignStaffAction(state, org, false, true);
+      }
+      if (GovSim.Sim && GovSim.Sim.recalculateOrg) {
+        GovSim.Sim.recalculateOrg(state, org);
+      }
+      captureSnapshot(
+        state,
+        org,
+        `${state.date.year}年${state.date.month}月 機構改革（${executed}件一斉発令）`,
+        'reorg'
+      );
+    }
+
+    return { ok: true, executed, skipped, refunded, extraCost, summaryLines };
+  }
+
   GovSim.Models = {
     nextId,
     pick,
@@ -1691,6 +2046,15 @@
     mergeUnitsAction,
     abolishUnitAction,
     bulkReorgAction,
+    ensureOrgReorgState,
+    isScheduledReorgDay,
+    getNextReorgDateInfo,
+    estimateBulkAffectedCount,
+    calcReorgCost,
+    queueReorgPlanAction,
+    cancelReorgPlanAction,
+    clearPendingReorgsAction,
+    executePendingReorgsAction,
     isGradeCompatibleWithUnit,
     scoreStaffForUnit,
     transferStaffAction,
