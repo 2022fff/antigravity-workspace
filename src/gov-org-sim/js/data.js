@@ -44,6 +44,7 @@
     { id: 'hq', label: '本部・公室', overheadTier: 'large', roleLevel: 'bureau', color: '#991b1b' },
     { id: 'secretariat', label: '官房', overheadTier: 'large', roleLevel: 'bureau', color: '#1e3a8a' },
     { id: 'bureau', label: '局', overheadTier: 'large', roleLevel: 'bureau', color: '#1d4ed8' },
+    { id: 'enterprise', label: '公営企業局', overheadTier: 'large', roleLevel: 'bureau', color: '#0d9488', isEnterprise: true },
     { id: 'department', label: '部', overheadTier: 'large', roleLevel: 'dept', color: '#0369a1' },
     { id: 'center', label: 'センター・部門', overheadTier: 'medium', roleLevel: 'division', color: '#0e7490' },
     { id: 'division', label: '課', overheadTier: 'medium', roleLevel: 'division', color: '#0f766e' },
@@ -54,6 +55,15 @@
     { id: 'group', label: 'グループ', overheadTier: 'small', roleLevel: 'section', color: '#0284c7' },
     { id: 'charge', label: '担当', overheadTier: 'small', roleLevel: 'section', color: '#6d28d9' }
   ];
+
+  // 地方公営企業（独立採算制・公営企業会計）の事業種別
+  const ENTERPRISE_KINDS = {
+    water: { id: 'water', label: '上下水道事業', icon: '💧', feeLabel: '上下水道料金', baseMargin: 1.05 },
+    utility: { id: 'utility', label: '電気・工業用水事業', icon: '⚡', feeLabel: '供給料金', baseMargin: 1.07 },
+    hospital: { id: 'hospital', label: '公立病院事業', icon: '🏥', feeLabel: '診療・病床収益', baseMargin: 0.99 },
+    transit: { id: 'transit', label: '公営交通事業', icon: '🚌', feeLabel: '運賃収入', baseMargin: 1.01 },
+    general: { id: 'general', label: 'その他公営事業', icon: '🏭', feeLabel: '使用料・手数料', baseMargin: 1.03 }
+  };
 
   const UNIT_TYPE_MAP = {};
   UNIT_TYPES.forEach((ut) => {
@@ -799,8 +809,8 @@
   function divSpec(name, unitType, numPrefix, sections) {
     return { isDivSpec: true, name, unitType: unitType || '課', numPrefix, sections };
   }
-  function grpNode(name, unitType, children) {
-    return { isDivSpec: false, name, unitType, children };
+  function grpNode(name, unitType, children, extra) {
+    return Object.assign({ isDivSpec: false, name, unitType, children }, extra || {});
   }
 
   // 開始時ランダム生成用：機関名プール ＆ 部局・係名の言い換え辞書
@@ -994,6 +1004,8 @@
       unitType: specNode.unitType,
       quota: specNode.quota,
       domains: (specNode.domains || []).slice(),
+      isEnterprise: Boolean(specNode.isEnterprise),
+      enterpriseKind: specNode.enterpriseKind || null,
       children
     };
   }
@@ -1024,7 +1036,7 @@
             ['任用考査', 6, ['hr_labor']], ['給与能率', 6, ['hr_labor']], ['研修育成', 5, ['hr_labor']], ['福利共済', 5, ['hr_labor']]
           ]),
           divSpec('総務法制課', '課', '法制', [
-            ['総務国会', 5, ['legal_audit']], ['法令審査', 6, ['legal_audit']], ['文書情報公開', 6, ['legal_audit']], ['行政監察', 5, ['legal_audit']]
+            ['国会連絡', 5, ['legal_audit']], ['法令審査', 6, ['legal_audit']], ['文書情報公開', 6, ['legal_audit']], ['行政監察', 5, ['legal_audit']]
           ]),
           divSpec('会計予算課', '課', '予算', [
             ['総括決算', 5, ['budget_fin']], ['歳出予算', 6, ['budget_fin']], ['監査契約', 6, ['general_affairs']], ['国有施設', 5, ['general_affairs']]
@@ -1222,11 +1234,19 @@
             ['用地管理許認可', 5, ['infra_urban']], ['道路河川工務', 6, ['infra_urban']]
           ])
         ]),
+        grpNode('県営企業局', '公営企業局', [
+          divSpec('企業総務課', '課', '企業経営', [
+            ['公営企業経理', 5, ['general_affairs']], ['広域水道業務', 5, ['infra_urban']]
+          ]),
+          divSpec('電気・水道施設課', '課', '施設運営', [
+            ['水力発電・売電', 5, ['env_sanitation']], ['工業用水供給', 5, ['industry_tour']]
+          ])
+        ], { isEnterprise: true, enterpriseKind: 'utility' }),
         grpNode('教育・監査委員会事務局', '委員会・事務局', [
           divSpec('教育総務課', '課', '教育', [
             ['学校教育支援', 6, ['child_edu']], ['教職員施設管理', 5, ['child_edu']]
           ]),
-          divSpec('監査事務局課', '課', '監査', [
+          divSpec('監査総務課', '課', '監査', [
             ['財務行政監査', 5, ['legal_audit']], ['人事公平審査', 5, ['hr_labor']]
           ])
         ])
@@ -1278,13 +1298,13 @@
         ]),
         grpNode('市民環境部', '部', [
           divSpec('市民窓口課', '課', '窓口', [
-            ['戸籍届出審査', 6, ['civil_reg']], ['住民異動登録', 6, ['civil_reg']], ['証明マイナンバー', 6, ['civil_reg']], ['おくやみ総合案内', 5, ['civil_reg']]
+            ['戸籍届出審査', 6, ['civil_reg']], ['住民異動登録', 6, ['civil_reg']], ['証明交付', 6, ['civil_reg']], ['総合窓口案内', 5, ['civil_reg']]
           ]),
           divSpec('地域協働課', '課', '地域協働', [
-            ['自治会市民活動', 4, ['pr_citizen']], ['支所連絡旅券', 5, ['civil_reg']]
+            ['自治会市民活動', 4, ['pr_citizen']], ['支所・旅券', 5, ['civil_reg']]
           ]),
           divSpec('環境清掃課', '課', '環境清掃', [
-            ['環境政策脱炭素', 5, ['env_sanitation']], ['ごみ減量収集', 6, ['env_sanitation']], ['清掃施設管理', 5, ['env_sanitation']], ['公害生活衛生', 5, ['env_sanitation']]
+            ['環境政策脱炭素', 5, ['env_sanitation']], ['ごみ減量収集', 6, ['env_sanitation']], ['清掃施設管理', 5, ['env_sanitation']], ['生活衛生公害', 5, ['env_sanitation']]
           ])
         ]),
         grpNode('健康福祉部', '部', [
@@ -1314,20 +1334,20 @@
             ['商工融資誘致', 5, ['industry_tour']], ['観光プロモーション', 5, ['industry_tour']], ['農業振興農地', 5, ['agri_region']], ['農村林業整備', 4, ['agri_region']]
           ]),
           divSpec('都市計画建築課', '課', '都市建築', [
-            ['都市計画開発', 5, ['infra_urban']], ['建築確認市営住宅', 5, ['infra_urban']], ['公園緑地整備', 5, ['infra_urban']]
+            ['都市計画開発', 5, ['infra_urban']], ['建築住宅', 5, ['infra_urban']], ['公園緑地整備', 5, ['infra_urban']]
           ]),
           divSpec('道路河川維持課', '課', '土木道路', [
             ['道路建設改良', 6, ['infra_urban']], ['道路橋梁維持', 6, ['infra_urban']], ['河川排水路管理', 5, ['infra_urban']]
           ])
         ]),
-        grpNode('上下水道局', '局', [
+        grpNode('上下水道局', '公営企業局', [
           divSpec('上下水道経営課', '課', '水道経営', [
-            ['水道経理料金', 5, ['budget_fin']], ['給水排水サービス', 5, ['infra_urban']]
+            ['水道料金経理', 5, ['budget_fin']], ['給水排水サービス', 5, ['infra_urban']]
           ]),
           divSpec('水道工務施設課', '課', '水道工務', [
             ['上水道管路更新', 5, ['infra_urban']], ['下水道処理施設', 5, ['env_sanitation']]
           ])
-        ]),
+        ], { isEnterprise: true, enterpriseKind: 'water' }),
         grpNode('教育委員会事務局', '委員会・事務局', [
           divSpec('学校教育課', '課', '学校教育', [
             ['学務教職員支援', 5, ['child_edu']], ['学校施設給食', 5, ['child_edu']]
@@ -1380,9 +1400,9 @@
         ]),
         grpNode('都市施設・産業事業部', '部', [
           divSpec('都市開発施設課', '課', '都市施設', [
-            ['市街地再開発', 6, ['infra_urban']], ['公共施設保全', 6, ['infra_urban']], ['防災備蓄公園', 5, ['disaster']], ['環境熱供給施設', 5, ['env_sanitation']]
+            ['市街地再開発', 6, ['infra_urban']], ['公共施設保全', 6, ['infra_urban']], ['防災施設公園', 5, ['disaster']], ['環境熱供給施設', 5, ['env_sanitation']]
           ]),
-          divSpec('地域産業プラザ所', '所・支所・事務所', '産業支援', [
+          divSpec('地域産業支援センター', 'センター・部門', '産業支援', [
             ['中小創業支援', 5, ['industry_tour']], ['展示商談交流', 5, ['industry_tour']], ['特産農商工連携', 5, ['agri_region']]
           ])
         ])
@@ -1541,6 +1561,7 @@
     toWareki,
     formatMoney,
     UNIT_TYPES,
+    ENTERPRISE_KINDS,
     UNIT_TYPE_MAP,
     getUnitTypeMeta,
     NAMING_STYLES,

@@ -358,11 +358,100 @@
     `;
   }
 
+  // 4. 地方公営企業会計（特別会計・独立採算制）パネル
+  function renderEnterprisesHtml(state, org) {
+    const fin = Sim.computeMonthlyFinance(state, org);
+    const entSum = fin.enterpriseSummary || { items: [] };
+    const canEdit = !org.aiControlled;
+    const topUnits = Models.getChildrenUnits(org, org.rootUnitId).filter((u) => !u.isEnterprise);
+
+    const cardsHtml =
+      entSum.items.length === 0
+        ? '<div style="padding:14px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; color:#64748b; font-size:0.88rem;">現在、地方公営企業（特別会計）は設置されていません。下のリストから直轄の局・部を公営企業化（独立採算化）するか、改編画面で区分「公営企業局」を新設できます。</div>'
+        : entSum.items
+            .map((it) => {
+              const balCls = it.balance >= 0 ? 'surface-good' : 'surface-bad';
+              const trTxt =
+                it.transferToGeneral > 0
+                  ? `<span class="mini-pill good">一般会計へ黒字繰出 +${esc(Data.formatMoney(it.transferToGeneral))}/月</span>`
+                  : it.transferToGeneral < 0
+                  ? `<span class="mini-pill danger">一般会計から赤字補填 −${esc(Data.formatMoney(-it.transferToGeneral))}/月</span>`
+                  : '<span class="mini-pill">一般会計繰出なし（独立採算維持）</span>';
+              return `
+                <div style="border:1.5px solid #99f6e4; border-left:4px solid #0d9488; border-radius:0.48rem; padding:0.65rem 0.8rem; margin-bottom:0.6rem; background:#ffffff;">
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+                    <div>
+                      <strong style="font-size:0.98rem; color:#0f172a;">${it.icon} ${esc(it.name)}</strong>
+                      <span class="mini-pill" style="background:#ccfbf1; color:#115e59;">${esc(it.kindLabel)}</span>
+                      <span style="font-size:0.8rem; color:#64748b;">正規${it.headcount}名${it.fiscalCount > 0 ? `＋臨任${it.fiscalCount}名` : ''}</span>
+                    </div>
+                    <div style="display:flex; gap:0.35rem; align-items:center;">
+                      <button type="button" class="btn btn-sm" data-action="focus-unit-in-org" data-unit-id="${esc(it.unitId)}">🗂️ 組織図</button>
+                      <button type="button" class="btn btn-sm btn-danger" data-action="toggle-enterprise" data-unit-id="${esc(it.unitId)}" ${!canEdit ? 'disabled' : ''}>一般会計へ戻す</button>
+                    </div>
+                  </div>
+                  <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:0.4rem; margin:0.5rem 0; font-size:0.8rem;">
+                    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:4px; padding:0.32rem 0.45rem;">
+                      <div style="color:#64748b; font-size:0.74rem;">月次料金収入</div>
+                      <strong>${esc(Data.formatMoney(it.revenue))}</strong>
+                    </div>
+                    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:4px; padding:0.32rem 0.45rem;">
+                      <div style="color:#64748b; font-size:0.74rem;">月次事業費用</div>
+                      <strong>${esc(Data.formatMoney(it.expense))}</strong>
+                    </div>
+                    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:4px; padding:0.32rem 0.45rem;">
+                      <div style="color:#64748b; font-size:0.74rem;">企業月次収支</div>
+                      <strong class="${balCls}">${it.balance >= 0 ? '+' : ''}${esc(Data.formatMoney(it.balance))}</strong>
+                    </div>
+                    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:4px; padding:0.32rem 0.45rem;">
+                      <div style="color:#64748b; font-size:0.74rem;">企業内部留保金</div>
+                      <strong>${esc(Data.formatMoney(it.reserveFund))}</strong>
+                    </div>
+                  </div>
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; font-size:0.82rem;">
+                    <div>${trTxt}</div>
+                    <div style="display:flex; align-items:center; gap:0.3rem;">
+                      <span style="color:#475569;">${esc(it.feeLabel)}水準:</span>
+                      <button type="button" class="btn btn-sm" data-action="adj-enterprise-fee" data-unit-id="${esc(it.unitId)}" data-delta="-5" ${!canEdit ? 'disabled' : ''}>−5%</button>
+                      <strong style="min-width:3rem; text-align:center; color:${it.feeIndex > 105 ? '#b45309' : it.feeIndex < 95 ? '#059669' : '#0f172a'};">${it.feeIndex}%</strong>
+                      <button type="button" class="btn btn-sm" data-action="adj-enterprise-fee" data-unit-id="${esc(it.unitId)}" data-delta="5" ${!canEdit ? 'disabled' : ''}>＋5%</button>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join('');
+
+    const convertHtml =
+      topUnits.length > 0
+        ? `
+          <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:0.45rem; padding:0.55rem 0.7rem; margin-top:0.65rem;">
+            <strong style="font-size:0.85rem; display:block; margin-bottom:0.35rem;">🏭 既存の直轄部局を地方公営企業化（独立採算・一般会計から分離）</strong>
+            <div style="display:flex; flex-wrap:wrap; gap:0.35rem;">
+              ${topUnits
+                .map(
+                  (u) =>
+                    `<button type="button" class="btn btn-sm" data-action="toggle-enterprise" data-unit-id="${esc(u.id)}" ${!canEdit ? 'disabled' : ''}>🏭 「${esc(u.name)}」を公営企業化</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+        `
+        : '';
+
+    return `
+      <div class="hint-text">地方公営企業は一般会計とは別の「企業会計（独立採算制）」で運営されます。料金収入で人件費と施設費を賄い、黒字は内部留保＆一般会計へ繰出、赤字は一般会計から補填されます。また一般会計の予算制約を受けません。</div>
+      ${cardsHtml}
+      ${convertHtml}
+    `;
+  }
+
   GovSim.Charts = {
     buildDonutSvg,
     renderBudgetBreakdownHtml,
     renderDepartmentBarsHtml,
     renderWorkforceStructureHtml,
-    renderMetricsLineChartSvg
+    renderMetricsLineChartSvg,
+    renderEnterprisesHtml
   };
 })();

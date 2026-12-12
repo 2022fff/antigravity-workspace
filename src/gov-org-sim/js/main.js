@@ -60,6 +60,7 @@
       }
       if (Parliament) Parliament.ensureParliamentState(parsed, o);
       Models.ensureFiscalStaffState(o);
+      Models.ensureUnitSortOrders(o);
     });
     return parsed;
   }
@@ -371,6 +372,9 @@
           { label: '🔄 傘下を一括改編（係→班など）...', action: 'open-bulk-for', attrs: { 'data-unit-id': isRoot ? 'all' : u.id }, disabled: !hasChildren && !isRoot },
           { label: '👥 所属職員・異動ボードを開く', action: 'open-hr-source', attrs: { 'data-unit-id': u.id } },
           { label: '📂 傘下を折りたたむ / 展開', action: 'toggle-collapse-unit', attrs: { 'data-unit-id': u.id }, disabled: !hasChildren || isRoot },
+          { label: '⬆️ 建制順を1つ上へ', action: 'reorder-unit', attrs: { 'data-unit-id': u.id, 'data-dir': 'up' }, disabled: isRoot || org.aiControlled },
+          { label: '⬇️ 建制順を1つ下へ', action: 'reorder-unit', attrs: { 'data-unit-id': u.id, 'data-dir': 'down' }, disabled: isRoot || org.aiControlled },
+          { label: '⏫ 建制順を筆頭（最上位）へ', action: 'reorder-unit', attrs: { 'data-unit-id': u.id, 'data-dir': 'top' }, disabled: isRoot || org.aiControlled },
           { sep: true },
           { label: '🗑️ この部署を廃止...', action: 'open-reorg-for', attrs: { 'data-reorg-tab': 'abolish' }, danger: true, disabled: isRoot }
         ]);
@@ -996,7 +1000,12 @@
           break;
         case 'apply-reorg-proposal': {
           const idx = parseInt(target.getAttribute('data-prop-idx'), 10);
-          const props = Models.generateReorgProposals ? Models.generateReorgProposals(app.state, org) : [];
+          const props =
+            UI.uiState.cachedProposals && UI.uiState.cachedProposals.length > 0
+              ? UI.uiState.cachedProposals
+              : Models.generateReorgProposals
+              ? Models.generateReorgProposals(app.state, org)
+              : [];
           const pr = props[idx];
           if (!pr) break;
           if (pr.actionType === 'open_parliament') {
@@ -1004,7 +1013,7 @@
             break;
           }
           if (pr.actionType === 'hire_fiscal') {
-            const r = Models.hireFiscalStaffAction(app.state, org, pr.domainId, pr.count || 3, '現状提案から任用');
+            const r = Models.hireFiscalStaffAction(app.state, org, pr.domainId, pr.count || 2, '現状提案から任用', { fiscalType: pr.fiscalType || 'part_time' });
             if (!r.ok) return UI.showToast('任用エラー', r.error, 'warn');
             UI.renderAll(app, false);
             UI.showToast('🕒 会計年度任用職員を任用', `「${r.domainName}」へ定員外 ${r.count}名を即日配置しました（0Pt）。`, 'info');
@@ -1018,11 +1027,57 @@
         }
         case 'hire-fiscal-staff': {
           const dId = target.getAttribute('data-domain-id');
+          const uId = target.getAttribute('data-unit-id') || null;
+          const fType = target.getAttribute('data-fiscal-type') || undefined;
           const cnt = parseInt(target.getAttribute('data-count'), 10) || 1;
-          const res = Models.hireFiscalStaffAction(app.state, org, dId, cnt, '手動繁忙任用');
+          const res = Models.hireFiscalStaffAction(app.state, org, dId, cnt, '手動任用', { unitId: uId, fiscalType: fType });
           if (!res.ok) return UI.showToast('会計年度任用エラー', res.error, 'warn');
+          const names = (res.hiredPeople || []).map((x) => x.name).slice(0, 2).join('・');
           UI.renderAll(app, false);
-          UI.showToast('🕒 会計年度任用職員を任用', `「${res.domainName}」へ定員外 ${res.count}名を配置しました（月額 ${Data.formatMoney(res.wage * res.count)}・3月末満了）。`, 'info');
+          UI.showToast(`🕒 ${res.fiscalTypeLabel}を任用`, `${names}${res.count > 2 ? ' ほか' : ''}（${res.count}名）を配置しました（月額 ${Data.formatMoney(res.wage * res.count)}）。`, 'info');
+          break;
+        }
+        case 'release-single-fiscal': {
+          const res = Models.releaseSingleFiscalStaffAction(app.state, org, target.getAttribute('data-fiscal-id'));
+          if (!res.ok) return UI.showToast('解除エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('🕒 会計年度任用を解除', `${res.removed.name}の任用を終了しました。`, 'info');
+          break;
+        }
+        case 'set-auto-fiscal-type': {
+          Models.ensureFiscalStaffState(org);
+          const ft = target.getAttribute('data-fiscal-type');
+          if (Models.FISCAL_TYPES && Models.FISCAL_TYPES[ft]) org.automation.autoFiscalType = ft;
+          UI.renderAll(app, false);
+          break;
+        }
+        case 'reorder-unit': {
+          const res = Models.reorderUnitAction(app.state, org, target.getAttribute('data-unit-id'), target.getAttribute('data-dir'));
+          if (!res.ok) return UI.showToast('建制順変更', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('建制順を変更', `「${res.unit.name}」の並び順を ${res.newRank}/${res.total}番目 に変更しました。`, 'info');
+          break;
+        }
+        case 'toggle-enterprise': {
+          const res = Models.toggleEnterpriseAction(app.state, org, target.getAttribute('data-unit-id'));
+          if (!res.ok) return UI.showToast('公営企業切替エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast(res.isEnterprise ? '🏭 地方公営企業化' : '🏛️ 一般会計へ直営化', `「${res.unit.name}」を${res.isEnterprise ? '独立採算の公営企業会計へ移行' : '一般会計直営へ編入'}しました。`, 'info');
+          break;
+        }
+        case 'adj-enterprise-fee': {
+          const delta = parseInt(target.getAttribute('data-delta'), 10) || 0;
+          const res = Models.adjustEnterpriseFeeAction(app.state, org, target.getAttribute('data-unit-id'), delta);
+          if (!res.ok) return UI.showToast('料金改定エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          break;
+        }
+        case 'toggle-demand-breakdown': {
+          e.preventDefault();
+          UI.uiState.demandBreakdownOpen = !UI.uiState.demandBreakdownOpen;
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'demand') UI.renderSingleWindow(app, w, false);
+          });
           break;
         }
         case 'release-fiscal-staff': {

@@ -495,10 +495,17 @@
     });
 
     const capacities = {};
+    const enterpriseCapacities = {};
     const capacityUnitContribs = {};
     Data.DOMAINS.forEach((d) => {
       capacities[d.id] = 0;
+      enterpriseCapacities[d.id] = 0;
       capacityUnitContribs[d.id] = [];
+    });
+    const unitEntMap = {};
+    org.units.forEach((u) => {
+      const er = Models.getEnterpriseRootForUnit ? Models.getEnterpriseRootForUnit(org, u.id) : null;
+      if (er) unitEntMap[u.id] = er;
     });
 
     const budgetGroupLabels = {
@@ -639,6 +646,7 @@
             gaFlowMult;
 
           capacities[dId] += effectiveOut;
+          if (unitEntMap[u.id]) enterpriseCapacities[dId] += effectiveOut;
           unitTotalOutput += effectiveOut;
           capacityUnitContribs[dId].push({
             unitId: u.id,
@@ -680,35 +688,45 @@
       };
     });
 
-    // 会計年度任用職員（定員外）による分野別処理力の加算（過密ペナルティなし・本職員約72%相当）
+    // 第1号(パート65%)・第2号(フル90%)会計年度任用職員による分野別処理力の加算（定員外・過密ペナルティなし）
     Models.ensureFiscalStaffState(org);
     const fiscalByDomain = {};
     (org.fiscalStaff || []).forEach((fs) => {
-      fiscalByDomain[fs.domainId] = (fiscalByDomain[fs.domainId] || 0) + 1;
+      if (!fiscalByDomain[fs.domainId]) fiscalByDomain[fs.domainId] = { count: 0, partCount: 0, fullCount: 0, rawPower: 0 };
+      const bucket = fiscalByDomain[fs.domainId];
+      const ft = (Models.FISCAL_TYPES && Models.FISCAL_TYPES[fs.fiscalType]) || { outputMult: 0.65 };
+      bucket.count++;
+      if (fs.fiscalType === 'full_time') bucket.fullCount++;
+      else bucket.partCount++;
+      bucket.rawPower += 16.4 * ft.outputMult;
     });
 
     org.domainBreakdowns = {};
     Data.DOMAINS.forEach((d) => {
       const prev = org.domainStats[d.id] || { backlog: 0 };
       const dem = demands[d.id];
-      const fiscalCount = fiscalByDomain[d.id] || 0;
+      const fBucket = fiscalByDomain[d.id] || { count: 0, partCount: 0, fullCount: 0, rawPower: 0 };
+      const fiscalCount = fBucket.count;
       const gaFlow = d.id === 'general_affairs' ? 1.0 : affairsBottleneckMult;
       const bMult = budgetGroupMult[d.budgetGroup || 'admin'] || 1.0;
       const fiscalOutput =
         fiscalCount > 0
-          ? Math.round(fiscalCount * 11.8 * bMult * dxOrgBonus * welfareEff.outputMult * interGovEffMult * gaFlow)
+          ? Math.round(fBucket.rawPower * bMult * dxOrgBonus * welfareEff.outputMult * interGovEffMult * gaFlow)
           : 0;
       const staffCap = Math.round(capacities[d.id] + fiscalOutput);
+      const entCap = Math.round(enterpriseCapacities[d.id] || 0);
       const bgKey = d.budgetGroup || 'admin';
       const gConstraint = budgetConstraints && budgetConstraints.groups[bgKey];
 
-      // 予算上限キャップ：「人は足りているが金がなく取り組めない」ジレンマ
+      // 予算上限キャップ：「人は足りているが金がなく取り組めない」ジレンマ（公営企業会計分の出力は独立採算のため対象外！）
       let cap = staffCap;
       let budgetCap = null;
       let budgetConstrained = false;
       const fundingRatio = gConstraint ? gConstraint.fundingRatio : 1.0;
-      if (gConstraint && gConstraint.constrained && staffCap > 0) {
-        budgetCap = Math.max(8, Math.round(dem * Models.clamp(fundingRatio * 1.0, 0.3, 1.0) + staffCap * 0.12));
+      const generalStaffCap = Math.max(0, staffCap - entCap);
+      if (gConstraint && gConstraint.constrained && generalStaffCap > 0) {
+        const generalCapLimit = Math.max(8, Math.round(dem * Models.clamp(fundingRatio * 1.0, 0.3, 1.0) + generalStaffCap * 0.12));
+        budgetCap = generalCapLimit + entCap;
         if (staffCap > budgetCap) {
           cap = budgetCap;
           budgetConstrained = true;
@@ -725,6 +743,8 @@
         capacity: cap,
         staffCapacity: staffCap,
         fiscalCount,
+        fiscalPartCount: fBucket.partCount,
+        fiscalFullCount: fBucket.fullCount,
         fiscalOutput,
         budgetCap,
         budgetConstrained,
@@ -742,6 +762,8 @@
           totalCapacity: cap,
           staffCapacity: staffCap,
           fiscalCount,
+          fiscalPartCount: fBucket.partCount,
+          fiscalFullCount: fBucket.fullCount,
           fiscalOutput,
           budgetCap,
           budgetConstrained,
@@ -766,6 +788,94 @@
   }
 
   // リアル公会計月次収支計算（兆円・千億円規模、公共事業・社会保障・産業DX・人件費・公債維持費：Point 7）
+  // 地方公営企業（特別会計・独立採算制）の月次収支算出
+  function computeEnterprisesFinance(state, org) {
+    const entUnits = Models.getEnterpriseUnits ? Models.getEnterpriseUnits(org) : [];
+    const items = [];
+    let totalEntSalary = 0;
+    let totalEntFiscalCost = 0;
+    let netGeneralTransfer = 0;
+    let feeDissatDelta = 0;
+
+    entUnits.forEach((ent) => {
+      if (!ent.enterpriseConfig) {
+        ent.enterpriseConfig = { kind: 'general', feeIndex: 100, reserveFund: 0, lastRevenue: 0, lastExpense: 0, lastBalance: 0, lastTransferToGeneral: 0 };
+      }
+      const cfg = ent.enterpriseConfig;
+      const kindDef = (Data.ENTERPRISE_KINDS && Data.ENTERPRISE_KINDS[cfg.kind]) || { label: '公営事業', icon: '🏭', feeLabel: '料金', baseMargin: 1.03 };
+      const descIds = [ent.id].concat(Models.getDescendantUnitIds(org, ent.id));
+      const descSet = {};
+      descIds.forEach((id) => {
+        descSet[id] = true;
+      });
+
+      const agg = Models.getUnitAggregate(org, ent.id);
+      const regSalary = agg ? agg.totalSalaryCost : 0;
+      let entFiscalCost = 0;
+      let entFiscalCount = 0;
+      (org.fiscalStaff || []).forEach((f) => {
+        if (descSet[f.unitId]) {
+          entFiscalCount++;
+          entFiscalCost += Models.getFiscalStaffMonthlyWageFor(org, f.fiscalType);
+        }
+      });
+
+      const facilityMaint = Math.round((regSalary + entFiscalCost) * 0.55);
+      const totalExpense = Math.max(100, regSalary + entFiscalCost + facilityMaint);
+      const feeIndex = cfg.feeIndex || 100;
+      const feeFactor = feeIndex / 100;
+      // 担当分野の充足率が低いと利用離れで料金収入が減少
+      let domFulfillSum = 0;
+      let domCnt = 0;
+      descIds.forEach((id) => {
+        const u = Models.getUnitById(org, id);
+        (u && u.domains ? u.domains : []).forEach((dId) => {
+          domFulfillSum += (org.domainStats && org.domainStats[dId] ? org.domainStats[dId].fulfillment : 100);
+          domCnt++;
+        });
+      });
+      const avgF = domCnt > 0 ? domFulfillSum / domCnt : 100;
+      const serviceFactor = Models.clamp(0.84 + Math.min(115, avgF) * 0.0016, 0.84, 1.03);
+
+      const revenue = Math.round(totalExpense * (kindDef.baseMargin || 1.03) * feeFactor * serviceFactor);
+      const balance = revenue - totalExpense;
+      let transferToGeneral = 0;
+      if (balance > 0) {
+        transferToGeneral = Math.round(balance * 0.35); // 黒字の35%を一般会計へ繰出
+      } else if (balance < 0) {
+        const deficit = -balance;
+        const fromReserve = Math.min(cfg.reserveFund || 0, deficit);
+        transferToGeneral = -(deficit - fromReserve); // 留保金で賄えない赤字は一般会計から繰出補填
+      }
+
+      if (feeIndex > 105) feeDissatDelta += (feeIndex - 105) * 0.0022;
+      else if (feeIndex < 95) feeDissatDelta -= (95 - feeIndex) * 0.0015;
+
+      totalEntSalary += regSalary;
+      totalEntFiscalCost += entFiscalCost;
+      netGeneralTransfer += transferToGeneral;
+
+      items.push({
+        unitId: ent.id,
+        name: ent.name,
+        kind: cfg.kind,
+        kindLabel: kindDef.label,
+        icon: kindDef.icon,
+        feeLabel: kindDef.feeLabel,
+        feeIndex,
+        headcount: agg ? agg.headcount : 0,
+        fiscalCount: entFiscalCount,
+        revenue,
+        expense: totalExpense,
+        balance,
+        reserveFund: cfg.reserveFund || 0,
+        transferToGeneral
+      });
+    });
+
+    return { items, totalEntSalary, totalEntFiscalCost, netGeneralTransfer, feeDissatDelta };
+  }
+
   function computeMonthlyFinance(state, org) {
     const year = state.date.year;
     const welfareEff = getWelfareEffects(org, year);
@@ -809,8 +919,15 @@
         salaryTotal += Math.round(unitScale * (pos ? pos.salaryMult : 0.85) * salaryRatio);
       }
     });
-    const fiscalStaffCount = Array.isArray(org.fiscalStaff) ? org.fiscalStaff.length : 0;
-    const fiscalStaffCost = fiscalStaffCount * Models.getFiscalStaffMonthlyWage(org);
+    // 地方公営企業（特別会計）の収支を分離算出
+    const entFin = computeEnterprisesFinance(state, org);
+    salaryTotal = Math.max(0, salaryTotal - entFin.totalEntSalary);
+
+    let allFiscalCost = 0;
+    (org.fiscalStaff || []).forEach((f) => {
+      allFiscalCost += Models.getFiscalStaffMonthlyWageFor(org, f.fiscalType);
+    });
+    const fiscalStaffCost = Math.max(0, allFiscalCost - entFin.totalEntFiscalCost);
     const welfareTotal = Math.round(salaryTotal * (0.06 + welfareEff.welfarePctAdd));
 
     // 2. 政策事業予算3本柱（公共事業費 ／ 社会保障・医療扶助費 ／ 産業・環境・DX推進費）
@@ -832,14 +949,25 @@
     const deptFactor = 0.082 + largeCount * 0.0022 + mediumCount * 0.0007;
     const overheadTotal = Math.round(baseMonthly * deptFactor * overheadSave);
 
+    const enterpriseSubsidyOut = entFin.netGeneralTransfer < 0 ? -entFin.netGeneralTransfer : 0;
+    const enterpriseProfitIn = entFin.netGeneralTransfer > 0 ? entFin.netGeneralTransfer : 0;
+    const totalRevenueWithEnt = monthlyRevenue + enterpriseProfitIn;
     const totalExpense =
-      salaryTotal + fiscalStaffCost + welfareTotal + publicWorksTotal + socialWelfareTotal + industryDxTotal + overheadTotal + jurisdictionTotal;
-    const balance = monthlyRevenue - totalExpense;
+      salaryTotal +
+      fiscalStaffCost +
+      welfareTotal +
+      publicWorksTotal +
+      socialWelfareTotal +
+      industryDxTotal +
+      overheadTotal +
+      jurisdictionTotal +
+      enterpriseSubsidyOut;
+    const balance = totalRevenueWithEnt - totalExpense;
     const personnelRatioPct =
       totalExpense > 0 ? Math.round(((salaryTotal + fiscalStaffCost + welfareTotal) / totalExpense) * 1000) / 10 : 17.5;
 
     return {
-      monthlyRevenue,
+      monthlyRevenue: totalRevenueWithEnt,
       salaryTotal,
       fiscalStaffCost,
       welfareTotal,
@@ -853,6 +981,8 @@
       grantsOut: juris.grantsOut,
       powerMult: juris.powerMult,
       relationMult: juris.relationMult,
+      enterpriseSummary: entFin,
+      enterpriseTransfer: entFin.netGeneralTransfer,
       totalExpense,
       balance,
       personnelRatioPct
@@ -985,6 +1115,24 @@
 
     const fin = computeMonthlyFinance(state, org);
     org.finance.fund += fin.balance;
+    if (fin.enterpriseSummary && fin.enterpriseSummary.items) {
+      fin.enterpriseSummary.items.forEach((it) => {
+        const u = Models.getUnitById(org, it.unitId);
+        if (!u || !u.enterpriseConfig) return;
+        const cfg = u.enterpriseConfig;
+        if (it.balance >= 0) {
+          cfg.reserveFund = (cfg.reserveFund || 0) + (it.balance - it.transferToGeneral);
+        } else {
+          const deficit = -it.balance;
+          const used = Math.min(cfg.reserveFund || 0, deficit);
+          cfg.reserveFund = Math.max(0, (cfg.reserveFund || 0) - used);
+        }
+        cfg.lastRevenue = it.revenue;
+        cfg.lastExpense = it.expense;
+        cfg.lastBalance = it.balance;
+        cfg.lastTransferToGeneral = it.transferToGeneral;
+      });
+    }
     org.finance.lastMonthlyRevenue = fin.monthlyRevenue;
     org.finance.lastMonthlySalary = fin.salaryTotal;
     org.finance.lastMonthlyWelfare = fin.welfareTotal;
@@ -1335,6 +1483,12 @@
       let deltaDissat =
         weightedShortage > 0.4 ? (weightedShortage - 0.4) * 0.045 * prCushion : -(0.06 + (surplusCount / Data.DOMAINS.length) * 0.07);
       if (org.finance.fund < 0) deltaDissat += 0.12;
+      const entUnitsNow = Models.getEnterpriseUnits ? Models.getEnterpriseUnits(org) : [];
+      entUnitsNow.forEach((eu) => {
+        const fi = (eu.enterpriseConfig && eu.enterpriseConfig.feeIndex) || 100;
+        if (fi > 105) deltaDissat += (fi - 105) * 0.0022;
+        else if (fi < 95) deltaDissat -= (95 - fi) * 0.0015;
+      });
 
       org.dissatisfaction = Models.clamp(org.dissatisfaction + deltaDissat, 0, 100);
       org.trustRating = Models.clamp(100 - org.dissatisfaction * 0.85 - Math.min(15, totalBacklog * 0.02), 5, 99);
@@ -1429,7 +1583,7 @@
     const era = Data.getEraForYear(startYear);
 
     const state = {
-      version: '0.7.0',
+      version: '0.8.0',
       difficulty: Juris && Juris.DIFFICULTY_MAP[config.difficulty] ? config.difficulty : 'normal',
       seq: 100,
       startYear,

@@ -50,6 +50,8 @@
     ledgerSort: 'grade',
     // 統計・アーカイブ・需要内訳状態
     selectedDemandDomainId: 'civil_reg',
+    demandBreakdownOpen: false,
+    cachedProposals: [],
     jurisSubId: null,
     jurisTargetTier: null,
     jurisFunded: true,
@@ -494,7 +496,7 @@
     chromeEl.innerHTML = `
       <header class="top-header">
         <div class="brand-area">
-          <span class="brand-title">🏛️ 庁舎の系譜 v0.7</span>
+          <span class="brand-title">🏛️ 庁舎の系譜 v0.8</span>
           <span class="era-badge" id="chrome-era-badge"></span>
           <button class="speed-btn paused-active" id="chrome-ev-btn" data-action="open-win" data-win-type="demand" style="display:none;"></button>
         </div>
@@ -782,6 +784,9 @@
       const pendingBadge = pendingUnitCountMap[u.id]
         ? `<span class="pending-reorg-chip" title="次期定期機構改革案に ${pendingUnitCountMap[u.id]}件登録済み">📝改編予定(${pendingUnitCountMap[u.id]})</span>`
         : '';
+      const entBadge = u.isEnterprise ? '<span class="enterprise-chip" title="地方公営企業（特別会計・独立採算）">🏭公営企業</span>' : '';
+      const unitFiscalCnt = !u.isPlanned && Models.getFiscalStaffByUnit ? Models.getFiscalStaffByUnit(org, u.id).length : 0;
+      const fiscalBadge = unitFiscalCnt > 0 ? `<span class="fiscal-unit-chip" title="定員外の会計年度任用職員 ${unitFiscalCnt}名所属">🕒臨${unitFiscalCnt}</span>` : '';
 
       const collapseBtn =
         children.length > 0 && u.parentId !== null
@@ -797,6 +802,8 @@
               ${collapseBtn}
               <span class="lvl-tag" style="background:${meta.color}; color:#fff;">${esc(u.unitType)}</span>
               <strong>${esc(u.name)}</strong>
+              ${entBadge}
+              ${fiscalBadge}
               ${plannedChip}
               ${pendingBadge}
               ${domChips}
@@ -929,6 +936,13 @@
                     <button class="btn btn-sm btn-primary" data-action="open-reorg-for" data-reorg-tab="split" ${sel.parentId === null ? 'disabled' : ''}>✂️ 分割</button>
                     <button class="btn btn-sm" data-action="open-bulk-for" data-unit-id="${esc(sel.id)}">🔄 傘下一括改編</button>
                     <button class="btn btn-sm" data-action="open-hr-source" data-unit-id="${esc(sel.id)}">👥 異動発令</button>
+                    ${sel.parentId !== null ? `
+                      <button class="btn btn-sm" data-action="reorder-unit" data-unit-id="${esc(sel.id)}" data-dir="up" ${org.aiControlled ? 'disabled' : ''} title="建制順（並び順）を1つ上へ">⬆️上へ</button>
+                      <button class="btn btn-sm" data-action="reorder-unit" data-unit-id="${esc(sel.id)}" data-dir="down" ${org.aiControlled ? 'disabled' : ''} title="建制順（並び順）を1つ下へ">⬇️下へ</button>
+                    ` : ''}
+                    ${sel.parentId === org.rootUnitId ? `
+                      <button class="btn btn-sm" data-action="toggle-enterprise" data-unit-id="${esc(sel.id)}" ${org.aiControlled ? 'disabled' : ''} title="独立採算の地方公営企業（特別会計）と一般会計直営を切替">${sel.isEnterprise ? '🏛️ 直営化' : '🏭 公営企業化'}</button>
+                    ` : ''}
                   `
               }
             </div>
@@ -936,17 +950,60 @@
 
           <div style="margin-top:10px;">
             <strong style="font-size:0.92rem; display:block; margin-bottom:4px;">📋 事務分掌（所掌している具体業務）</strong>
-            <div style="background:#fff; border:1px solid #e2e8f0; border-radius:5px; padding:7px 9px;">
+            <div class="org-duty-box" style="background:#fff; border:1px solid #e2e8f0; border-radius:5px; padding:7px 9px;">
               ${dutyListHtml}
             </div>
           </div>
 
           <div style="margin-top:10px;">
             <strong style="font-size:0.92rem; display:block; margin-bottom:4px;">
-              👥 直属配置ポストの職員（${directStaff.length}名 ／ 定員${sel.quota || 0}名）
+              👥 正規職員（${directStaff.length}名 ／ 定員${sel.quota || 0}名）
             </strong>
             ${staffCardsHtml}
           </div>
+
+          ${!isSelPlanned ? (() => {
+            const fList = Models.getFiscalStaffByUnit ? Models.getFiscalStaffByUnit(org, sel.id) : [];
+            const canHireHere = !org.aiControlled && sel.parentId !== null;
+            const firstDom = (sel.domains && sel.domains[0]) || 'general_affairs';
+            const fCards =
+              fList.length === 0
+                ? '<div style="font-size:0.82rem; color:#64748b; padding:4px 0;">所属する会計年度任用職員はいません。</div>'
+                : fList
+                    .map((fs) => {
+                      const ft = (Models.FISCAL_TYPES && Models.FISCAL_TYPES[fs.fiscalType]) || { shortLabel: '1号パート', workHours: 29, color: '#0284c7' };
+                      const jt = Data.JOB_TYPE_MAP[fs.jobType] || { clearLabel: '事務職' };
+                      const w = Models.getFiscalStaffMonthlyWageFor ? Models.getFiscalStaffMonthlyWageFor(org, fs.fiscalType) : 25;
+                      return `
+                        <div style="border:1px solid #bae6fd; border-left:3px solid ${ft.color}; border-radius:5px; padding:4px 8px; background:#f0f9ff; display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px; font-size:0.84rem;">
+                          <div>
+                            <span class="lvl-tag" style="background:${ft.color}; color:#fff;">${esc(ft.shortLabel)} ${ft.workHours}h</span>
+                            <strong>${esc(fs.name)}</strong>
+                            <span style="color:#64748b;">(${fs.age}歳)</span>
+                            <div style="font-size:0.76rem; color:#475569; margin-top:1px;">
+                              ${esc(jt.clearLabel)} ｜ 報酬 ${esc(Data.formatMoney(w))}/月 ｜ 任期 〜${fs.termEndYear}年3月末
+                            </div>
+                          </div>
+                          <button type="button" class="btn btn-sm btn-danger" data-action="release-single-fiscal" data-fiscal-id="${esc(fs.id)}" ${org.aiControlled ? 'disabled' : ''}>✕ 解除</button>
+                        </div>
+                      `;
+                    })
+                    .join('');
+            return `
+              <div style="margin-top:10px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px;">
+                  <strong style="font-size:0.9rem; color:#0369a1;">🕒 会計年度任用職員（定員外 ${fList.length}名）</strong>
+                  ${canHireHere ? `
+                    <div style="display:flex; gap:4px;">
+                      <button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(firstDom)}" data-unit-id="${esc(sel.id)}" data-fiscal-type="part_time" data-count="1" title="第1号（パート・週29h・報酬48%/処理力65%）をこの部署へ任用">＋1号パート</button>
+                      <button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(firstDom)}" data-unit-id="${esc(sel.id)}" data-fiscal-type="full_time" data-count="1" title="第2号（フル・週38.75h・報酬72%/処理力90%）をこの部署へ任用">＋2号フル</button>
+                    </div>
+                  ` : ''}
+                </div>
+                ${fCards}
+              </div>
+            `;
+          })() : ''}
 
           ${childSummaryHtml}
 
@@ -1248,6 +1305,7 @@
       }
     } else if (tab === 'propose') {
       const props = Models.generateReorgProposals ? Models.generateReorgProposals(state, org) : [];
+      uiState.cachedProposals = props;
       formHtml =
         props.length === 0
           ? '<div style="padding:14px; text-align:center; color:#059669; font-weight:700;">✅ 現在の組織体制に大きなボトルネックは見当たりません。</div>'
@@ -1871,7 +1929,7 @@
             <span class="mini-pill">処理 ${st.capacity.toLocaleString()} ／ 需要 ${st.demand.toLocaleString()}</span>
           </div>
           <div style="display:flex; gap:0.3rem; flex-wrap:wrap;">
-            <button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(domainId)}" data-count="1" ${org.aiControlled ? 'disabled' : ''} title="定員外の会計年度任用職員を1名任用（行革Pt不要・年度末満了）">🕒 +1臨任</button>
+            <button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(domainId)}" data-fiscal-type="part_time" data-count="1" ${org.aiControlled ? 'disabled' : ''} title="第1号(パート・29h・48%報酬/65%出力)">🕒+1号</button><button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(domainId)}" data-fiscal-type="full_time" data-count="1" ${org.aiControlled ? 'disabled' : ''} title="第2号(フル・38.75h・72%報酬/90%出力)">🕒+2号</button>
             ${st.fiscalCount > 0 ? `<button type="button" class="btn btn-sm" data-action="release-fiscal-staff" data-domain-id="${esc(domainId)}" data-count="1" ${org.aiControlled ? 'disabled' : ''}>−1臨任(${st.fiscalCount})</button>` : ''}
             <button type="button" class="btn btn-sm" data-action="ctx-create-domain-unit" data-domain-id="${esc(domainId)}">➕ 係新設</button>
             <button type="button" class="btn btn-sm" data-action="select-demand-domain" data-domain-id="">✕</button>
@@ -1890,8 +1948,8 @@
             : ''
         }
 
-        <details class="game-details">
-          <summary><span>📐 算出内訳（需要・処理力）</span><span style="font-size:0.76rem; color:#64748b;">クリックで展開</span></summary>
+        <details class="game-details" ${uiState.demandBreakdownOpen ? 'open' : ''}>
+          <summary data-action="toggle-demand-breakdown"><span>📐 算出内訳（需要・処理力）</span><span style="font-size:0.76rem; color:#64748b;">${uiState.demandBreakdownOpen ? 'クリックで閉じる' : 'クリックで展開'}</span></summary>
           <div class="game-details-body">
             <div class="breakdown-grid">
               <div class="breakdown-card">
@@ -1919,7 +1977,7 @@
                   ${cap.siloMult < 0.995 ? `<span class="formula-pill warn">縦割 <strong>×${cap.siloMult.toFixed(2)}</strong></span>` : ''}
                   ${cap.affairsBottleneckMult && cap.affairsBottleneckMult < 0.995 ? `<span class="formula-pill warn">庶務滞り <strong>×${cap.affairsBottleneckMult.toFixed(2)}</strong></span>` : ''}
                 </div>
-                ${cap.fiscalCount > 0 ? `<div style="font-size:0.79rem; padding:0.26rem 0.45rem; background:#e0f2fe; border-radius:0.3rem; color:#0369a1; font-weight:700; margin-bottom:0.35rem;">🕒 会計年度任用職員（定員外 ${cap.fiscalCount}名）：処理力 ＋${(cap.fiscalOutput || 0).toLocaleString()}</div>` : ''}<div style="max-height:9rem; overflow-y:auto; padding-right:0.15rem;">${unitRowsHtml}</div>
+                ${cap.fiscalCount > 0 ? `<div style="font-size:0.79rem; padding:0.26rem 0.45rem; background:#e0f2fe; border-radius:0.3rem; color:#0369a1; font-weight:700; margin-bottom:0.35rem;">🕒 会計年度任用職員（定員外 ${cap.fiscalCount}名：1号${cap.fiscalPartCount || 0}・2号${cap.fiscalFullCount || 0}）：処理力 ＋${(cap.fiscalOutput || 0).toLocaleString()}</div>` : ''}<div style="max-height:9rem; overflow-y:auto; padding-right:0.15rem;">${unitRowsHtml}</div>
               </div>
             </div>
           </div>
@@ -2037,17 +2095,21 @@
         <strong style="font-size:0.95rem; display:block; margin-bottom:6px;">🏢 部局別の人員配置・人件費規模（横棒グラフ）</strong>
         ${Charts.renderDepartmentBarsHtml(org)}
       `;
+    } else if (sub === 'enterprise') {
+      content = Charts.renderEnterprisesHtml ? Charts.renderEnterprisesHtml(state, org) : '';
     } else if (sub === 'workforce') {
       content = Charts.renderWorkforceStructureHtml(org);
     } else {
       content = Charts.renderMetricsLineChartSvg(org.metricsHistory);
     }
+    const entCount = Models.getEnterpriseUnits ? Models.getEnterpriseUnits(org).length : 0;
 
     return `
       <div class="sub-tabs">
-        <button class="btn btn-sm ${sub === 'budget' ? 'btn-primary' : ''}" data-action="set-stats-sub" data-sub="budget">💰 公会計予算・公共事業配分</button>
-        <button class="btn btn-sm ${sub === 'workforce' ? 'btn-primary' : ''}" data-action="set-stats-sub" data-sub="workforce">📐 職位級・職種・採用区分グラフ</button>
-        <button class="btn btn-sm ${sub === 'trend' ? 'btn-primary' : ''}" data-action="set-stats-sub" data-sub="trend">📉 長期推移グラフ</button>
+        <button class="btn btn-sm ${sub === 'budget' ? 'btn-primary' : ''}" data-action="set-stats-sub" data-sub="budget">💰 一般会計予算</button>
+        <button class="btn btn-sm ${sub === 'enterprise' ? 'btn-primary' : ''}" data-action="set-stats-sub" data-sub="enterprise">🏭 公営企業会計 (${entCount})</button>
+        <button class="btn btn-sm ${sub === 'workforce' ? 'btn-primary' : ''}" data-action="set-stats-sub" data-sub="workforce">📐 職員構成グラフ</button>
+        <button class="btn btn-sm ${sub === 'trend' ? 'btn-primary' : ''}" data-action="set-stats-sub" data-sub="trend">📉 長期推移</button>
       </div>
       ${content}
     `;
@@ -2218,22 +2280,28 @@
       Models.ensureFiscalStaffState(org);
       const cap = Models.getFiscalStaffCap(org);
       const curTotal = org.fiscalStaff.length;
-      const wage = Models.getFiscalStaffMonthlyWage(org);
+      const partCnt = org.fiscalStaff.filter((f) => f.fiscalType !== 'full_time').length;
+      const fullCnt = curTotal - partCnt;
+      const wagePart = Models.getFiscalStaffMonthlyWageFor(org, 'part_time');
+      const wageFull = Models.getFiscalStaffMonthlyWageFor(org, 'full_time');
+      const totalMonthlyWage = partCnt * wagePart + fullCnt * wageFull;
       const autoOn = Boolean(org.automation && org.automation.autoFiscalHire);
+      const renewOn = Boolean(org.automation && org.automation.autoFiscalRenew);
+      const autoType = (org.automation && org.automation.autoFiscalType) || 'part_time';
       const trigPct = (org.automation && org.automation.fiscalTriggerPct) || 88;
       const rowsHtml = Data.DOMAINS.map((d) => {
-        const st = org.domainStats[d.id] || { fulfillment: 100, fiscalCount: 0, fiscalOutput: 0 };
+        const st = org.domainStats[d.id] || { fulfillment: 100, fiscalCount: 0, fiscalPartCount: 0, fiscalFullCount: 0, fiscalOutput: 0 };
         const cnt = Models.getFiscalStaffCountByDomain(org, d.id);
         const icon = (Juris && Juris.DOMAIN_ICONS[d.id]) || '📌';
         return `
           <tr>
             <td><strong>${icon} ${esc(d.shortName)}</strong>${st.eventAddPct > 0 ? ` <span class="mini-pill warn">時事+${st.eventAddPct}%</span>` : ''}</td>
             <td><strong class="${st.fulfillment >= 95 ? 'surface-good' : st.fulfillment >= 80 ? 'surface-warn' : 'surface-bad'}">${st.fulfillment}%</strong></td>
-            <td><strong>${cnt}名</strong>${st.fiscalOutput > 0 ? ` <span style="color:#0369a1; font-size:0.78rem;">(+${st.fiscalOutput})</span>` : ''}</td>
+            <td><strong>${cnt}名</strong> <span style="font-size:0.75rem; color:#475569;">(1号${st.fiscalPartCount || 0}・2号${st.fiscalFullCount || 0})</span>${st.fiscalOutput > 0 ? ` <span style="color:#0369a1; font-size:0.76rem;">+${st.fiscalOutput}</span>` : ''}</td>
             <td>
               <div style="display:flex; gap:4px; flex-wrap:wrap;">
-                <button type="button" class="btn btn-sm btn-primary" data-action="hire-fiscal-staff" data-domain-id="${esc(d.id)}" data-count="1" ${!canEdit || curTotal >= cap ? 'disabled' : ''}>+1</button>
-                <button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(d.id)}" data-count="3" ${!canEdit || curTotal >= cap ? 'disabled' : ''}>+3</button>
+                <button type="button" class="btn btn-sm btn-primary" data-action="hire-fiscal-staff" data-domain-id="${esc(d.id)}" data-fiscal-type="part_time" data-count="1" ${!canEdit || curTotal >= cap ? 'disabled' : ''}>+1号</button>
+                <button type="button" class="btn btn-sm" style="background:#0d9488; color:#fff; border-color:#0f766e;" data-action="hire-fiscal-staff" data-domain-id="${esc(d.id)}" data-fiscal-type="full_time" data-count="1" ${!canEdit || curTotal >= cap ? 'disabled' : ''}>+2号</button>
                 <button type="button" class="btn btn-sm btn-danger" data-action="release-fiscal-staff" data-domain-id="${esc(d.id)}" data-count="1" ${!canEdit || cnt === 0 ? 'disabled' : ''}>−1</button>
               </div>
             </td>
@@ -2241,26 +2309,34 @@
         `;
       }).join('');
       body = `
-        <div style="background:#f0f9ff; border:1px solid #7dd3fc; border-radius:6px; padding:8px 10px; margin-bottom:8px; font-size:0.86rem;">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+        <div style="background:#f0f9ff; border:1px solid #7dd3fc; border-radius:6px; padding:8px 10px; margin-bottom:8px; font-size:0.84rem;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:5px;">
             <div>
               <strong>🕒 会計年度任用職員（定員外）：${curTotal} ／ 上限 ${cap}名</strong>
-              <span style="color:#475569; margin-left:6px;">報酬 ${esc(Data.formatMoney(wage))}/人・月（計 ${esc(Data.formatMoney(wage * curTotal))}/月・毎年度3月末満了）</span>
+              <span style="color:#475569; margin-left:6px;">計 ${esc(Data.formatMoney(totalMonthlyWage))}/月（1号パート ${partCnt}名 / 2号フル ${fullCnt}名）</span>
             </div>
             <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
               <label style="display:flex; align-items:center; gap:4px; cursor:pointer; font-weight:700; color:#0369a1;">
                 <input type="checkbox" data-action="toggle-automation" data-auto-key="autoFiscalHire" ${autoOn ? 'checked' : ''} ${!canEdit ? 'disabled' : ''}>繁忙自動任用
               </label>
-              <span style="font-size:0.78rem; color:#475569;">発動ライン:</span>
+              <label style="display:flex; align-items:center; gap:4px; cursor:pointer; font-weight:700; color:#0f766e;" title="ONにすると4月1日に自動再任用して継続雇用します（正職員より人件費を抑える運用が可能）">
+                <input type="checkbox" data-action="toggle-automation" data-auto-key="autoFiscalRenew" ${renewOn ? 'checked' : ''} ${!canEdit ? 'disabled' : ''}>年度継続再任用
+              </label>
+              <button type="button" class="btn btn-sm ${autoType === 'part_time' ? 'btn-primary' : ''}" data-action="set-auto-fiscal-type" data-fiscal-type="part_time" ${!canEdit ? 'disabled' : ''}>自動:1号</button>
+              <button type="button" class="btn btn-sm ${autoType === 'full_time' ? 'btn-primary' : ''}" data-action="set-auto-fiscal-type" data-fiscal-type="full_time" ${!canEdit ? 'disabled' : ''}>自動:2号</button>
               <button type="button" class="btn btn-sm" data-action="adj-fiscal-trigger" data-delta="-5" ${!canEdit ? 'disabled' : ''}>-5%</button>
               <strong>${trigPct}%未満</strong>
               <button type="button" class="btn btn-sm" data-action="adj-fiscal-trigger" data-delta="5" ${!canEdit ? 'disabled' : ''}>+5%</button>
             </div>
           </div>
-          <div class="hint-text">行革Pt不要で即日任用でき、過密ペナルティも受けません。時事イベントや繁忙期の一時的な応援に活用し、自動任用をONにすると不足時に自動で任用・平穏期に自動解除します。</div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; font-size:0.78rem; color:#334155;">
+            <span class="mini-pill" style="background:#e0f2fe; color:#0369a1;">第1号(パート・週29h)：報酬 ${esc(Data.formatMoney(wagePart))}/月（正職員比48%）／ 処理力 65%</span>
+            <span class="mini-pill" style="background:#ccfbf1; color:#115e59;">第2号(フル・週38.75h)：報酬 ${esc(Data.formatMoney(wageFull))}/月（正職員比72%）／ 処理力 90%</span>
+          </div>
+          <div class="hint-text">各職員は実名で担当係に配属され、組織図の部署パネルから個別に確認・解除できます。第1号・第2号を継続任用することで正職員より人件費を抑える運用も可能です。</div>
         </div>
         <table class="data-table">
-          <thead><tr><th>行政分野</th><th>充足率</th><th>任用中（出力）</th><th>任用・解除（0Pt）</th></tr></thead>
+          <thead><tr><th>行政分野</th><th>充足率</th><th>任用中（1号・2号・出力）</th><th>任用・解除（0Pt）</th></tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table>
       `;
@@ -2473,7 +2549,8 @@
       { key: 'autoAnnualRecruit', title: '② 毎年4月1日の新卒採用数 自動算定', desc: '定年退職者数と定員の空きから毎春の新卒採用数を自動調整します。' },
       { key: 'autoPromote', title: '③ 年次昇任の自動発令（採用区分の上級・中級・初級スピード反映）', desc: '勤続年数に応じて自動昇任し、5級（課長補佐）以上に昇格した職員は自動的に係から上位の課・部ポストへ異動します。' },
       { key: 'autoQuotaTune', title: '④ 繁忙係の定員枠 自動微調整（3〜7名の範囲で調整）', desc: '極端に忙しい単一業務係の定員を総務課が四半期ごとに微調整します。' },
-      { key: 'autoFiscalHire', title: '⑤ 繁忙期の会計年度任用職員（定員外）自動任用・自動解除', desc: '時事イベントや人員不足（充足率88%未満など）が発生した分野へ定員外の会計年度任用職員を自動配置し、回復後は自動解除します。' }
+      { key: 'autoFiscalHire', title: '⑤ 繁忙期の会計年度任用職員（定員外）自動任用', desc: '時事イベントや人員不足（充足率88%未満など）が発生した分野へ定員外の会計年度任用職員を自動配置します。' },
+      { key: 'autoFiscalRenew', title: '⑥ 会計年度任用職員の年度継続再任用（人件費抑制運用）', desc: 'ONにすると毎年4月1日に任期満了せず自動再任用します。1号パート/2号フルを継続活用して正職員より人件費を低く抑えられます。' }
     ];
 
     return `
@@ -2863,7 +2940,9 @@
       '.juris-matrix-wrap',
       '.vtp-list',
       '.reorg-plan-list',
-      '.parl-scroll'
+      '.parl-scroll',
+      '.sub-chip-row',
+      '.org-duty-box'
     ];
     const savedScrolls = {};
     scrollSelectors.forEach((sel) => {

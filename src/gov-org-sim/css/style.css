@@ -1627,3 +1627,50 @@ body.show-hints .hint-inline {
   gap: 0.5rem;
   flex-wrap: wrap;
 }
+
+/* ====== v0.8 画面揺れ防止・地方公営企業・実名会計年度任用・建制順 ====== */
+.domain-tile {
+  min-height: 4.55rem;
+}
+.domain-tile-meta {
+  min-height: 1.35rem;
+}
+.sub-chip-row {
+  min-height: 4.6rem;
+  max-height: 5.8rem;
+  overflow-y: auto;
+  align-content: flex-start;
+  padding: 0.2rem 0.15rem;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.36rem;
+}
+.org-duty-box {
+  min-height: 5.4rem;
+  max-height: 10rem;
+  overflow-y: auto;
+}
+.enterprise-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.05rem 0.36rem;
+  border-radius: 99px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  background: #ccfbf1;
+  border: 1px solid #5eead4;
+  color: #115e59;
+  white-space: nowrap;
+}
+.fiscal-unit-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.05rem 0.34rem;
+  border-radius: 99px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  background: #e0f2fe;
+  border: 1px solid #7dd3fc;
+  color: #0369a1;
+  white-space: nowrap;
+}
