@@ -106,6 +106,10 @@ namespace GovOrgSimLauncher
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google\\Chrome\\Application\\chrome.exe")
             };
 
+            var workArea = Screen.PrimaryScreen.WorkingArea;
+            int winW = Math.Max(1360, Math.Min(2360, (int)(workArea.Width * 0.90)));
+            int winH = Math.Max(840, Math.Min(1340, (int)(workArea.Height * 0.90)));
+
             foreach (string browserPath in browsers)
             {
                 if (!string.IsNullOrEmpty(browserPath) && File.Exists(browserPath))
@@ -113,7 +117,7 @@ namespace GovOrgSimLauncher
                     ProcessStartInfo psi = new ProcessStartInfo
                     {
                         FileName = browserPath,
-                        Arguments = string.Format("--app=\"{0}\" --window-size=1500,920", url),
+                        Arguments = string.Format("--app=\"{0}\" --window-size={1},{2}", url, winW, winH),
                         UseShellExecute = false
                     };
                     Process.Start(psi);

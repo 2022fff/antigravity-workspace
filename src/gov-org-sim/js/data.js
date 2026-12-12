@@ -1248,18 +1248,132 @@
     }
   ];
 
-  // 時事イベント一覧
+  // 時事イベント一覧（curveType: 'acute'=突発危機型 / 'wave'=流行波型 / 'gradual'=構造・制度型 で滑らかに推移）
   const EVENTS = [
-    { id: 'pandemic_outbreak', title: '新型呼吸器感染症の流行拡大', severity: 'critical', minYear: 1960, maxYear: 2100, durationDays: 210, multipliers: { health_infect: 2.35, medical_hosp: 1.65, pr_citizen: 1.30 }, desc: '未知の呼吸器感染症が急速に拡大し、疫学調査・発熱相談・病床調整がパンク寸前となっています！', hint: '「感染症対策」担当部署の下に新しい係を増設・分割するか、保健医療職を応援異動させましょう。' },
-    { id: 'heavy_rain_flood', title: '記録的集中豪雨と河川氾濫危機', severity: 'critical', minYear: 1960, maxYear: 2100, durationDays: 120, multipliers: { disaster: 2.35, infra_urban: 1.60, elder_welfare: 1.25 }, desc: '線状降水帯による記録的豪雨が発生。避難所運営と堤防・道路の応急復旧に膨大な需要が発生しています。', hint: '「防災・危機管理」「都市基盤・土木建築」の係増強や公共事業予算の引き上げが有効です。' },
-    { id: 'industrial_pollution', title: '工場ばい煙・水質汚濁問題の深刻化', severity: 'high', minYear: 1960, maxYear: 1998, durationDays: 240, multipliers: { env_sanitation: 2.25, health_infect: 1.35, legal_audit: 1.25 }, desc: '急速な工業化に伴い河川汚濁と公害被害への住民運動が激化。専門の公害規制課・係が求められています。', hint: '環境部門に「公害対策課・係」を新設または分割独立させると高効率です。' },
-    { id: 'window_congestion', title: '転出入ピークで窓口3時間待ち炎上', severity: 'medium', minYear: 1960, maxYear: 2045, durationDays: 95, multipliers: { civil_reg: 2.05, pr_citizen: 1.45, digital_dx: 1.30 }, desc: '春の異動期に窓口待ち時間が3時間を超え、世論の批判が殺到しています。', hint: '「戸籍・窓口サービス」の係増設・応援異動や、「情報システム・DX」強化で乗り切りましょう。' },
-    { id: 'dx_standardization', title: '基幹業務システムの全国標準化・DX法施行', severity: 'high', minYear: 2018, maxYear: 2100, durationDays: 240, multipliers: { digital_dx: 2.25, legal_audit: 1.30, budget_fin: 1.20 }, desc: '基幹システム標準化とオンライン移行期限が迫り、情報部門の業務量が急増しています。', hint: '情報課の「局・部」への格上げや、独自職「DX推進監」の創設、一括改編でのDX化が好機です。' },
-    { id: 'care_insurance_wave', title: '介護・地域包括ケア需要の急膨張', severity: 'high', minYear: 1995, maxYear: 2100, durationDays: 220, multipliers: { elder_welfare: 1.95, medical_hosp: 1.40 }, desc: '要介護認定や高齢者見守り相談が急増し、福祉現場の審査遅延が深刻化しています。', hint: '福祉部門の係増設や社会保障予算配分の引き上げを進めましょう。' },
-    { id: 'childcare_waitlist', title: '待機児童問題と子育て支援拡充要求', severity: 'medium', minYear: 1970, maxYear: 2045, durationDays: 180, multipliers: { child_edu: 2.05, infra_urban: 1.20 }, desc: '保育所入所希望が殺到し、こども家庭部門の抜本強化を求める声が高まっています。', hint: '「子育て・教育支援」担当係の増設や福祉職の中途採用を検討しましょう。' },
-    { id: 'admin_reform_pressure', title: '行財政改革・スリム化勧告', severity: 'medium', minYear: 1978, maxYear: 2100, durationDays: 180, grantMod: 0.94, multipliers: { budget_fin: 1.85, hr_labor: 1.40, legal_audit: 1.25 }, desc: '行革審から「部課の整理統合と予算査定の厳格化」を求める答申が出されました（期間中歳入-6%）。', hint: '余裕のある係の統合や、「一括組織改編」での班制・フラット化も検討してみましょう。' },
-    { id: 'aging_infra_crisis', title: '橋梁・水道管の老朽化陥没トラブル', severity: 'high', minYear: 2005, maxYear: 2100, durationDays: 180, multipliers: { infra_urban: 2.05, disaster: 1.40, budget_fin: 1.20 }, desc: '老朽インフラの破損が相次ぎ、緊急点検と長寿命化工事が急務となっています。', hint: '公共事業費（普通建設事業費）の予算配分を引き上げ、土木技術職を重点配置しましょう。' },
-    { id: 'enterprise_invite', title: '先端半導体・次世代産業拠点の誘致合戦', severity: 'medium', minYear: 1980, maxYear: 2100, durationDays: 170, grantMod: 1.05, multipliers: { industry_tour: 2.10, infra_urban: 1.35, env_sanitation: 1.20 }, desc: '大型工場の立地検討が始まり、企業誘致・工業用水・環境審査の迅速対応が求められています。', hint: '「産業・商工・観光」を充足させると将来の自主財源（税収）も成長します。' }
+    {
+      id: 'pandemic_outbreak',
+      title: '新型呼吸器感染症の流行拡大',
+      severity: 'critical',
+      curveType: 'wave',
+      minYear: 1960,
+      maxYear: 2100,
+      durationDays: 240,
+      multipliers: { health_infect: 1.62, medical_hosp: 1.36, pr_citizen: 1.18 },
+      desc: '新たな呼吸器感染症の流行兆候が確認され、数週間から数ヶ月かけて疫学調査・発熱相談・病床調整の業務が徐々に膨らんでいきます。',
+      hint: '立ち上がり期のうちに「感染症対策」係の増設・分割や、保健医療職の応援異動を進めましょう。'
+    },
+    {
+      id: 'heavy_rain_flood',
+      title: '記録的集中豪雨と河川氾濫危機',
+      severity: 'critical',
+      curveType: 'acute',
+      preferredMonths: [6, 7, 8, 9, 10],
+      minYear: 1960,
+      maxYear: 2100,
+      durationDays: 135,
+      multipliers: { disaster: 1.65, infra_urban: 1.34, elder_welfare: 1.15 },
+      desc: '線状降水帯による記録的豪雨が発生。避難所運営から道路・河川の応急復旧へと、段階的に現場の対応負荷が高まります。',
+      hint: '「防災・危機管理」「都市基盤・土木建築」の係増強や公共事業予算の引き上げが有効です。'
+    },
+    {
+      id: 'industrial_pollution',
+      title: '工場ばい煙・水質汚濁問題の深刻化',
+      severity: 'high',
+      curveType: 'gradual',
+      minYear: 1960,
+      maxYear: 1998,
+      durationDays: 260,
+      multipliers: { env_sanitation: 1.48, health_infect: 1.20, legal_audit: 1.16 },
+      desc: '工業化に伴い河川汚濁や大気汚染への苦情・調査要請がじわじわ増加。公害規制の専門体制整備が求められています。',
+      hint: '環境部門に「公害対策課・係」を新設または分割独立させると高効率です。'
+    },
+    {
+      id: 'window_congestion',
+      title: '春の転出入ピークに伴う窓口混雑',
+      severity: 'medium',
+      curveType: 'acute',
+      preferredMonths: [2, 3, 4],
+      minYear: 1960,
+      maxYear: 2045,
+      durationDays: 75,
+      multipliers: { civil_reg: 1.45, pr_citizen: 1.22, digital_dx: 1.15 },
+      desc: '年度替わりの異動シーズンに入り、住民票・転出入届の窓口待ち時間が日を追って増加しています。',
+      hint: '「戸籍・窓口サービス」への一時応援異動や、「情報システム・DX」強化で乗り切りましょう。'
+    },
+    {
+      id: 'dx_standardization',
+      title: '基幹業務システムの全国標準化・DX法施行',
+      severity: 'high',
+      curveType: 'gradual',
+      minYear: 2018,
+      maxYear: 2100,
+      durationDays: 270,
+      multipliers: { digital_dx: 1.48, legal_audit: 1.18, budget_fin: 1.14 },
+      desc: '基幹システム標準化とオンライン移行の工程が進み、移行期限に向けて情報・法務部門の業務量が徐々に高まっていきます。',
+      hint: '情報課の「局・部」への格上げや、独自職「DX推進監」の創設、一括改編でのDX化が好機です。'
+    },
+    {
+      id: 'care_insurance_wave',
+      title: '介護・地域包括ケア需要の拡大',
+      severity: 'high',
+      curveType: 'gradual',
+      minYear: 1995,
+      maxYear: 2100,
+      durationDays: 250,
+      multipliers: { elder_welfare: 1.42, medical_hosp: 1.22 },
+      desc: '団塊世代の後期高齢化等により、要介護認定や見守り相談が数ヶ月単位で着実に増えています。',
+      hint: '福祉部門の係増設や社会保障予算配分の引き上げを計画的に進めましょう。'
+    },
+    {
+      id: 'childcare_waitlist',
+      title: '待機児童対策と子育て支援拡充要求',
+      severity: 'medium',
+      curveType: 'gradual',
+      minYear: 1970,
+      maxYear: 2045,
+      durationDays: 210,
+      multipliers: { child_edu: 1.42, infra_urban: 1.12 },
+      desc: '保育所入所希望や子育て給付の申請が増え続け、こども家庭部門の体制強化が議会・住民から求められています。',
+      hint: '「子育て・教育支援」担当係の増設や福祉職の中途採用を検討しましょう。'
+    },
+    {
+      id: 'admin_reform_pressure',
+      title: '行財政改革・スリム化勧告',
+      severity: 'medium',
+      curveType: 'gradual',
+      minYear: 1978,
+      maxYear: 2100,
+      durationDays: 210,
+      grantMod: 0.95,
+      multipliers: { budget_fin: 1.38, hr_labor: 1.22, legal_audit: 1.15 },
+      desc: '行革審から「部課の整理統合と予算査定の厳格化」を求める答申が出され、査定・定数見直し業務が段階的に増えます（ピーク時歳入-5%）。',
+      hint: '余裕のある係の統合や、「一括組織改編」での班制・フラット化も検討してみましょう。'
+    },
+    {
+      id: 'aging_infra_crisis',
+      title: '橋梁・水道管の老朽化点検・長寿命化計画',
+      severity: 'high',
+      curveType: 'gradual',
+      minYear: 2005,
+      maxYear: 2100,
+      durationDays: 210,
+      multipliers: { infra_urban: 1.44, disaster: 1.22, budget_fin: 1.12 },
+      desc: '老朽インフラの劣化事案を受け、橋梁・上下水道の一斉点検と長寿命化工事の計画策定が段階的に進みます。',
+      hint: '公共事業費（普通建設事業費）の予算配分を引き上げ、土木技術職を重点配置しましょう。'
+    },
+    {
+      id: 'enterprise_invite',
+      title: '先端半導体・次世代産業拠点の誘致合戦',
+      severity: 'medium',
+      curveType: 'gradual',
+      minYear: 1980,
+      maxYear: 2100,
+      durationDays: 200,
+      grantMod: 1.04,
+      multipliers: { industry_tour: 1.45, infra_urban: 1.20, env_sanitation: 1.14 },
+      desc: '大型工場の立地検討が進み、誘致交渉・工業用水・環境アセスメント対応が数ヶ月かけて本格化します（ピーク時歳入+4%）。',
+      hint: '「産業・商工・観光」を充足させると将来の自主財源（税収）も成長します。'
+    }
   ];
 
   // ゲーム内用語・パラメータの親切解説辞書（Point 8：ホバーツールチップ＆早見ガイド用）

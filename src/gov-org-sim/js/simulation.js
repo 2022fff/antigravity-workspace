@@ -77,8 +77,107 @@
     return effects;
   }
 
+  const EVENT_CURVE_PROFILES = {
+    acute: { rampRatio: 0.14, peakRatio: 0.36, startFloor: 0.20, label: '突発危機型' },
+    wave: { rampRatio: 0.28, peakRatio: 0.32, startFloor: 0.12, label: '流行波型' },
+    gradual: { rampRatio: 0.32, peakRatio: 0.36, startFloor: 0.08, label: '段階進行型' }
+  };
+
+  function smoothstep(t) {
+    const x = Models.clamp(t, 0, 1);
+    return x * x * (3 - 2 * x);
+  }
+
+  // 時事イベントの経過日数に応じた実効強度（0〜1）と進行フェーズを算出（急変せず滑らかに推移）
+  function getEventPhaseInfo(ev) {
+    const totalDays = Math.max(1, (ev && ev.totalDays) || 180);
+    const rem = ev && ev.remainingDays !== undefined ? ev.remainingDays : totalDays;
+    const elapsed = Models.clamp(totalDays - rem, 0, totalDays);
+    const progress = elapsed / totalDays;
+    const curveKey = (ev && ev.curveType) || (ev && ev.severity === 'critical' ? 'acute' : 'gradual');
+    const profile = EVENT_CURVE_PROFILES[curveKey] || EVENT_CURVE_PROFILES.gradual;
+
+    const rampEnd = profile.rampRatio;
+    const peakEnd = profile.rampRatio + profile.peakRatio;
+    let intensity = 1.0;
+    let phase = 'peak';
+    let phaseLabel = 'ピーク期';
+    let trendArrow = '━';
+
+    if (progress < rampEnd) {
+      const t = rampEnd > 0 ? progress / rampEnd : 1;
+      intensity = profile.startFloor + (1 - profile.startFloor) * smoothstep(t);
+      phase = 'rising';
+      phaseLabel = '立ち上がり期';
+      trendArrow = '↗';
+    } else if (progress <= peakEnd) {
+      intensity = 1.0;
+      phase = 'peak';
+      phaseLabel = 'ピーク期';
+      trendArrow = '━';
+    } else {
+      const decaySpan = Math.max(0.01, 1 - peakEnd);
+      const t = (progress - peakEnd) / decaySpan;
+      intensity = Math.max(0, (1 - smoothstep(t)) * 0.96);
+      phase = 'subsiding';
+      phaseLabel = '収束期';
+      trendArrow = '↘';
+    }
+
+    return {
+      intensity,
+      intensityPct: Math.round(intensity * 100),
+      phase,
+      phaseLabel,
+      trendArrow,
+      curveLabel: profile.label,
+      progressPct: Math.round(progress * 100)
+    };
+  }
+
+  function createEventInstance(state, chosen) {
+    return {
+      uid: Models.nextId(state, 'ev'),
+      id: chosen.id,
+      title: chosen.title,
+      severity: chosen.severity,
+      curveType: chosen.curveType || (chosen.severity === 'critical' ? 'acute' : 'gradual'),
+      desc: chosen.desc,
+      hint: chosen.hint,
+      multipliers: Object.assign({}, chosen.multipliers),
+      grantMod: chosen.grantMod || 1.0,
+      startedDate: Models.formatDateFull(state.date),
+      remainingDays: chosen.durationDays,
+      totalDays: chosen.durationDays
+    };
+  }
+
+  // 時代区分ごとの需要倍率を境界前後2年で滑らかに補間（年替わり時の需要ジャンプを防止）
+  function getInterpolatedEraMultiplier(date, domainId) {
+    const yearFloat = date.year + ((date.month || 1) - 1) / 12 + ((date.day || 1) - 1) / 365;
+    let idx = Data.ERAS.length - 1;
+    for (let i = 0; i < Data.ERAS.length; i++) {
+      if (date.year >= Data.ERAS[i].startYear && date.year <= Data.ERAS[i].endYear) {
+        idx = i;
+        break;
+      }
+    }
+    const curEra = Data.ERAS[idx];
+    const curVal = (curEra.multipliers && curEra.multipliers[domainId]) || 1.0;
+    const transitionYears = 2.0;
+
+    if (idx > 0 && yearFloat < curEra.startYear + transitionYears) {
+      const prevEra = Data.ERAS[idx - 1];
+      const prevVal = (prevEra.multipliers && prevEra.multipliers[domainId]) || 1.0;
+      const t = smoothstep((yearFloat - curEra.startYear) / transitionYears);
+      return prevVal + (curVal - prevVal) * t;
+    }
+    return curVal;
+  }
+
   // 1組織の高速一括再計算（O(U + N) 管理職統率効果＋公会計人件費集計つき）
-  function recalculateOrg(state, org) {
+  function recalculateOrg(state, org, options) {
+    options = options || {};
     const year = state.date.year;
     const era = Data.getEraForYear(year);
     const welfareEff = getWelfareEffects(org, year);
@@ -186,23 +285,76 @@
     }
     propagateCommand(org.rootUnitId, 1.0);
 
-    const yearsElapsed = Math.max(0, year - state.startYear);
+    const yearsElapsed = Math.max(0, year - state.startYear + ((state.date.month || 1) - 1) / 12);
     const organicGrowth = 1 + Math.min(0.35, yearsElapsed * 0.008);
     const dScale = org.demandScale || 1.0;
 
     const demands = {};
+    const targetDemands = {};
+    const eventMetaByDomain = {};
+    const activeEventPhases = (state.activeEvents || []).map((ev) => ({
+      ev,
+      phaseInfo: getEventPhaseInfo(ev)
+    }));
+
     Data.DOMAINS.forEach((d) => {
       const tierWeight = org.domainWeights[d.id] || 1.0;
-      const eraMult = (era.multipliers && era.multipliers[d.id]) || 1.0;
-      let eventMult = 1.0;
-      (state.activeEvents || []).forEach((ev) => {
-        if (ev.multipliers && ev.multipliers[d.id]) eventMult *= ev.multipliers[d.id];
+      const eraMult = getInterpolatedEraMultiplier(state.date, d.id);
+      let eventAdd = 0;
+      let dominantTrend = '';
+      let dominantAdd = 0;
+
+      activeEventPhases.forEach(({ ev, phaseInfo }) => {
+        if (ev.multipliers && ev.multipliers[d.id]) {
+          let peakMult = ev.multipliers[d.id];
+          // 旧セーブの過大倍率（1.75倍超）が読み込まれた場合も現実的な水準へ緩やかに正規化
+          if (peakMult > 1.75) {
+            peakMult = 1 + (peakMult - 1) * 0.55;
+          }
+          const add = Math.max(0, (peakMult - 1) * phaseInfo.intensity);
+          eventAdd += add;
+          if (add > dominantAdd) {
+            dominantAdd = add;
+            dominantTrend = phaseInfo.trendArrow;
+          }
+        }
       });
+
+      // 複数イベント重複時も異常なスパイクを防ぎ最大 +80%（1.80倍）以内に抑制
+      const cappedAdd = Math.min(0.80, eventAdd);
+      const eventMult = 1 + cappedAdd;
       const spillover =
         org.tier !== 'municipality' && interGov.localSpillover[d.id] ? interGov.localSpillover[d.id] : 1.0;
 
       const rawDemand = d.baseDemand * tierWeight * eraMult * eventMult * dScale * organicGrowth * spillover;
-      demands[d.id] = Math.max(10, Math.round(rawDemand));
+      const target = Math.max(10, Math.round(rawDemand));
+      targetDemands[d.id] = target;
+
+      const prevStat = org.domainStats && org.domainStats[d.id];
+      const hasPrev = prevStat && typeof prevStat.demand === 'number' && prevStat.demand > 0;
+      if (options.smoothDemand && hasPrev) {
+        const prevDem = prevStat.demand;
+        const diff = target - prevDem;
+        if (Math.abs(diff) <= 1) {
+          demands[d.id] = target;
+        } else {
+          // 1日あたりの需要変動を最大 ±3.5%（かつ差分の16%）に抑え、急激な跳ね上がりを防ぐ
+          const maxDailyStep = Math.max(1, Math.round(prevDem * 0.035));
+          const desiredStep = Math.max(1, Math.round(Math.abs(diff) * 0.16));
+          const step = Math.min(maxDailyStep, desiredStep, Math.abs(diff));
+          demands[d.id] = prevDem + (diff > 0 ? step : -step);
+        }
+      } else if (hasPrev && !options.forceSnapDemand) {
+        // 日次進行以外の再計算（人事・改編操作等）では既存の実効需要を維持して不自然な飛びを防ぐ
+        demands[d.id] = prevStat.demand;
+      } else {
+        demands[d.id] = target;
+      }
+
+      eventMetaByDomain[d.id] = {
+        eventAddPct: Math.round(cappedAdd * 100),
+        eventTrend: cappedAdd >= 0.01 ? dominantTrend : ''
+      };
     });
 
     const middleUnits = org.units.filter((u) => u.parentId !== null && (childrenMap[u.id] || []).length > 0);
@@ -380,8 +532,12 @@
       const dem = demands[d.id];
       const cap = Math.round(capacities[d.id]);
       const fulfillment = dem > 0 ? Math.round((cap / dem) * 100) : 100;
+      const evMeta = eventMetaByDomain[d.id] || { eventAddPct: 0, eventTrend: '' };
       org.domainStats[d.id] = {
         demand: dem,
+        targetDemand: targetDemands[d.id],
+        eventAddPct: evMeta.eventAddPct,
+        eventTrend: evMeta.eventTrend,
         capacity: cap,
         fulfillment,
         backlog: prev.backlog || 0,
@@ -408,7 +564,10 @@
 
     let eventGrantMod = 1.0;
     (state.activeEvents || []).forEach((ev) => {
-      if (ev.grantMod) eventGrantMod *= ev.grantMod;
+      if (ev.grantMod && ev.grantMod !== 1.0) {
+        const intensity = getEventPhaseInfo(ev).intensity;
+        eventGrantMod *= 1 + (ev.grantMod - 1) * intensity;
+      }
     });
 
     const yearsElapsed = Math.max(0, year - state.startYear);
@@ -749,28 +908,22 @@
   function maybeTriggerEvent(state) {
     state.daysSinceLastEvent = (state.daysSinceLastEvent || 0) + 1;
     if ((state.activeEvents || []).length >= 2) return null;
-    if (state.daysSinceLastEvent < 45) return null;
-    if (Math.random() > 0.018) return null;
+    if (state.daysSinceLastEvent < 60) return null;
+    if (Math.random() > 0.014) return null;
 
     const year = state.date.year;
+    const month = state.date.month;
     const activeIds = (state.activeEvents || []).map((e) => e.id);
-    const candidates = Data.EVENTS.filter((ev) => year >= ev.minYear && year <= ev.maxYear && activeIds.indexOf(ev.id) === -1);
+    const candidates = Data.EVENTS.filter((ev) => {
+      if (year < ev.minYear || year > ev.maxYear) return false;
+      if (activeIds.indexOf(ev.id) !== -1) return false;
+      if (Array.isArray(ev.preferredMonths) && ev.preferredMonths.indexOf(month) === -1) return false;
+      return true;
+    });
     if (candidates.length === 0) return null;
 
     const chosen = Models.pick(candidates);
-    const instance = {
-      uid: Models.nextId(state, 'ev'),
-      id: chosen.id,
-      title: chosen.title,
-      severity: chosen.severity,
-      desc: chosen.desc,
-      hint: chosen.hint,
-      multipliers: Object.assign({}, chosen.multipliers),
-      grantMod: chosen.grantMod || 1.0,
-      startedDate: Models.formatDateFull(state.date),
-      remainingDays: chosen.durationDays,
-      totalDays: chosen.durationDays
-    };
+    const instance = createEventInstance(state, chosen);
 
     state.activeEvents.push(instance);
     state.daysSinceLastEvent = 0;
@@ -819,7 +972,7 @@
         state.organizations.forEach((org) => {
           Models.addHistory(state, org, { category: 'event', subType: 'resolved', title: `【事態収束】「${ev.title}」が収束`, detail: '臨時体制の整理統合を検討できます。' });
         });
-        notifications.push({ type: 'resolved', title: `事態収束：${ev.title}`, body: '緊急需要が平常水準へ戻りました。', autoPause: false });
+        notifications.push({ type: 'resolved', title: `事態収束：${ev.title}`, body: '時事イベントに伴う追加需要が平常水準へ戻りました。', autoPause: false });
       } else {
         stillActive.push(ev);
       }
@@ -828,17 +981,18 @@
 
     const triggeredEvent = maybeTriggerEvent(state);
     if (triggeredEvent) {
+      const pInfo = getEventPhaseInfo(triggeredEvent);
       notifications.push({
         type: 'event',
         severity: triggeredEvent.severity,
-        title: `緊急時事：${triggeredEvent.title}`,
+        title: `時事発生（${pInfo.curveLabel}）：${triggeredEvent.title}`,
         body: `${triggeredEvent.desc}\n💡 ${triggeredEvent.hint}`,
         autoPause: Boolean(state.settings && state.settings.pauseOnEvent)
       });
     }
 
     computeInterGovEffects(state);
-    state.organizations.forEach((org) => recalculateOrg(state, org));
+    state.organizations.forEach((org) => recalculateOrg(state, org, { smoothDemand: true }));
 
     state.organizations.forEach((org) => {
       let weightedShortage = 0;
@@ -852,10 +1006,14 @@
       Data.DOMAINS.forEach((d) => {
         const st = org.domainStats[d.id];
         const gap = st.demand - st.capacity;
-        let attentionWeight = 1.0;
+        let maxIntensity = 0;
         (state.activeEvents || []).forEach((ev) => {
-          if (ev.multipliers && ev.multipliers[d.id]) attentionWeight = 1.65;
+          if (ev.multipliers && ev.multipliers[d.id]) {
+            const inten = getEventPhaseInfo(ev).intensity;
+            if (inten > maxIntensity) maxIntensity = inten;
+          }
         });
+        const attentionWeight = 1.0 + 0.45 * maxIntensity;
 
         if (gap > 0) {
           st.backlog = Math.min(9999, Math.round((st.backlog + (gap / dScale) * 0.14) * 10) / 10);
@@ -937,7 +1095,7 @@
 
     computeInterGovEffects(state);
     state.organizations.forEach((org) => {
-      recalculateOrg(state, org);
+      recalculateOrg(state, org, { forceSnapDemand: true });
       const fin = computeMonthlyFinance(state, org);
       org.finance.lastMonthlyRevenue = fin.monthlyRevenue;
       org.finance.lastMonthlySalary = fin.salaryTotal;
@@ -970,6 +1128,8 @@
   GovSim.Sim = {
     getWelfareEffects,
     computeInterGovEffects,
+    getEventPhaseInfo,
+    createEventInstance,
     recalculateOrg,
     computeMonthlyFinance,
     runAiGovernor,

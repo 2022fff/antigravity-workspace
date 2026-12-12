@@ -1,8 +1,11 @@
 /* ==========================================================================
-   庁舎の系譜 v0.3 ― マルチウィンドウ・名刺・右クリック対応スタイルシート
+   庁舎の系譜 v0.3.1 ― WQHD(2560x1440)最適化・表示倍率切替・マルチウィンドウ対応CSS
    ========================================================================== */
 
 :root {
+  --base-font-size: 13.5px;
+  --ui-scale: 1;
+
   --bg-desktop: #dbe4ee;
   --bg-surface: #ffffff;
   --bg-subtle: #f8fafc;
@@ -19,25 +22,44 @@
   --success: #059669;
   --warning: #d97706;
   --danger: #dc2626;
-  --radius: 7px;
+  --radius: 0.5rem;
   --shadow-win: 0 8px 26px rgba(15, 23, 42, 0.18);
   --shadow-win-active: 0 12px 34px rgba(15, 23, 42, 0.28);
+}
+
+/* フルHD以上・27型WQHD(2560x1440)以上での自動可読性最適化 */
+@media (min-width: 1850px) {
+  :root {
+    --base-font-size: 15px;
+  }
+}
+
+@media (min-width: 2300px) {
+  :root {
+    --base-font-size: 16.5px;
+  }
 }
 
 * {
   box-sizing: border-box;
 }
 
-html, body {
+html {
+  font-size: calc(var(--base-font-size) * var(--ui-scale));
+  height: 100%;
+}
+
+body {
   margin: 0;
   padding: 0;
   height: 100%;
   overflow: hidden;
   font-family: "Yu Gothic UI", "Meiryo", "Hiragino Kaku Gothic ProN", sans-serif;
-  font-size: 13.5px;
+  font-size: 1rem;
   color: var(--text-main);
   background: var(--bg-desktop);
-  line-height: 1.42;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
 }
 
 button, input, select, textarea {
@@ -57,12 +79,12 @@ button, input, select, textarea {
 .top-header {
   background: var(--bg-header);
   color: #f8fafc;
-  height: 40px;
-  padding: 0 12px;
+  min-height: 2.95rem;
+  padding: 0.25rem 0.9rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 0.75rem;
   flex-wrap: nowrap;
   border-bottom: 1px solid #334155;
   flex-shrink: 0;
@@ -71,13 +93,13 @@ button, input, select, textarea {
 .brand-area {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 0.6rem;
   white-space: nowrap;
   overflow: hidden;
 }
 
 .brand-title {
-  font-size: 14.5px;
+  font-size: 1.08rem;
   font-weight: 700;
   color: #f8fafc;
 }
@@ -85,9 +107,9 @@ button, input, select, textarea {
 .era-badge {
   background: #334155;
   color: #e2e8f0;
-  padding: 2px 9px;
+  padding: 0.16rem 0.65rem;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 0.82rem;
   font-weight: 600;
   border: 1px solid #475569;
 }
@@ -95,18 +117,18 @@ button, input, select, textarea {
 .clock-controls {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 0.35rem;
   background: #1e293b;
-  padding: 3px 8px;
-  border-radius: 6px;
+  padding: 0.22rem 0.6rem;
+  border-radius: 0.45rem;
   border: 1px solid #334155;
   flex-shrink: 0;
 }
 
 .date-display {
   font-weight: 700;
-  font-size: 12.5px;
-  width: 190px;
+  font-size: 0.94rem;
+  min-width: 14rem;
   color: #f1f5f9;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -116,12 +138,13 @@ button, input, select, textarea {
   background: #334155;
   color: #e2e8f0;
   border: 1px solid #475569;
-  border-radius: 4px;
-  padding: 3px 8px;
-  font-size: 11.5px;
+  border-radius: 0.32rem;
+  padding: 0.22rem 0.6rem;
+  font-size: 0.85rem;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 
 .speed-btn:hover, .sys-btn:hover {
@@ -141,16 +164,41 @@ button, input, select, textarea {
   color: #fff;
 }
 
-/* 2段目：省庁・県庁・市役所・団体 切替専用行（完全固定行！） */
+/* 表示倍率（文字サイズ）調整コントロール */
+.ui-scale-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 0.35rem;
+  padding: 0.14rem 0.3rem;
+}
+
+.ui-scale-controls .sys-btn {
+  padding: 0.14rem 0.42rem;
+  font-size: 0.8rem;
+}
+
+.ui-scale-label {
+  font-size: 0.8rem;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+  min-width: 2.9rem;
+  text-align: center;
+  font-weight: 600;
+}
+
+/* 2段目：省庁・県庁・市役所・団体 切替専用行（完全固定行） */
 .org-switcher-row {
   background: var(--bg-header-sub);
   color: #e2e8f0;
-  height: 36px;
-  padding: 0 12px;
+  min-height: 2.65rem;
+  padding: 0.22rem 0.9rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 0.6rem;
   flex-wrap: nowrap;
   border-bottom: 1px solid #334155;
   flex-shrink: 0;
@@ -158,23 +206,27 @@ button, input, select, textarea {
 
 .org-tabs {
   display: flex;
-  gap: 6px;
+  gap: 0.45rem;
   overflow-x: auto;
   align-items: center;
 }
 
 .org-tab {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.07);
   border: 1px solid #475569;
   color: #cbd5e1;
-  border-radius: 5px;
-  padding: 3px 10px;
+  border-radius: 0.38rem;
+  padding: 0.24rem 0.75rem;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: 0.45rem;
+  font-size: 0.9rem;
   white-space: nowrap;
+}
+
+.org-tab:hover {
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .org-tab.active {
@@ -184,26 +236,26 @@ button, input, select, textarea {
   font-weight: 700;
 }
 
-/* 3段目：主要指標（KPI）専用固定行（2行目から絶対に動かない安定構造！） */
+/* 3段目：主要指標（KPI）専用固定行 */
 .kpi-status-row {
   background: var(--bg-kpi-bar);
   color: #f1f5f9;
-  height: 32px;
-  padding: 0 12px;
+  min-height: 2.45rem;
+  padding: 0.2rem 0.9rem;
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 1.45rem;
   flex-wrap: nowrap;
   overflow-x: auto;
   border-bottom: 1px solid #334155;
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: 0.9rem;
 }
 
 .kpi-cell {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 0.38rem;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   cursor: help;
@@ -211,11 +263,11 @@ button, input, select, textarea {
 
 .kpi-cell-label {
   color: #94a3b8;
-  font-size: 11px;
+  font-size: 0.84rem;
 }
 
 .kpi-cell strong {
-  font-size: 13px;
+  font-size: 0.98rem;
 }
 
 .val-good { color: #34d399; }
@@ -229,11 +281,11 @@ button, input, select, textarea {
 .window-dock {
   background: #f1f5f9;
   border-bottom: 1px solid var(--border-color);
-  padding: 4px 12px;
+  padding: 0.32rem 0.9rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 0.65rem;
   flex-wrap: nowrap;
   overflow-x: auto;
   flex-shrink: 0;
@@ -242,22 +294,22 @@ button, input, select, textarea {
 .dock-launchers {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 0.35rem;
   white-space: nowrap;
 }
 
 .dock-btn {
   background: #ffffff;
   border: 1px solid #cbd5e1;
-  border-radius: 5px;
-  padding: 4px 9px;
-  font-size: 11.5px;
+  border-radius: 0.38rem;
+  padding: 0.3rem 0.68rem;
+  font-size: 0.86rem;
   font-weight: 700;
   color: #334155;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 0.32rem;
   white-space: nowrap;
 }
 
@@ -275,8 +327,8 @@ button, input, select, textarea {
 .badge-count {
   background: var(--danger);
   color: #fff;
-  font-size: 10px;
-  padding: 0 5px;
+  font-size: 0.76rem;
+  padding: 0.02rem 0.42rem;
   border-radius: 99px;
 }
 
@@ -287,7 +339,7 @@ button, input, select, textarea {
   width: 100%;
   overflow: hidden;
   background:
-    radial-gradient(circle at 1px 1px, rgba(100, 116, 139, 0.16) 1px, transparent 0) 0 0 / 20px 20px,
+    radial-gradient(circle at 1px 1px, rgba(100, 116, 139, 0.16) 1px, transparent 0) 0 0 / 22px 22px,
     linear-gradient(180deg, #e2e8f0 0%, #cbd5e1 100%);
 }
 
@@ -300,8 +352,8 @@ button, input, select, textarea {
   box-shadow: var(--shadow-win);
   display: flex;
   flex-direction: column;
-  min-width: 310px;
-  min-height: 180px;
+  min-width: 23rem;
+  min-height: 13rem;
   overflow: hidden;
 }
 
@@ -311,25 +363,25 @@ button, input, select, textarea {
 }
 
 .slg-window.minimized {
-  height: 33px !important;
-  min-height: 33px !important;
+  height: 2.5rem !important;
+  min-height: 2.5rem !important;
 }
 
 .slg-window.maximized {
-  left: 4px !important;
-  top: 4px !important;
-  width: calc(100% - 8px) !important;
-  height: calc(100% - 8px) !important;
+  left: 0.35rem !important;
+  top: 0.35rem !important;
+  width: calc(100% - 0.7rem) !important;
+  height: calc(100% - 0.7rem) !important;
 }
 
 .win-titlebar {
   background: #334155;
   color: #f1f5f9;
-  padding: 5px 10px;
+  padding: 0.38rem 0.75rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 0.6rem;
   cursor: move;
   user-select: none;
   flex-shrink: 0;
@@ -342,7 +394,7 @@ button, input, select, textarea {
 
 .win-title-text {
   font-weight: 700;
-  font-size: 12.5px;
+  font-size: 0.94rem;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -351,17 +403,17 @@ button, input, select, textarea {
 .win-controls {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 0.3rem;
 }
 
 .win-ctrl-btn {
   background: rgba(255, 255, 255, 0.16);
   border: none;
   color: #fff;
-  width: 22px;
-  height: 20px;
-  border-radius: 4px;
-  font-size: 11px;
+  width: 1.65rem;
+  height: 1.5rem;
+  border-radius: 0.28rem;
+  font-size: 0.82rem;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -374,8 +426,15 @@ button, input, select, textarea {
 .win-body {
   flex: 1;
   overflow: auto;
-  padding: 10px 12px;
+  padding: 0.75rem 0.9rem;
   background: var(--bg-surface);
+  min-height: 0;
+}
+
+.win-body.org-win-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .slg-window.minimized .win-body,
@@ -387,30 +446,33 @@ button, input, select, textarea {
   position: absolute;
   right: 0;
   bottom: 0;
-  width: 14px;
-  height: 14px;
+  width: 1rem;
+  height: 1rem;
   cursor: nwse-resize;
   background: linear-gradient(135deg, transparent 50%, #94a3b8 50%);
 }
 
-/* 組織図スプリットレイアウト（左：ツリー ／ 右：部署の生き物感パネル！） */
+/* 組織図スプリットレイアウト（左：ツリー ／ 右：部署の生き物感パネル） */
 .org-split-pane {
   display: grid;
-  grid-template-columns: 1.15fr 1fr;
-  gap: 12px;
-  height: 100%;
-  min-height: 420px;
+  grid-template-columns: 1.12fr 1fr;
+  gap: 0.9rem;
+  flex: 1;
+  min-height: 0;
 }
 
 .org-tree-scroll {
   overflow-y: auto;
-  padding-right: 4px;
+  padding-right: 0.45rem;
   border-right: 1px solid var(--border-light);
+  min-height: 0;
 }
 
 .org-dossier-scroll {
   overflow-y: auto;
-  padding-left: 2px;
+  padding-left: 0.15rem;
+  padding-right: 0.25rem;
+  min-height: 0;
 }
 
 @media (max-width: 720px) {
@@ -421,26 +483,27 @@ button, input, select, textarea {
 
 /* 組織ツリーカード */
 .tree-children {
-  margin-left: 15px;
-  padding-left: 9px;
+  margin-left: 1.05rem;
+  padding-left: 0.65rem;
   border-left: 2px solid #cbd5e1;
-  margin-top: 3px;
+  margin-top: 0.24rem;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 0.24rem;
 }
 
 .unit-node-card {
   background: #fff;
   border: 1px solid var(--border-color);
   border-left: 4px solid #64748b;
-  border-radius: 5px;
-  padding: 4px 8px;
+  border-radius: 0.36rem;
+  padding: 0.34rem 0.6rem;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 0.45rem;
+  font-size: 0.92rem;
 }
 
 .unit-node-card:hover {
@@ -455,21 +518,22 @@ button, input, select, textarea {
 }
 
 .lvl-tag {
-  font-size: 10px;
+  font-size: 0.76rem;
   font-weight: 700;
-  padding: 1px 5px;
-  border-radius: 3px;
+  padding: 0.1rem 0.42rem;
+  border-radius: 0.24rem;
   background: #e2e8f0;
   color: #1e293b;
+  white-space: nowrap;
 }
 
 .domain-chip {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  font-size: 10px;
+  gap: 0.2rem;
+  font-size: 0.76rem;
   font-weight: 600;
-  padding: 1px 6px;
+  padding: 0.08rem 0.46rem;
   border-radius: 99px;
   background: #f1f5f9;
   border: 1px solid #cbd5e1;
@@ -485,9 +549,9 @@ button, input, select, textarea {
 .quota-pill {
   font-variant-numeric: tabular-nums;
   font-weight: 700;
-  font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 4px;
+  font-size: 0.82rem;
+  padding: 0.1rem 0.46rem;
+  border-radius: 0.28rem;
   background: #f1f5f9;
   color: #334155;
   white-space: nowrap;
@@ -496,96 +560,162 @@ button, input, select, textarea {
 .quota-pill.under { background: #fef3c7; color: #b45309; }
 .quota-pill.empty { background: #fee2e2; color: #b91c1c; }
 
-/* 職員のリアル名刺カード（Point 9！） */
+/* 時事イベントカード・フェーズバッジ */
+.event-card {
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+  border-left: 4px solid #dc2626;
+  border-radius: 0.4rem;
+  padding: 0.58rem 0.78rem;
+  margin-bottom: 0.6rem;
+  font-size: 0.88rem;
+}
+
+.event-card.medium {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  border-left-color: #d97706;
+}
+
+.event-phase-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 99px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.event-phase-pill.rising {
+  background: #fef3c7;
+  color: #b45309;
+  border: 1px solid #fcd34d;
+}
+
+.event-phase-pill.peak {
+  background: #fee2e2;
+  color: #b91c1c;
+  border: 1px solid #fca5a5;
+}
+
+.event-phase-pill.subsiding {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+}
+
+.demand-ev-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 0.04rem 0.36rem;
+  border-radius: 99px;
+  background: #fef3c7;
+  color: #b45309;
+  margin-left: 0.28rem;
+  white-space: nowrap;
+}
+
+.demand-ev-tag.high {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+/* 職員のリアル名刺カード */
 .meishi-card {
   background: linear-gradient(135deg, #fffdf7 0%, #f8f5ec 100%);
   border: 1px solid #d6d0c2;
-  border-radius: 6px;
-  padding: 14px 18px;
+  border-radius: 0.45rem;
+  padding: 1rem 1.3rem;
   box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
-  margin-bottom: 12px;
+  margin-bottom: 0.85rem;
   position: relative;
   color: #1e293b;
   font-family: "Yu Mincho", "MS PMincho", "Hiragino Mincho ProN", serif;
 }
 
 .meishi-org {
-  font-size: 13px;
+  font-size: 0.98rem;
   font-weight: 700;
   letter-spacing: 0.08em;
   color: #0f172a;
   border-bottom: 1px solid #cbd5e1;
-  padding-bottom: 4px;
-  margin-bottom: 6px;
+  padding-bottom: 0.3rem;
+  margin-bottom: 0.45rem;
   display: flex;
   justify-content: space-between;
   align-items: center;
 }
 
 .meishi-dept {
-  font-size: 11.5px;
+  font-size: 0.88rem;
   color: #334155;
   font-family: "Yu Gothic UI", "Meiryo", sans-serif;
 }
 
 .meishi-title {
-  font-size: 12px;
+  font-size: 0.92rem;
   font-weight: 700;
   color: #1e40af;
-  margin-top: 8px;
+  margin-top: 0.55rem;
   font-family: "Yu Gothic UI", "Meiryo", sans-serif;
 }
 
 .meishi-name-row {
   display: flex;
   align-items: baseline;
-  gap: 12px;
-  margin: 2px 0 8px 0;
+  gap: 0.85rem;
+  margin: 0.15rem 0 0.55rem 0;
+  flex-wrap: wrap;
 }
 
 .meishi-name {
-  font-size: 21px;
+  font-size: 1.55rem;
   font-weight: 700;
   letter-spacing: 0.12em;
   color: #0f172a;
 }
 
 .meishi-kana {
-  font-size: 10.5px;
+  font-size: 0.82rem;
   color: #64748b;
   font-family: "Yu Gothic UI", sans-serif;
 }
 
 .meishi-footer {
   border-top: 1px dotted #cbd5e1;
-  padding-top: 6px;
-  font-size: 10.5px;
+  padding-top: 0.45rem;
+  font-size: 0.82rem;
   color: #475569;
   font-family: "Yu Gothic UI", "Meiryo", sans-serif;
   line-height: 1.5;
 }
 
-/* 右クリック・コンテキストメニュー（Point 1！） */
+/* 右クリック・コンテキストメニュー */
 .ctx-menu {
   position: fixed;
   z-index: 9500;
   background: #ffffff;
   border: 1px solid #94a3b8;
-  border-radius: 6px;
+  border-radius: 0.45rem;
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.24);
-  min-width: 215px;
-  padding: 4px 0;
-  font-size: 12px;
+  min-width: 17rem;
+  padding: 0.3rem 0;
+  font-size: 0.9rem;
 }
 
 .ctx-header {
-  padding: 5px 12px;
-  font-size: 11px;
+  padding: 0.38rem 0.9rem;
+  font-size: 0.84rem;
   font-weight: 700;
   color: #475569;
   background: #f8fafc;
   border-bottom: 1px solid #e2e8f0;
-  margin-bottom: 2px;
+  margin-bottom: 0.18rem;
 }
 
 .ctx-item {
@@ -593,47 +723,52 @@ button, input, select, textarea {
   border: none;
   background: transparent;
   text-align: left;
-  padding: 6px 12px;
-  font-size: 12px;
+  padding: 0.44rem 0.9rem;
+  font-size: 0.9rem;
   color: #0f172a;
   cursor: pointer;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 0.5rem;
 }
 
-.ctx-item:hover {
+.ctx-item:hover:not(:disabled) {
   background: #eff6ff;
   color: #1d4ed8;
+}
+
+.ctx-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .ctx-item.danger {
   color: #dc2626;
 }
 
-.ctx-item.danger:hover {
+.ctx-item.danger:hover:not(:disabled) {
   background: #fef2f2;
 }
 
 .ctx-sep {
   height: 1px;
   background: #e2e8f0;
-  margin: 3px 0;
+  margin: 0.25rem 0;
 }
 
-/* ホバー解説ツールチップ（Point 8！） */
+/* ホバー解説ツールチップ */
 .floating-tooltip {
   position: fixed;
   z-index: 9800;
   background: rgba(15, 23, 42, 0.96);
   color: #f8fafc;
-  padding: 8px 11px;
-  border-radius: 6px;
+  padding: 0.6rem 0.85rem;
+  border-radius: 0.45rem;
   border: 1px solid #475569;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
-  max-width: 310px;
-  font-size: 11.5px;
-  line-height: 1.5;
+  max-width: 26rem;
+  font-size: 0.88rem;
+  line-height: 1.55;
   pointer-events: none;
 }
 
@@ -642,15 +777,15 @@ button, input, select, textarea {
   border: 1px solid var(--border-color);
   background: var(--bg-surface);
   color: var(--text-main);
-  padding: 5px 9px;
-  border-radius: 5px;
-  font-size: 12px;
+  padding: 0.36rem 0.7rem;
+  border-radius: 0.38rem;
+  font-size: 0.88rem;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 0.3rem;
 }
 
 .btn:hover:not(:disabled) {
@@ -678,44 +813,48 @@ button, input, select, textarea {
 }
 
 .btn-danger:hover:not(:disabled) { background: #fee2e2; }
-.btn-sm { padding: 3px 7px; font-size: 11px; }
+
+.btn-sm {
+  padding: 0.24rem 0.54rem;
+  font-size: 0.82rem;
+}
 
 .sub-tabs {
   display: flex;
-  gap: 5px;
+  gap: 0.4rem;
   flex-wrap: wrap;
-  padding-bottom: 7px;
-  margin-bottom: 9px;
+  padding-bottom: 0.52rem;
+  margin-bottom: 0.68rem;
   border-bottom: 1px solid var(--border-light);
 }
 
 .visual-tree-picker {
   border: 1px solid var(--border-color);
-  border-radius: 6px;
+  border-radius: 0.45rem;
   background: #f8fafc;
-  padding: 7px;
+  padding: 0.52rem;
 }
 
 .vtp-list {
-  max-height: 250px;
+  max-height: 18rem;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  margin-top: 5px;
+  gap: 0.24rem;
+  margin-top: 0.38rem;
 }
 
 .vtp-item {
   background: #fff;
   border: 1px solid #e2e8f0;
-  border-radius: 4px;
-  padding: 4px 8px;
+  border-radius: 0.3rem;
+  padding: 0.32rem 0.6rem;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
+  gap: 0.6rem;
+  font-size: 0.86rem;
 }
 
 .vtp-item:hover { border-color: #93c5fd; background: #f0f9ff; }
@@ -724,7 +863,7 @@ button, input, select, textarea {
 .transfer-board-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  gap: 0.78rem;
 }
 
 @media (max-width: 800px) {
@@ -734,7 +873,7 @@ button, input, select, textarea {
 .data-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 0.9rem;
 }
 
 .data-table th {
@@ -742,20 +881,24 @@ button, input, select, textarea {
   color: var(--text-sub);
   font-weight: 700;
   text-align: left;
-  padding: 6px 8px;
+  padding: 0.46rem 0.6rem;
   border-bottom: 2px solid var(--border-color);
   white-space: nowrap;
 }
 
 .data-table td {
-  padding: 5px 8px;
+  padding: 0.42rem 0.6rem;
   border-bottom: 1px solid var(--border-light);
   vertical-align: middle;
 }
 
+.data-table tbody tr:hover {
+  background: #f8fafc;
+}
+
 .progress-track {
   width: 100%;
-  height: 8px;
+  height: 0.6rem;
   background: #e2e8f0;
   border-radius: 99px;
   overflow: hidden;
@@ -764,50 +907,51 @@ button, input, select, textarea {
 
 .progress-fill { height: 100%; border-radius: 99px; }
 
-.form-group { margin-bottom: 9px; }
-.form-label { display: block; font-weight: 700; font-size: 11.5px; margin-bottom: 3px; }
+.form-group { margin-bottom: 0.68rem; }
+.form-label { display: block; font-weight: 700; font-size: 0.86rem; margin-bottom: 0.25rem; }
 .form-input, .form-select, .form-textarea {
   width: 100%;
-  padding: 5px 8px;
+  padding: 0.38rem 0.6rem;
   border: 1px solid var(--border-color);
-  border-radius: 5px;
+  border-radius: 0.38rem;
   background: #fff;
+  font-size: 0.9rem;
 }
 
 .domain-check-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
-  gap: 4px;
-  max-height: 165px;
+  grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
+  gap: 0.3rem;
+  max-height: 12.5rem;
   overflow-y: auto;
-  padding: 5px;
+  padding: 0.4rem;
   border: 1px solid var(--border-color);
-  border-radius: 5px;
+  border-radius: 0.38rem;
   background: var(--bg-subtle);
 }
 
 .domain-check-item {
   display: flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  padding: 3px 5px;
+  gap: 0.32rem;
+  font-size: 0.84rem;
+  padding: 0.24rem 0.42rem;
   background: #fff;
   border: 1px solid var(--border-light);
-  border-radius: 4px;
+  border-radius: 0.3rem;
   cursor: pointer;
 }
 
 .choice-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0.6rem;
 }
 
 .choice-card {
   border: 2px solid var(--border-color);
-  border-radius: 7px;
-  padding: 8px 10px;
+  border-radius: 0.5rem;
+  padding: 0.62rem 0.78rem;
   cursor: pointer;
   background: #fff;
 }
@@ -819,26 +963,39 @@ button, input, select, textarea {
 
 .toast-container {
   position: fixed;
-  bottom: 14px;
-  right: 14px;
+  bottom: 1rem;
+  right: 1rem;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0.45rem;
   z-index: 9700;
-  max-width: 390px;
+  max-width: 28rem;
   pointer-events: none;
 }
 
 .toast-item {
   background: rgba(15, 23, 42, 0.95);
   color: #f8fafc;
-  padding: 9px 13px;
-  border-radius: 7px;
+  padding: 0.68rem 0.95rem;
+  border-radius: 0.5rem;
   border-left: 4px solid #3b82f6;
   box-shadow: var(--shadow-win-active);
-  font-size: 12px;
+  font-size: 0.9rem;
 }
 
 .toast-item.warn { border-left-color: #f59e0b; }
 .toast-item.critical { border-left-color: #ef4444; }
-.toast-title { font-weight: 700; margin-bottom: 2px; }
+.toast-title { font-weight: 700; margin-bottom: 0.18rem; }
+
+/* チャートSVGのレスポンシブサイズ */
+.chart-donut-lg {
+  width: 14.5rem;
+  height: 14.5rem;
+  flex-shrink: 0;
+}
+
+.chart-donut-md {
+  width: 11.8rem;
+  height: 11.8rem;
+  flex-shrink: 0;
+}

@@ -229,6 +229,38 @@
     return arr;
   }
 
+  const UI_SCALE_STORAGE_KEY = 'gov_org_sim_ui_scale';
+
+  function applyUiScale(scale, save) {
+    const clamped = Models.clamp(Math.round((Number(scale) || 1.0) * 10) / 10, 0.8, 1.4);
+    UI.uiState.uiScale = clamped;
+    document.documentElement.style.setProperty('--ui-scale', String(clamped));
+    if (save !== false) {
+      try {
+        localStorage.setItem(UI_SCALE_STORAGE_KEY, String(clamped));
+      } catch (_) {}
+    }
+    if (app.state) {
+      UI.renderChrome(app);
+      if (UI.uiState.lastTileMode) {
+        UI.tileWindows(app, UI.uiState.lastTileMode);
+      } else {
+        UI.clampAllWindowsToStage();
+      }
+    }
+  }
+
+  function loadSavedUiScale() {
+    try {
+      const raw = localStorage.getItem(UI_SCALE_STORAGE_KEY);
+      if (raw) {
+        const parsed = parseFloat(raw);
+        if (!isNaN(parsed)) return Models.clamp(parsed, 0.8, 1.4);
+      }
+    } catch (_) {}
+    return 1.0;
+  }
+
   function forceTriggerOneEvent() {
     const state = app.state;
     if ((state.activeEvents || []).length >= 3) {
@@ -240,29 +272,23 @@
     const candidates = Data.EVENTS.filter((ev) => year >= ev.minYear && year <= ev.maxYear && activeIds.indexOf(ev.id) === -1);
     if (candidates.length === 0) return;
     const chosen = Models.pick(candidates);
-    state.activeEvents.push({
-      uid: Models.nextId(state, 'ev'),
-      id: chosen.id,
-      title: chosen.title,
-      severity: chosen.severity,
-      desc: chosen.desc,
-      hint: chosen.hint,
-      multipliers: Object.assign({}, chosen.multipliers),
-      grantMod: chosen.grantMod || 1.0,
-      startedDate: Models.formatDateFull(state.date),
-      remainingDays: chosen.durationDays,
-      totalDays: chosen.durationDays
-    });
+    const instance = Sim.createEventInstance(state, chosen);
+    const pInfo = Sim.getEventPhaseInfo(instance);
+    state.activeEvents.push(instance);
     state.organizations.forEach((org) => {
       Models.addHistory(state, org, { category: 'event', subType: chosen.severity, title: `【時事発生】${chosen.title}`, detail: chosen.desc });
-      Sim.recalculateOrg(state, org);
+      Sim.recalculateOrg(state, org, { smoothDemand: true });
     });
     if (state.settings && state.settings.pauseOnEvent) app.setSpeed(0);
     UI.renderAll(app, false);
-    UI.showToast(`緊急時事：${chosen.title}`, `${chosen.desc}\n💡 ${chosen.hint}`, chosen.severity);
+    UI.showToast(
+      `時事発生（${pInfo.curveLabel}）：${chosen.title}`,
+      `${chosen.desc}\n💡 ${chosen.hint}`,
+      chosen.severity
+    );
   }
 
-  // ====== ホバー解説ツールチップ制御（Point 8） ======
+  // ====== ホバー解説ツールチップ制御（実測幅ベースでWQHDでも見切れ防止） ======
   function bindTooltips() {
     const tipEl = document.getElementById('tooltip-root');
     if (!tipEl) return;
@@ -281,8 +307,10 @@
 
     document.addEventListener('mousemove', (e) => {
       if (tipEl.style.display !== 'block') return;
-      const x = Math.min(e.clientX + 14, window.innerWidth - 325);
-      const y = Math.min(e.clientY + 18, window.innerHeight - 110);
+      const tipW = tipEl.offsetWidth || 320;
+      const tipH = tipEl.offsetHeight || 100;
+      const x = Math.min(e.clientX + 16, window.innerWidth - tipW - 12);
+      const y = Math.min(e.clientY + 18, window.innerHeight - tipH - 12);
       tipEl.style.left = `${Math.max(8, x)}px`;
       tipEl.style.top = `${Math.max(8, y)}px`;
     });
@@ -367,6 +395,7 @@
         e.preventDefault();
         UI.openContextMenu(e.clientX, e.clientY, 'デスクトップ操作メニュー', [
           { label: '📐 ウィンドウを左右2分割に整列', action: 'tile-wins', attrs: { 'data-mode': '2col' } },
+          { label: '📐 ワイド3列に整列（WQHD推奨）', action: 'tile-wins', attrs: { 'data-mode': '3col' } },
           { label: '📐 ウィンドウを3画面に整列', action: 'tile-wins', attrs: { 'data-mode': '3pane' } },
           { sep: true },
           { label: '🗂️ 組織図・部署実態を開く', action: 'open-win', attrs: { 'data-win-type': 'org' } },
@@ -404,6 +433,7 @@
         const wId = dragBar.getAttribute('data-drag-win');
         const win = UI.uiState.windows.find((w) => w.id === wId);
         if (win && !win.maximized) {
+          UI.uiState.lastTileMode = null;
           dragInfo = { mode: 'move', win, startX: e.clientX, startY: e.clientY, origX: win.x, origY: win.y };
           e.preventDefault();
         }
@@ -415,6 +445,7 @@
         const wId = resizeHandle.getAttribute('data-resize-win');
         const win = UI.uiState.windows.find((w) => w.id === wId);
         if (win && !win.maximized && !win.minimized) {
+          UI.uiState.lastTileMode = null;
           dragInfo = { mode: 'resize', win, startX: e.clientX, startY: e.clientY, origW: win.w, origH: win.h };
           e.preventDefault();
         }
@@ -482,6 +513,8 @@
       if (!target) return;
       const action = target.getAttribute('data-action');
       UI.closeContextMenu();
+      const tipEl = document.getElementById('tooltip-root');
+      if (tipEl) tipEl.style.display = 'none';
 
       if (action && action.indexOf('staffcard-pick-dest:') === 0) {
         const parts = action.split(':');
@@ -528,6 +561,16 @@
       }
       if (action === 'tile-wins') {
         UI.tileWindows(app, target.getAttribute('data-mode'));
+        UI.renderChrome(app);
+        return;
+      }
+      if (action === 'adj-ui-scale') {
+        const delta = parseFloat(target.getAttribute('data-delta')) || 0;
+        applyUiScale((UI.uiState.uiScale || 1.0) + delta, true);
+        return;
+      }
+      if (action === 'reset-ui-scale') {
+        applyUiScale(1.0, true);
         return;
       }
 
@@ -580,7 +623,7 @@
         UI.openWindow(app, 'org');
         UI.openWindow(app, 'demand');
         UI.openWindow(app, 'stats');
-        UI.tileWindows(app, '3pane');
+        UI.tileWindows(app, 'auto');
         UI.renderAll(app, false);
         const org = UI.getActiveOrg(app.state);
         UI.showToast(`${org.name}（${org.staff.length.toLocaleString()}名）始動！`, '組織図の部署をクリックして実態を確認したり、右クリックから改編を行えます。', 'info');
@@ -1122,8 +1165,25 @@
     });
   }
 
+  function bindViewportResize() {
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (!app.state) return;
+        if (UI.uiState.lastTileMode) {
+          UI.tileWindows(app, UI.uiState.lastTileMode);
+        } else {
+          UI.clampAllWindowsToStage();
+        }
+      }, 100);
+    });
+  }
+
   async function init() {
+    applyUiScale(loadSavedUiScale(), false);
     bindEvents();
+    bindViewportResize();
     await app.probeLocalDiskApi();
 
     let loaded = null;
@@ -1140,10 +1200,11 @@
       app.state = loaded;
       Sim.computeInterGovEffects(app.state);
       app.state.organizations.forEach((o) => Sim.recalculateOrg(app.state, o));
+      UI.renderChrome(app);
       UI.openWindow(app, 'org');
       UI.openWindow(app, 'demand');
       UI.openWindow(app, 'stats');
-      UI.tileWindows(app, '3pane');
+      UI.tileWindows(app, 'auto');
       UI.renderAll(app, false);
     } else {
       app.state = Sim.createNewGameState({
@@ -1152,10 +1213,11 @@
         namingStyle: 'functional',
         startYear: 2025
       });
+      UI.renderChrome(app);
       UI.openWindow(app, 'org');
       UI.openWindow(app, 'demand');
       UI.openWindow(app, 'stats');
-      UI.tileWindows(app, '3pane');
+      UI.tileWindows(app, 'auto');
       UI.openWindow(app, 'newgame');
       UI.renderAll(app, false);
     }
