@@ -13,10 +13,15 @@ namespace GovOrgSimLauncher
     internal static class Program
     {
         private static string _webRoot;
+        private static string _webRootWithSep;
         private static string _savesDir;
+        private static readonly object _stateLock = new object();
+        private static readonly object _saveLock = new object();
         private static DateTime _lastHeartbeatUtc = DateTime.UtcNow;
         private static bool _clientConnectedOnce = false;
         private static volatile bool _running = true;
+        private const int MaxBodyBytes = 20 * 1024 * 1024;
+        private const double IdleTimeoutSeconds = 65.0;
 
         [STAThread]
         private static void Main()
@@ -42,6 +47,10 @@ namespace GovOrgSimLauncher
                     return;
                 }
             }
+
+            string normalizedRoot = Path.GetFullPath(_webRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            _webRoot = normalizedRoot;
+            _webRootWithSep = normalizedRoot + Path.DirectorySeparatorChar;
 
             // リポジトリルート（AGENTS.mdがある階層）があれば <repo>/saves を使用、なければ exe隣に saves を作成
             string repoCandidate = Path.GetFullPath(Path.Combine(_webRoot, "..\\.."));
@@ -74,10 +83,16 @@ namespace GovOrgSimLauncher
             while (_running)
             {
                 Thread.Sleep(1500);
-                double idleSec = (DateTime.UtcNow - _lastHeartbeatUtc).TotalSeconds;
-                if (_clientConnectedOnce)
+                double idleSec;
+                bool connectedOnce;
+                lock (_stateLock)
                 {
-                    if (idleSec > 14.0)
+                    idleSec = (DateTime.UtcNow - _lastHeartbeatUtc).TotalSeconds;
+                    connectedOnce = _clientConnectedOnce;
+                }
+                if (connectedOnce)
+                {
+                    if (idleSec > IdleTimeoutSeconds)
                     {
                         _running = false;
                         break;
@@ -85,7 +100,7 @@ namespace GovOrgSimLauncher
                 }
                 else
                 {
-                    if ((DateTime.UtcNow - startUtc).TotalSeconds > 60.0)
+                    if ((DateTime.UtcNow - startUtc).TotalSeconds > 90.0)
                     {
                         _running = false;
                         break;
@@ -148,15 +163,15 @@ namespace GovOrgSimLauncher
         {
             using (client)
             {
-                client.ReceiveTimeout = 10000;
-                client.SendTimeout = 10000;
                 try
                 {
+                    client.ReceiveTimeout = 10000;
+                    client.SendTimeout = 10000;
                     NetworkStream stream = client.GetStream();
-                    byte[] headerBuf = new byte[8192];
+
+                    byte[] headerBuf = new byte[65536];
                     int readCount = 0;
                     int headerEnd = -1;
-
                     while (readCount < headerBuf.Length)
                     {
                         int n = stream.Read(headerBuf, readCount, headerBuf.Length - readCount);
@@ -185,9 +200,15 @@ namespace GovOrgSimLauncher
                         }
                     }
 
+                    if (contentLength < 0 || contentLength > MaxBodyBytes)
+                    {
+                        WriteResponse(stream, "413 Payload Too Large", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"error\":\"payload_too_large\"}"));
+                        return;
+                    }
+
                     int bodyStart = headerEnd + 4;
                     int alreadyBodyBytes = readCount - bodyStart;
-                    byte[] bodyBytes = new byte[Math.Max(0, contentLength)];
+                    byte[] bodyBytes = new byte[contentLength];
                     if (contentLength > 0)
                     {
                         int copyLen = Math.Min(alreadyBodyBytes, contentLength);
@@ -252,13 +273,22 @@ namespace GovOrgSimLauncher
             return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
         }
 
+        private static void TouchHeartbeat(bool markConnected)
+        {
+            lock (_stateLock)
+            {
+                _lastHeartbeatUtc = DateTime.UtcNow;
+                if (markConnected) _clientConnectedOnce = true;
+            }
+        }
+
         private static void RouteRequest(NetworkStream stream, string method, string path, string query, byte[] body)
         {
-            _lastHeartbeatUtc = DateTime.UtcNow;
+            TouchHeartbeat(false);
 
             if (path == "/api/ping" || path == "/api/heartbeat")
             {
-                _clientConnectedOnce = true;
+                TouchHeartbeat(true);
                 WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true}"));
                 return;
             }
@@ -294,7 +324,13 @@ namespace GovOrgSimLauncher
                     baseName = baseName.Replace(invalid, '_');
                 }
                 string fullSavePath = Path.Combine(_savesDir, baseName + ".json");
-                File.WriteAllBytes(fullSavePath, body);
+                string tmpPath = fullSavePath + ".tmp";
+                lock (_saveLock)
+                {
+                    File.WriteAllBytes(tmpPath, body);
+                    File.Copy(tmpPath, fullSavePath, true);
+                    try { File.Delete(tmpPath); } catch { }
+                }
                 WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true}"));
                 return;
             }
@@ -313,10 +349,10 @@ namespace GovOrgSimLauncher
                 return;
             }
 
-            // 静的ファイル配信
+            // 静的ファイル配信（末尾区切り文字込みでパストラバーサルを厳密防止）
             string relPath = path == "/" ? "index.html" : path.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
             string fullFilePath = Path.GetFullPath(Path.Combine(_webRoot, relPath));
-            if (!fullFilePath.StartsWith(Path.GetFullPath(_webRoot), StringComparison.OrdinalIgnoreCase) || !File.Exists(fullFilePath))
+            if (!fullFilePath.StartsWith(_webRootWithSep, StringComparison.OrdinalIgnoreCase) || !File.Exists(fullFilePath))
             {
                 WriteResponse(stream, "404 Not Found", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Not Found"));
                 return;
@@ -329,7 +365,7 @@ namespace GovOrgSimLauncher
             else if (ext == ".js") mime = "application/javascript; charset=utf-8";
             else if (ext == ".json") mime = "application/json; charset=utf-8";
 
-            _clientConnectedOnce = true;
+            TouchHeartbeat(true);
             WriteResponse(stream, "200 OK", mime, File.ReadAllBytes(fullFilePath));
         }
 

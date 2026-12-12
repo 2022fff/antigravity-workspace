@@ -184,6 +184,38 @@ function loadApp() {
     check(!err, 'saves/autosave.json migrates and runs 1 year cleanly');
   }
 
+  console.log('\n=== 6. Phase 2 Architecture, Diff-Caching & Launcher Hardening ===');
+  {
+    const panes = ctx.GovSim.UIPanes || {};
+    check(
+      typeof panes.renderReorgWindowBody === 'function' &&
+      typeof panes.renderBulkWindowBody === 'function' &&
+      typeof panes.renderJurisWindowBody === 'function' &&
+      typeof panes.renderParliamentWindowBody === 'function' &&
+      typeof panes.renderDemandWindowBody === 'function',
+      `modular UIPanes registered (${Object.keys(panes).length} renderers, ${scripts.length} scripts)`
+    );
+
+    // renderChrome diff-caching: repeated call with identical state must not rewrite innerHTML
+    const kpiEl = elMap['chrome-kpi-row'];
+    let kpiWrites = 0;
+    let backing = kpiEl.innerHTML;
+    Object.defineProperty(kpiEl, 'innerHTML', {
+      get() { return backing; },
+      set(v) { kpiWrites++; backing = v; },
+      configurable: true
+    });
+    UI.renderChrome(App);
+    check(kpiWrites === 0, `renderChrome skips unchanged KPI innerHTML write (writes=${kpiWrites})`);
+
+    // Program.cs security & stability checks
+    const progCs = fs.readFileSync(path.join(ROOT, 'src/launcher/Program.cs'), 'utf8');
+    check(progCs.includes('_webRootWithSep') && progCs.includes('StartsWith(_webRootWithSep'), 'Program.cs guards path traversal with trailing separator');
+    check(progCs.includes('MaxBodyBytes') && progCs.includes('413 Payload Too Large'), 'Program.cs enforces MaxBodyBytes 413 guard');
+    check(progCs.includes('fullSavePath + ".tmp"') && progCs.includes('lock (_saveLock)'), 'Program.cs uses atomic .tmp save under _saveLock');
+    check(progCs.includes('lock (_stateLock)') && progCs.includes('IdleTimeoutSeconds = 65.0'), 'Program.cs uses thread-safe 65s heartbeat');
+  }
+
   console.log(fails === 0 ? '\nALL REPOSITORY TESTS PASSED' : `\n${fails} FAILURE(S)`);
   process.exit(fails ? 1 : 0);
 })();

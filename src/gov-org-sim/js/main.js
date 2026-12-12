@@ -85,6 +85,48 @@
     });
   }
 
+  const IDB_NAME = 'gov_org_sim_db';
+  const IDB_STORE = 'saves';
+  const IDB_KEY = 'autosave';
+
+  const IdbStore = {
+    isSupported() {
+      return typeof indexedDB !== 'undefined' && indexedDB !== null;
+    },
+    _open() {
+      return new Promise((resolve, reject) => {
+        if (!this.isSupported()) return reject(new Error('idb_unsupported'));
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error('idb_open_failed'));
+      });
+    },
+    async put(key, val) {
+      const db = await this._open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(val, key);
+        tx.oncomplete = () => { db.close(); resolve(true); };
+        tx.onerror = () => { db.close(); reject(tx.error); };
+      });
+    },
+    async get(key) {
+      const db = await this._open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).get(key);
+        req.onsuccess = () => { const res = req.result; db.close(); resolve(res || null); };
+        req.onerror = () => { db.close(); reject(req.error); };
+      });
+    }
+  };
+
   const app = {
     state: null,
     speed: 0,
@@ -140,15 +182,46 @@
 
     saveToStorage(silent) {
       if (!this.state) return;
+      const payload = serializeStateForSave(this.state);
+      let lsOk = false;
       try {
-        localStorage.setItem(STORAGE_KEY, serializeStateForSave(this.state));
+        localStorage.setItem(STORAGE_KEY, payload);
+        lsOk = true;
+      } catch (_) {
+        lsOk = false;
+      }
+      if (IdbStore.isSupported()) {
+        IdbStore.put(IDB_KEY, payload)
+          .then(() => {
+            this._storageWarned = false;
+            if (!silent) UI.showToast('クイック保存完了', '現在の進行状態を保存しました（IndexedDB対応）。', 'info');
+          })
+          .catch(() => {
+            if (lsOk) {
+              this._storageWarned = false;
+              if (!silent) UI.showToast('クイック保存完了', '現在の進行状態を保存しました。', 'info');
+            } else if (!silent || !this._storageWarned) {
+              this._storageWarned = true;
+              UI.showToast('⚠️ 保存容量上限エラー', 'ブラウザ保存の上限に達しました。JSONファイル出力またはEXE版ローカル保存をご利用ください。', 'critical');
+            }
+          });
+      } else if (lsOk) {
         this._storageWarned = false;
         if (!silent) UI.showToast('クイック保存完了', '現在の進行状態を保存しました。', 'info');
+      } else if (!silent || !this._storageWarned) {
+        this._storageWarned = true;
+        UI.showToast('⚠️ 保存容量上限エラー', 'ブラウザ保存の上限に達しました。JSONファイル出力またはEXE版ローカル保存をご利用ください。', 'critical');
+      }
+    },
+
+    async loadFromIdb() {
+      if (!IdbStore.isSupported()) return null;
+      try {
+        const raw = await IdbStore.get(IDB_KEY);
+        if (!raw) return null;
+        return migrateLoadedState(typeof raw === 'string' ? JSON.parse(raw) : raw);
       } catch (_) {
-        if (!silent || !this._storageWarned) {
-          this._storageWarned = true;
-          UI.showToast('⚠️ 保存容量上限エラー', 'ブラウザ保存の上限に達しました。JSONファイル出力またはEXE版ローカル保存をご利用ください。', 'critical');
-        }
+        return null;
       }
     },
 
@@ -1568,6 +1641,9 @@
         const res = await fetch('/api/load?name=autosave.json', { cache: 'no-store' });
         if (res.ok) loaded = migrateLoadedState(await res.json());
       } catch (_) {}
+    }
+    if (!loaded) {
+      loaded = await app.loadFromIdb();
     }
     if (!loaded) {
       loaded = app.loadFromStorage();
