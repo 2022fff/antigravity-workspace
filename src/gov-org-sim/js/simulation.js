@@ -680,11 +680,25 @@
       };
     });
 
+    // 会計年度任用職員（定員外）による分野別処理力の加算（過密ペナルティなし・本職員約72%相当）
+    Models.ensureFiscalStaffState(org);
+    const fiscalByDomain = {};
+    (org.fiscalStaff || []).forEach((fs) => {
+      fiscalByDomain[fs.domainId] = (fiscalByDomain[fs.domainId] || 0) + 1;
+    });
+
     org.domainBreakdowns = {};
     Data.DOMAINS.forEach((d) => {
       const prev = org.domainStats[d.id] || { backlog: 0 };
       const dem = demands[d.id];
-      const staffCap = Math.round(capacities[d.id]);
+      const fiscalCount = fiscalByDomain[d.id] || 0;
+      const gaFlow = d.id === 'general_affairs' ? 1.0 : affairsBottleneckMult;
+      const bMult = budgetGroupMult[d.budgetGroup || 'admin'] || 1.0;
+      const fiscalOutput =
+        fiscalCount > 0
+          ? Math.round(fiscalCount * 11.8 * bMult * dxOrgBonus * welfareEff.outputMult * interGovEffMult * gaFlow)
+          : 0;
+      const staffCap = Math.round(capacities[d.id] + fiscalOutput);
       const bgKey = d.budgetGroup || 'admin';
       const gConstraint = budgetConstraints && budgetConstraints.groups[bgKey];
 
@@ -710,6 +724,8 @@
         eventTrend: evMeta.eventTrend,
         capacity: cap,
         staffCapacity: staffCap,
+        fiscalCount,
+        fiscalOutput,
         budgetCap,
         budgetConstrained,
         fundingRatio,
@@ -725,6 +741,8 @@
         capacity: {
           totalCapacity: cap,
           staffCapacity: staffCap,
+          fiscalCount,
+          fiscalOutput,
           budgetCap,
           budgetConstrained,
           fundingRatio,
@@ -791,6 +809,8 @@
         salaryTotal += Math.round(unitScale * (pos ? pos.salaryMult : 0.85) * salaryRatio);
       }
     });
+    const fiscalStaffCount = Array.isArray(org.fiscalStaff) ? org.fiscalStaff.length : 0;
+    const fiscalStaffCost = fiscalStaffCount * Models.getFiscalStaffMonthlyWage(org);
     const welfareTotal = Math.round(salaryTotal * (0.06 + welfareEff.welfarePctAdd));
 
     // 2. 政策事業予算3本柱（公共事業費 ／ 社会保障・医療扶助費 ／ 産業・環境・DX推進費）
@@ -813,14 +833,15 @@
     const overheadTotal = Math.round(baseMonthly * deptFactor * overheadSave);
 
     const totalExpense =
-      salaryTotal + welfareTotal + publicWorksTotal + socialWelfareTotal + industryDxTotal + overheadTotal + jurisdictionTotal;
+      salaryTotal + fiscalStaffCost + welfareTotal + publicWorksTotal + socialWelfareTotal + industryDxTotal + overheadTotal + jurisdictionTotal;
     const balance = monthlyRevenue - totalExpense;
     const personnelRatioPct =
-      totalExpense > 0 ? Math.round(((salaryTotal + welfareTotal) / totalExpense) * 1000) / 10 : 17.5;
+      totalExpense > 0 ? Math.round(((salaryTotal + fiscalStaffCost + welfareTotal) / totalExpense) * 1000) / 10 : 17.5;
 
     return {
       monthlyRevenue,
       salaryTotal,
+      fiscalStaffCost,
       welfareTotal,
       publicWorksTotal,
       socialWelfareTotal,
@@ -865,7 +886,7 @@
         } else {
           Models.createUnitAction(state, org, {
             parentId: sampleSec.parentId || org.rootUnitId,
-            name: `${worstDomain.shortName}対策係`,
+            name: Models.generateUniqueUnitName(org, worstDomain.id, sampleSec.unitType || '係'),
             unitType: sampleSec.unitType || '係',
             quota: 5,
             domains: [worstDomain.id],
@@ -978,11 +999,14 @@
     org.finance.lastMonthlyBalance = fin.balance;
     org.finance.personnelRatioPct = fin.personnelRatioPct;
 
+    // 会計年度任用職員の月次自動任用・自動解除
+    Models.runAutoFiscalStaff(state, org, false);
+
     // 行革ポイント（組織改編リソース）の月次回復
     Models.ensureOrgReorgState(org);
     const reorgGain = computeMonthlyReorgPointGain(org);
     org.lastMonthlyReorgGain = reorgGain;
-    org.reorgPoints = Models.clamp(org.reorgPoints + reorgGain.total, 0, org.reorgPointsCap || 120);
+    org.reorgPoints = Models.clamp(org.reorgPoints + reorgGain.total, 0, org.reorgPointsCap || 150);
 
     let avgF = 0;
     Data.DOMAINS.forEach((d) => {
@@ -1012,6 +1036,7 @@
   // 年度初日処理（採用区分別の昇任スピード ＆ 管理職昇任時の部・課への自動異動！）
   function processAnnualAprilFirst(state, org) {
     const year = state.date.year;
+    Models.expireFiscalStaffOnAprilFirst(state, org);
     const era = Data.getEraForYear(year);
     const welfareEff = getWelfareEffects(org, year);
     const retirementAge = year >= 2023 ? 63 : year >= 1998 ? 61 : 60;
@@ -1128,25 +1153,26 @@
   }
 
   function computeMonthlyReorgPointGain(org) {
-    const base = 5;
+    const base = 7;
     const dissat = org.dissatisfaction || 0;
     let trustBonus = 0;
-    if (dissat < 15) trustBonus = 3;
-    else if (dissat < 30) trustBonus = 2;
+    if (dissat < 15) trustBonus = 4;
+    else if (dissat < 30) trustBonus = 3;
     else if (dissat < 45) trustBonus = 1;
-    else if (dissat >= 60) trustBonus = -2;
+    else if (dissat >= 65) trustBonus = -2;
+    else if (dissat >= 52) trustBonus = -1;
 
     const budF = (org.domainStats && org.domainStats.budget_fin && org.domainStats.budget_fin.fulfillment) || 100;
     const hrF = (org.domainStats && org.domainStats.hr_labor && org.domainStats.hr_labor.fulfillment) || 100;
     const legF = (org.domainStats && org.domainStats.legal_audit && org.domainStats.legal_audit.fulfillment) || 100;
     const adminAvg = (budF + hrF + legF) / 3;
     let adminBonus = 0;
-    if (adminAvg >= 105) adminBonus = 2;
-    else if (adminAvg >= 90) adminBonus = 1;
-    else if (adminAvg < 75) adminBonus = -1;
+    if (adminAvg >= 98) adminBonus = 3;
+    else if (adminAvg >= 85) adminBonus = 1;
+    else if (adminAvg < 68) adminBonus = -1;
 
     const fiscalMod = org.finance && org.finance.fund < 0 ? -2 : 0;
-    const total = Models.clamp(base + trustBonus + adminBonus + fiscalMod, 1, 10);
+    const total = Models.clamp(base + trustBonus + adminBonus + fiscalMod, 3, 14);
     return { total, base, trustBonus, adminBonus, fiscalMod };
   }
 
@@ -1241,6 +1267,17 @@
         title: `時事発生（${pInfo.curveLabel}）：${triggeredEvent.title}`,
         body: `${triggeredEvent.desc}\n💡 ${triggeredEvent.hint}`,
         autoPause: Boolean(state.settings && state.settings.pauseOnEvent)
+      });
+      state.organizations.forEach((org) => {
+        const res = Models.runAutoFiscalStaff(state, org, true);
+        if (res.hired > 0 && !org.aiControlled) {
+          notifications.push({
+            type: 'hr',
+            title: `🕒 ${org.name} 会計年度任用職員 ${res.hired}名を自動任用`,
+            body: `時事発生に伴い、繁忙分野へ定員外の応援人員を自動配置しました。`,
+            autoPause: false
+          });
+        }
       });
     }
 
@@ -1392,7 +1429,7 @@
     const era = Data.getEraForYear(startYear);
 
     const state = {
-      version: '0.6.0',
+      version: '0.7.0',
       difficulty: Juris && Juris.DIFFICULTY_MAP[config.difficulty] ? config.difficulty : 'normal',
       seq: 100,
       startYear,
@@ -1415,7 +1452,7 @@
 
     Data.ORG_TEMPLATES.forEach((tpl) => {
       const isAi = gameMode === 'single_ai' ? tpl.tier !== selectedTier : false;
-      const org = Models.createOrganization(state, tpl, isAi, namingStyle);
+      const org = Models.createOrganization(state, tpl, isAi, namingStyle, { randomize: config.randomizeStart !== false });
       if (tpl.tier === selectedTier && customName) {
         org.name = customName;
         const root = Models.getUnitById(org, org.rootUnitId);

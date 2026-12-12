@@ -30,6 +30,7 @@
     orgTreeFilter: '',
     reorgTab: 'edit',
     pickedMoveParentId: null,
+    pickedSplitParentBId: null,
     pickedMergeTargetId: null,
     vtpSearch: '',
     vtpDeptFilter: 'all',
@@ -52,6 +53,8 @@
     jurisSubId: null,
     jurisTargetTier: null,
     jurisFunded: true,
+    jurisSearch: '',
+    jurisCatFilter: 'all',
     showHints: false,
     statsSubTab: 'budget',
     archiveSubTab: 'timeline',
@@ -491,7 +494,7 @@
     chromeEl.innerHTML = `
       <header class="top-header">
         <div class="brand-area">
-          <span class="brand-title">🏛️ 庁舎の系譜 v0.6</span>
+          <span class="brand-title">🏛️ 庁舎の系譜 v0.7</span>
           <span class="era-badge" id="chrome-era-badge"></span>
           <button class="speed-btn paused-active" id="chrome-ev-btn" data-action="open-win" data-win-type="demand" style="display:none;"></button>
         </div>
@@ -641,9 +644,10 @@
       const parlAlert = Parliament ? Parliament.needsBudgetApprovalSoon(state, org) : false;
 
       kpiEl.innerHTML = `
-        <div class="kpi-chip" data-tip="${esc(tips.kpi_headcount)}">
+        <div class="kpi-chip" data-tip="${esc(tips.kpi_headcount)}${(org.fiscalStaff && org.fiscalStaff.length > 0) ? ` ／ 定員外の会計年度任用職員 ${org.fiscalStaff.length}名稼働中` : ''}">
           <span class="kpi-chip-icon">👥</span>
           <strong>${org.staff.length.toLocaleString()}/${rootAgg.quota.toLocaleString()}</strong>
+          ${(org.fiscalStaff && org.fiscalStaff.length > 0) ? `<span style="color:#38bdf8; font-weight:700;">+臨${org.fiscalStaff.length}</span>` : ''}
           ${org.idleStaffCount > 0 ? `<span class="val-warn">待${org.idleStaffCount}</span>` : ''}
         </div>
         <div class="kpi-chip" data-tip="${esc(tips.kpi_fulfillment)}">
@@ -964,7 +968,7 @@
     const nextInfo = Models.getNextReorgDateInfo(state.date, org);
     const plans = org.pendingReorgs || [];
     const totalPlannedCost = plans.reduce((acc, p) => acc + (p.cost || 0), 0);
-    const emergencyExtra = nextInfo.isToday ? 0 : Math.ceil(totalPlannedCost * 0.5);
+    const emergencyExtra = nextInfo.isToday ? 0 : totalPlannedCost;
     const gainInfo = org.lastMonthlyReorgGain || (Sim.computeMonthlyReorgPointGain ? Sim.computeMonthlyReorgPointGain(org) : { total: 8 });
     const ptPct = Math.min(100, Math.round((org.reorgPoints / Math.max(1, org.reorgPointsCap)) * 100));
 
@@ -994,7 +998,7 @@
       plans.length > 0
         ? nextInfo.isToday
           ? `<button type="button" class="btn btn-sm btn-primary" data-action="exec-pending-reorgs" ${!canEdit ? 'disabled' : ''}>🏛️ 本日の定期機構改革を一斉発令（追加 0Pt）</button>`
-          : `<button type="button" class="btn btn-sm btn-primary" data-action="exec-pending-reorgs" ${!canEdit || org.reorgPoints < emergencyExtra ? 'disabled' : ''} title="定期発令日まで待たず臨時議会特例で今すぐ一斉発令します（追加コスト +50%）">⚡ 臨時即時一斉発令（追加 ${emergencyExtra}Pt）</button>`
+          : `<button type="button" class="btn btn-sm btn-primary" data-action="exec-pending-reorgs" ${!canEdit || org.reorgPoints < emergencyExtra ? 'disabled' : ''} title="定期発令日まで待てば定例割引（追加0Pt）。臨時即時発令は割増（+100%）がかかります">⚡ 臨時即時一斉発令（追加 ${emergencyExtra}Pt）</button>`
         : '';
 
     return `
@@ -1035,7 +1039,7 @@
     const isPlanned = Boolean(unit && unit.isPlanned);
     const isRoot = unit.parentId === null;
     const canEdit = !org.aiControlled;
-    if (isPlanned && uiState.reorgTab !== 'create') uiState.reorgTab = 'create';
+    if (isPlanned && uiState.reorgTab !== 'create' && uiState.reorgTab !== 'propose') uiState.reorgTab = 'create';
 
     const unitTypeOptions = (selectedVal) =>
       Data.UNIT_TYPES.filter((t) => t.id !== 'root')
@@ -1103,12 +1107,12 @@
           <label class="form-label">改編理由メモ（年表・沿革に記録）</label>
           <input type="text" class="form-input" id="reorg-edit-memo" placeholder="例：DX推進体制強化に伴う改組">
         </div>
-        <button class="btn btn-primary" data-action="exec-edit-unit" ${!canEdit ? 'disabled' : ''}>📋 改編案に登録（消費 5Pt ／ 分掌のみ 2Pt）</button>
+        <button class="btn btn-primary" data-action="exec-edit-unit" ${!canEdit ? 'disabled' : ''}>📋 改編案に登録（定例 2Pt ／ 分掌のみ 1Pt）</button>
       `;
     } else if (tab === 'create') {
       formHtml = `
         <p class="hint-text">
-          「<strong>${esc(unit.name)}（${esc(unit.unitType)}）</strong>」の直下に新部署を設置する案を登録します（消費：係・班 10Pt ／ 課・室 15Pt ／ 局・部 20Pt）。
+          「<strong>${esc(unit.name)}（${esc(unit.unitType)}）</strong>」の直下に新部署を設置する案を登録します（定例消費：係・班 4Pt ／ 課・室 7Pt ／ 局・部 10Pt）。
         </p>
         <div style="display:grid; grid-template-columns:1fr 1fr 90px; gap:6px;">
           <div class="form-group">
@@ -1136,7 +1140,7 @@
           <label class="form-label">改編理由メモ</label>
           <input type="text" class="form-input" id="reorg-create-memo" placeholder="例：感染症拡大に対応する専門係の増設">
         </div>
-        <button class="btn btn-primary" data-action="exec-create-unit" ${!canEdit ? 'disabled' : ''}>📋 新設案を登録（消費 10〜20Pt）</button>
+        <button class="btn btn-primary" data-action="exec-create-unit" ${!canEdit ? 'disabled' : ''}>📋 新設案を登録（定例 4〜10Pt）</button>
       `;
     } else if (tab === 'split') {
       if (isRoot) {
@@ -1190,11 +1194,24 @@
               `
               : ''
           }
-          <label style="font-size:0.88rem; display:flex; align-items:center; gap:5px; margin:6px 0;">
-            <input type="checkbox" id="split-place-under-a">B側をA側の直下（内部組織）として設置する
-          </label>
+          <div class="form-group" style="margin-top:8px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px;">
+              <label class="form-label" style="margin:0;">🅱️ 分割後B側の設置先（別組織への直接移管可）</label>
+              <div style="display:flex; gap:4px;">
+                <button type="button" class="btn btn-sm ${!uiState.pickedSplitParentBId || uiState.pickedSplitParentBId === unit.parentId ? 'btn-primary' : ''}" data-action="pick-split-parent-b" data-unit-id="${esc(unit.parentId)}">元の親と同じ</button>
+                <button type="button" class="btn btn-sm ${uiState.pickedSplitParentBId === unit.id ? 'btn-primary' : ''}" data-action="pick-split-parent-b" data-unit-id="${esc(unit.id)}">A側の直下</button>
+              </div>
+            </div>
+            ${renderVisualUnitPicker(org, {
+              pickedId: uiState.pickedSplitParentBId || unit.parentId,
+              excludeIds: Models.getDescendantUnitIds(org, unit.id),
+              includePlanned: true,
+              actionName: 'pick-split-parent-b',
+              maxHeight: 135
+            })}
+          </div>
           <input type="text" class="form-input" id="split-memo" placeholder="分割理由メモ（任意）" style="margin-bottom:8px;">
-          <button class="btn btn-primary" data-action="exec-split-unit" ${!canEdit ? 'disabled' : ''}>📋 2分割案を登録（消費 12Pt）</button>
+          <button class="btn btn-primary" data-action="exec-split-unit" ${!canEdit ? 'disabled' : ''}>📋 2分割案を登録（定例 5Pt ／ 別組織移管 6Pt）</button>
         `;
       }
     } else if (tab === 'move') {
@@ -1208,7 +1225,7 @@
         formHtml = `
           ${renderVisualUnitPicker(org, { pickedId: uiState.pickedMoveParentId, excludeIds: exclude, includePlanned: true, actionName: 'pick-move-parent', maxHeight: 220 })}
           <input type="text" class="form-input" id="reorg-move-memo" placeholder="移管理由メモ（任意）" style="margin:8px 0;">
-          <button class="btn btn-primary" data-action="exec-move-unit" ${!canEdit ? 'disabled' : ''}>📋 移管案を登録（消費 8Pt）</button>
+          <button class="btn btn-primary" data-action="exec-move-unit" ${!canEdit ? 'disabled' : ''}>📋 移管案を登録（定例 3Pt）</button>
         `;
       }
     } else if (tab === 'merge') {
@@ -1226,9 +1243,37 @@
             <select class="form-select" id="reorg-merge-type">${unitTypeOptions(unit.unitType)}</select>
           </div>
           <input type="text" class="form-input" id="reorg-merge-memo" placeholder="統合理由メモ（任意）" style="margin:6px 0;">
-          <button class="btn btn-primary" data-action="exec-merge-unit" ${!canEdit || !uiState.pickedMergeTargetId ? 'disabled' : ''}>📋 統合案を登録（消費 10Pt）</button>
+          <button class="btn btn-primary" data-action="exec-merge-unit" ${!canEdit || !uiState.pickedMergeTargetId ? 'disabled' : ''}>📋 統合案を登録（定例 4Pt）</button>
         `;
       }
+    } else if (tab === 'propose') {
+      const props = Models.generateReorgProposals ? Models.generateReorgProposals(state, org) : [];
+      formHtml =
+        props.length === 0
+          ? '<div style="padding:14px; text-align:center; color:#059669; font-weight:700;">✅ 現在の組織体制に大きなボトルネックは見当たりません。</div>'
+          : props
+              .map((pr, idx) => {
+                const bCls = pr.priority === 'critical' ? 'danger' : pr.priority === 'warn' ? 'warn' : 'good';
+                const btnLabel =
+                  pr.actionType === 'queue_reorg'
+                    ? `📋 案に登録 (−${pr.cost}Pt)`
+                    : pr.actionType === 'hire_fiscal'
+                    ? `🕒 今すぐ${pr.count || 3}名任用 (0Pt)`
+                    : '🏛️ 議会・予算を開く';
+                return `
+                  <div style="border:1px solid #cbd5e1; border-left:4px solid ${pr.priority === 'critical' ? '#dc2626' : pr.priority === 'warn' ? '#d97706' : '#059669'}; border-radius:6px; padding:7px 9px; margin-bottom:6px; background:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <div style="flex:1; min-width:14rem;">
+                      <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                        <span class="mini-pill ${bCls}">${esc(pr.badge)}</span>
+                        <strong style="font-size:0.88rem;">${esc(pr.title)}</strong>
+                      </div>
+                      <div style="font-size:0.78rem; color:#475569; margin-top:2px;">${esc(pr.reason)}</div>
+                    </div>
+                    <button type="button" class="btn btn-sm btn-primary" data-action="apply-reorg-proposal" data-prop-idx="${idx}" ${!canEdit && pr.actionType !== 'open_parliament' ? 'disabled' : ''}>${btnLabel}</button>
+                  </div>
+                `;
+              })
+              .join('');
     } else {
       if (isRoot) {
         formHtml = '<div style="color:#64748b; padding:12px;">最上位機関自体は廃止できません。</div>';
@@ -1239,7 +1284,7 @@
             「<strong>${esc(unit.name)}</strong>」（傘下計 ${agg.headcount}名）の廃止案を登録します。発令時に所属職員は解雇されず他部署または待機枠へ移ります。
           </div>
           <input type="text" class="form-input" id="reorg-abolish-memo" placeholder="廃止理由メモ（任意）" style="margin-bottom:8px;">
-          <button class="btn btn-danger" data-action="exec-abolish-unit" ${!canEdit ? 'disabled' : ''}>📋 廃止案を登録（消費 6Pt）</button>
+          <button class="btn btn-danger" data-action="exec-abolish-unit" ${!canEdit ? 'disabled' : ''}>📋 廃止案を登録（定例 2Pt）</button>
         `;
       }
     }
@@ -1251,12 +1296,13 @@
         ${isPlanned ? '<div style="font-size:0.78rem; color:#0369a1; margin-top:2px;">この発令予定部署の直下に課や係を続けて予約できます（親案と一緒に4月発令されます）。</div>' : ''}
       </div>
       <div class="sub-tabs">
-        <button class="btn btn-sm ${tab === 'edit' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="edit" ${isPlanned ? 'disabled' : ''}>✏️ 編集 (5Pt)</button>
-        <button class="btn btn-sm ${tab === 'create' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="create">➕ 傘下新設 (10〜20Pt)</button>
-        <button class="btn btn-sm ${tab === 'split' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="split" ${isPlanned ? 'disabled' : ''}>✂️ 2分割 (12Pt)</button>
-        <button class="btn btn-sm ${tab === 'move' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="move" ${isPlanned ? 'disabled' : ''}>🔀 移管 (8Pt)</button>
-        <button class="btn btn-sm ${tab === 'merge' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="merge" ${isPlanned ? 'disabled' : ''}>🔗 統合 (10Pt)</button>
-        <button class="btn btn-sm ${tab === 'abolish' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="abolish" ${isPlanned ? 'disabled' : ''}>🗑️ 廃止 (6Pt)</button>
+        <button class="btn btn-sm ${tab === 'propose' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="propose">💡 現状提案</button>
+        <button class="btn btn-sm ${tab === 'edit' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="edit" ${isPlanned ? 'disabled' : ''}>✏️ 編集(2Pt)</button>
+        <button class="btn btn-sm ${tab === 'create' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="create">➕ 新設(4〜10Pt)</button>
+        <button class="btn btn-sm ${tab === 'split' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="split" ${isPlanned ? 'disabled' : ''}>✂️ 2分割(5Pt)</button>
+        <button class="btn btn-sm ${tab === 'move' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="move" ${isPlanned ? 'disabled' : ''}>🔀 移管(3Pt)</button>
+        <button class="btn btn-sm ${tab === 'merge' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="merge" ${isPlanned ? 'disabled' : ''}>🔗 統合(4Pt)</button>
+        <button class="btn btn-sm ${tab === 'abolish' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="abolish" ${isPlanned ? 'disabled' : ''}>🗑️ 廃止(2Pt)</button>
       </div>
       ${formHtml}
     `;
@@ -1439,8 +1485,26 @@
       return `<th class="${isAct ? 'active-col' : ''}"><span class="tier-tag ${t}">${m.short}</span> ${esc(m.label)} <span style="color:#7c3aed; font-size:0.75rem;">👑${pw}</span></th>`;
     }).join('');
 
-    const matrixRows = Data.DOMAINS.map((d) => {
-      const subs = Juris.SUBS_BY_DOMAIN[d.id] || [];
+    const jSearch = (uiState.jurisSearch || '').trim().toLowerCase();
+    const jCat = uiState.jurisCatFilter || 'all';
+    const catList = ['all', '総務・財政', '都市・防災', '保健・医療', '市民・福祉', '産業・未来'];
+    const jurisFilterBar = `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; margin-bottom:0.45rem; flex-wrap:wrap;">
+        <div style="display:flex; gap:0.25rem; flex-wrap:wrap;">
+          ${catList
+            .map((cat) => `<button type="button" class="btn btn-sm ${jCat === cat ? 'btn-primary' : ''}" data-action="set-juris-cat" data-cat="${esc(cat)}">${cat === 'all' ? `全分野 (${Juris.SUB_ITEMS.length}細目)` : esc(cat)}</button>`)
+            .join('')}
+        </div>
+        <input type="text" class="form-input" id="juris-search-input" style="max-width:14rem; padding:0.22rem 0.5rem; font-size:0.82rem;" placeholder="🔍 細目名で絞り込み..." value="${esc(uiState.jurisSearch)}">
+      </div>
+    `;
+
+    const matrixRows = Data.DOMAINS.filter((d) => jCat === 'all' || d.category === jCat)
+      .map((d) => {
+      const subs = (Juris.SUBS_BY_DOMAIN[d.id] || []).filter(
+        (sub) => !jSearch || sub.name.toLowerCase().indexOf(jSearch) !== -1 || d.name.toLowerCase().indexOf(jSearch) !== -1
+      );
+      if (jSearch && subs.length === 0) return '';
       const icon = Juris.DOMAIN_ICONS[d.id] || '📌';
       const cells = Juris.TIERS.map((t) => {
         const list = subs.filter((sub) => Juris.getOwnerTier(state, sub.id) === t);
@@ -1587,6 +1651,7 @@
       </div>
       <div class="hint-text">業務細目をクリックして移管・引き上げを協議できます。財源付きなら合意しやすく、業務を抱え込むほど権限👑が増して歳入と影響力が強まります。</div>
       ${inboxHtml}
+      ${jurisFilterBar}
       <div class="juris-layout">
         <div class="juris-matrix-wrap">
           <table class="juris-matrix">
@@ -1805,7 +1870,9 @@
             <span class="mini-pill ${st.fulfillment >= 98 ? 'good' : st.fulfillment >= 80 ? 'warn' : 'danger'}">充足 ${st.fulfillment}%</span>
             <span class="mini-pill">処理 ${st.capacity.toLocaleString()} ／ 需要 ${st.demand.toLocaleString()}</span>
           </div>
-          <div style="display:flex; gap:0.3rem;">
+          <div style="display:flex; gap:0.3rem; flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(domainId)}" data-count="1" ${org.aiControlled ? 'disabled' : ''} title="定員外の会計年度任用職員を1名任用（行革Pt不要・年度末満了）">🕒 +1臨任</button>
+            ${st.fiscalCount > 0 ? `<button type="button" class="btn btn-sm" data-action="release-fiscal-staff" data-domain-id="${esc(domainId)}" data-count="1" ${org.aiControlled ? 'disabled' : ''}>−1臨任(${st.fiscalCount})</button>` : ''}
             <button type="button" class="btn btn-sm" data-action="ctx-create-domain-unit" data-domain-id="${esc(domainId)}">➕ 係新設</button>
             <button type="button" class="btn btn-sm" data-action="select-demand-domain" data-domain-id="">✕</button>
           </div>
@@ -1852,7 +1919,7 @@
                   ${cap.siloMult < 0.995 ? `<span class="formula-pill warn">縦割 <strong>×${cap.siloMult.toFixed(2)}</strong></span>` : ''}
                   ${cap.affairsBottleneckMult && cap.affairsBottleneckMult < 0.995 ? `<span class="formula-pill warn">庶務滞り <strong>×${cap.affairsBottleneckMult.toFixed(2)}</strong></span>` : ''}
                 </div>
-                <div style="max-height:9rem; overflow-y:auto; padding-right:0.15rem;">${unitRowsHtml}</div>
+                ${cap.fiscalCount > 0 ? `<div style="font-size:0.79rem; padding:0.26rem 0.45rem; background:#e0f2fe; border-radius:0.3rem; color:#0369a1; font-weight:700; margin-bottom:0.35rem;">🕒 会計年度任用職員（定員外 ${cap.fiscalCount}名）：処理力 ＋${(cap.fiscalOutput || 0).toLocaleString()}</div>` : ''}<div style="max-height:9rem; overflow-y:auto; padding-right:0.15rem;">${unitRowsHtml}</div>
               </div>
             </div>
           </div>
@@ -1921,7 +1988,7 @@
           <div class="domain-tile-meta">
             <span>${handling > 0 ? `${handling}係` : '<strong class="surface-bad">0係</strong>'}・所掌${ownedSubs}</span>
             <span>
-              ${st.budgetConstrained ? '<span class="mini-pill danger" title="人は足りているが事業予算不足で頭打ち">💸予算</span>' : ''}
+              ${st.fiscalCount > 0 ? `<span class="mini-pill" style="background:#e0f2fe; color:#0369a1;" title="会計年度任用職員（定員外）">臨${st.fiscalCount}</span>` : ''}${st.budgetConstrained ? '<span class="mini-pill danger" title="人は足りているが事業予算不足で頭打ち">💸予算</span>' : ''}
               ${st.eventAddPct > 0 ? `<span class="mini-pill warn">+${st.eventAddPct}%${esc(st.eventTrend || '')}</span>` : ''}
               ${st.backlog >= 1 ? `<span class="mini-pill danger">残${Math.round(st.backlog)}</span>` : ''}
             </span>
@@ -1945,7 +2012,7 @@
         return `
           <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; margin-bottom:0.5rem; flex-wrap:wrap;">
             <div style="display:flex; gap:0.35rem; align-items:center; flex-wrap:wrap;">
-              <button type="button" class="btn btn-sm btn-primary" data-action="open-win" data-win-type="juris">🗺️ 所掌・移管</button>
+              <button type="button" class="btn btn-sm btn-primary" data-action="open-win" data-win-type="juris">🗺️ 所掌・移管</button><button type="button" class="btn btn-sm" data-action="open-reorg-for" data-reorg-tab="propose">💡 改編提案</button>
               <span class="mini-pill ${regCls}" data-tip="庶務・契約・経理の配置方式。総務・官房等に集約すると効率+18%、事業部局に分散配置すると同部局の事業係が+7%されます。">${regLabel}</span>
             </div>
             <button type="button" class="btn btn-sm" data-action="force-random-event">🎲 テスト時事</button>
@@ -2147,6 +2214,56 @@
           <tbody>${rows}</tbody>
         </table>
       `;
+    } else if (sub === 'fiscal') {
+      Models.ensureFiscalStaffState(org);
+      const cap = Models.getFiscalStaffCap(org);
+      const curTotal = org.fiscalStaff.length;
+      const wage = Models.getFiscalStaffMonthlyWage(org);
+      const autoOn = Boolean(org.automation && org.automation.autoFiscalHire);
+      const trigPct = (org.automation && org.automation.fiscalTriggerPct) || 88;
+      const rowsHtml = Data.DOMAINS.map((d) => {
+        const st = org.domainStats[d.id] || { fulfillment: 100, fiscalCount: 0, fiscalOutput: 0 };
+        const cnt = Models.getFiscalStaffCountByDomain(org, d.id);
+        const icon = (Juris && Juris.DOMAIN_ICONS[d.id]) || '📌';
+        return `
+          <tr>
+            <td><strong>${icon} ${esc(d.shortName)}</strong>${st.eventAddPct > 0 ? ` <span class="mini-pill warn">時事+${st.eventAddPct}%</span>` : ''}</td>
+            <td><strong class="${st.fulfillment >= 95 ? 'surface-good' : st.fulfillment >= 80 ? 'surface-warn' : 'surface-bad'}">${st.fulfillment}%</strong></td>
+            <td><strong>${cnt}名</strong>${st.fiscalOutput > 0 ? ` <span style="color:#0369a1; font-size:0.78rem;">(+${st.fiscalOutput})</span>` : ''}</td>
+            <td>
+              <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm btn-primary" data-action="hire-fiscal-staff" data-domain-id="${esc(d.id)}" data-count="1" ${!canEdit || curTotal >= cap ? 'disabled' : ''}>+1</button>
+                <button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(d.id)}" data-count="3" ${!canEdit || curTotal >= cap ? 'disabled' : ''}>+3</button>
+                <button type="button" class="btn btn-sm btn-danger" data-action="release-fiscal-staff" data-domain-id="${esc(d.id)}" data-count="1" ${!canEdit || cnt === 0 ? 'disabled' : ''}>−1</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+      body = `
+        <div style="background:#f0f9ff; border:1px solid #7dd3fc; border-radius:6px; padding:8px 10px; margin-bottom:8px; font-size:0.86rem;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div>
+              <strong>🕒 会計年度任用職員（定員外）：${curTotal} ／ 上限 ${cap}名</strong>
+              <span style="color:#475569; margin-left:6px;">報酬 ${esc(Data.formatMoney(wage))}/人・月（計 ${esc(Data.formatMoney(wage * curTotal))}/月・毎年度3月末満了）</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <label style="display:flex; align-items:center; gap:4px; cursor:pointer; font-weight:700; color:#0369a1;">
+                <input type="checkbox" data-action="toggle-automation" data-auto-key="autoFiscalHire" ${autoOn ? 'checked' : ''} ${!canEdit ? 'disabled' : ''}>繁忙自動任用
+              </label>
+              <span style="font-size:0.78rem; color:#475569;">発動ライン:</span>
+              <button type="button" class="btn btn-sm" data-action="adj-fiscal-trigger" data-delta="-5" ${!canEdit ? 'disabled' : ''}>-5%</button>
+              <strong>${trigPct}%未満</strong>
+              <button type="button" class="btn btn-sm" data-action="adj-fiscal-trigger" data-delta="5" ${!canEdit ? 'disabled' : ''}>+5%</button>
+            </div>
+          </div>
+          <div class="hint-text">行革Pt不要で即日任用でき、過密ペナルティも受けません。時事イベントや繁忙期の一時的な応援に活用し、自動任用をONにすると不足時に自動で任用・平穏期に自動解除します。</div>
+        </div>
+        <table class="data-table">
+          <thead><tr><th>行政分野</th><th>充足率</th><th>任用中（出力）</th><th>任用・解除（0Pt）</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      `;
     } else {
       body = `
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
@@ -2174,6 +2291,7 @@
         <div style="display:flex; gap:5px; flex-wrap:wrap;">
           <button class="btn btn-sm ${sub === 'board' ? 'btn-primary' : ''}" data-action="set-hr-sub" data-sub="board">🔀 直感2ペイン異動ボード</button>
           <button class="btn btn-sm ${sub === 'ledger' ? 'btn-primary' : ''}" data-action="set-hr-sub" data-sub="ledger">📋 全庁職員名簿 (${org.staff.length.toLocaleString()}名)</button>
+          <button class="btn btn-sm ${sub === 'fiscal' ? 'btn-primary' : ''}" data-action="set-hr-sub" data-sub="fiscal">🕒 会計年度任用 (${(org.fiscalStaff || []).length}名)</button>
           <button class="btn btn-sm ${sub === 'recruit' ? 'btn-primary' : ''}" data-action="set-hr-sub" data-sub="recruit">🎓 経験者中途採用</button>
         </div>
         <button class="btn btn-sm" data-action="auto-reshuffle-all" ${!canEdit ? 'disabled' : ''}>🔄 全庁適材リバランス</button>
@@ -2354,7 +2472,8 @@
       { key: 'autoStaffAssign', title: '① 職員配置・欠員補充の自動化（管理職は部・課へ、係員は係へ自動配置）', desc: 'ONにすると、組織改編や採用時に階層ルールを守って自動で適材配置します。手動固定したい職員は名刺の「📌専任固定」でロックできます。' },
       { key: 'autoAnnualRecruit', title: '② 毎年4月1日の新卒採用数 自動算定', desc: '定年退職者数と定員の空きから毎春の新卒採用数を自動調整します。' },
       { key: 'autoPromote', title: '③ 年次昇任の自動発令（採用区分の上級・中級・初級スピード反映）', desc: '勤続年数に応じて自動昇任し、5級（課長補佐）以上に昇格した職員は自動的に係から上位の課・部ポストへ異動します。' },
-      { key: 'autoQuotaTune', title: '④ 繁忙係の定員枠 自動微調整（3〜7名の範囲で調整）', desc: '極端に忙しい単一業務係の定員を総務課が四半期ごとに微調整します。' }
+      { key: 'autoQuotaTune', title: '④ 繁忙係の定員枠 自動微調整（3〜7名の範囲で調整）', desc: '極端に忙しい単一業務係の定員を総務課が四半期ごとに微調整します。' },
+      { key: 'autoFiscalHire', title: '⑤ 繁忙期の会計年度任用職員（定員外）自動任用・自動解除', desc: '時事イベントや人員不足（充足率88%未満など）が発生した分野へ定員外の会計年度任用職員を自動配置し、回復後は自動解除します。' }
     ];
 
     return `
@@ -2506,6 +2625,15 @@
           <li><strong>右クリックメニュー</strong>：組織図の部署、職員名、需要テーブルの行、背景のどこでも右クリックで即座に操作できます。</li>
           <li><strong>速度ショートカット</strong>：<code>Space</code>（停止/再開）、<code>0</code>（停止）、<code>1</code>（1x）、<code>2</code>（2x）、<code>3</code>または<code>4</code>（4x）。</li>
           <li><strong>WQHDなど広画面向け表示</strong>：画面解像度に合わせて文字サイズが自動最適化されます。右上の<strong>「A- / 100% / A+」</strong>で好みの倍率へ微調整でき、ドック右の<strong>「📐 ワイド3列」</strong>で組織図・需要・予算統計を横3列フル高さに整頓できます。</li>
+        </ul>
+
+        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">✨ v0.7 の新機能（会計年度任用・現状提案・分割移管・細目133種）</h4>
+        <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
+          <li><strong>定例改編のポイント減額</strong>：4月（・10月）定例改編のコストを約半減（係新設4Pt・編集2Pt・分割5Pt等）。臨時即時発令は+100%割増になります。</li>
+          <li><strong>分割＋別組織への直接移管</strong>：2分割エディタでB側の設置先に別の課・部・予定部署を指定できます。</li>
+          <li><strong>💡 現状提案機能</strong>：改編ウィンドウの「💡 現状提案」タブから、過密・不足・庶務滞り・余剰に合わせたおすすめ改編案をワンクリック採用できます。</li>
+          <li><strong>🕒 会計年度任用職員（定員外）</strong>：繁忙期や時事イベント時に行革Pt不要で即日任用可能（年度末満了）。自動任用ONで人手不足の分野へ自動配置・回復後自動解除できます。</li>
+          <li><strong>所掌細目133項目＆ランダム開始</strong>：所掌・権限マップが133項目へ拡充（検索・カテゴリ絞込対応）。新規開始時に省庁名・係名・組織構造が毎回変化します。</li>
         </ul>
 
         <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">🏛️ 議会・選挙・予算制約 ＆ 庶務経理（v0.6）</h4>
@@ -2663,8 +2791,14 @@
 
         <div style="display:grid; grid-template-columns:1fr 1.6fr; gap:10px; align-items:start;">
           <div class="form-group">
-            <label class="form-label">組織名（任意）</label>
-            <input type="text" class="form-input" id="ng-custom-name" placeholder="空欄で標準名">
+            <label class="form-label">組織名（空欄ならランダム／標準名）</label>
+            <div style="display:flex; gap:5px;">
+              <input type="text" class="form-input" id="ng-custom-name" placeholder="空欄で自動命名">
+              <button type="button" class="btn btn-sm" data-action="roll-random-org-name" title="ランダムな機関名を候補入力">🎲</button>
+            </div>
+            <label style="display:flex; align-items:center; gap:5px; font-size:0.8rem; color:#334155; margin-top:5px; cursor:pointer;">
+              <input type="checkbox" id="ng-randomize-chk" checked>🎲 開始時に省庁名・係名・組織構造をランダム化
+            </label>
           </div>
           <div class="form-group">
             <label class="form-label">5. 開始時代</label>

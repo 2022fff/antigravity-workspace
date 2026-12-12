@@ -65,7 +65,8 @@
       { label: '社会保障・医療・子育て扶助費', value: fin.socialWelfareTotal * 12, color: '#db2777' },
       { label: '公共事業・道路河川・防災整備費', value: fin.publicWorksTotal * 12, color: '#ea580c' },
       { label: '産業振興・環境衛生・DX事業費', value: fin.industryDxTotal * 12, color: '#0284c7' },
-      { label: '人件費（職員給与・共済・福利費）', value: (fin.salaryTotal + fin.welfareTotal) * 12, color: '#2563eb' },
+      { label: '人件費（正規職員給与・共済・福利費）', value: (fin.salaryTotal + fin.welfareTotal) * 12, color: '#2563eb' },
+      ...(fin.fiscalStaffCost > 0 ? [{ label: '会計年度任用職員報酬（定員外）', value: fin.fiscalStaffCost * 12, color: '#0ea5e9' }] : []),
       { label: '公債費・庁舎及び部局維持管理費', value: fin.overheadTotal * 12, color: '#ca8a04' }
     ];
     if (fin.jurisdictionTotal && fin.jurisdictionTotal > 0) {

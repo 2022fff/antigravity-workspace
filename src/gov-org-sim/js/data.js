@@ -803,8 +803,85 @@
     return { isDivSpec: false, name, unitType, children };
   }
 
-  function expandTreeWithNamingStyle(specNode, namingStyle) {
+  // 開始時ランダム生成用：機関名プール ＆ 部局・係名の言い換え辞書
+  const ORG_NAME_POOLS = {
+    ministry: [
+      '総合内政省', '国土厚生省', '地方創生・内務省', '行政基盤省',
+      '国民生活省', '地域統括省', '総務国土省', '内政企画省'
+    ],
+    prefecture: [
+      'あおば県庁', 'みどり県庁', 'わかば県庁', 'さくら県庁', 'ひかり県庁',
+      'かすみ県庁', 'あさひ県庁', 'もみじ県庁', 'みなと県庁', 'やまと県庁'
+    ],
+    municipality: [
+      'ひばりヶ丘市役所', 'けやき台市役所', 'あじさい市役所', 'かえで野市役所', 'みずき市役所',
+      'はるかぜ市役所', 'さくらぎ市役所', 'こもれび市役所', 'つばき市役所', 'あかね市役所'
+    ],
+    agency: [
+      '地域医療・都市振興公社', '県域インフラ・福祉事業団', '広域病院・まちづくり公社',
+      '公共施設・医療運営機構', '都市再生・保健事業団', '地域基盤サービス公社'
+    ]
+  };
+
+  function pickRandomOrgName(tier) {
+    const pool = ORG_NAME_POOLS[tier] || ORG_NAME_POOLS.municipality;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
+  const DEPT_SYNONYMS = {
+    '総務財政部': ['総務財政部', '総務企画部', '行財政管理部', '総務部'],
+    '保健福祉部': ['保健福祉部', '健康福祉部', '市民厚生部', '福祉保健部'],
+    '都市整備部': ['都市整備部', '建設都市部', 'まちづくり整備部', '都市基盤部'],
+    '産業環境部': ['産業環境部', '経済環境部', '産業振興・環境部'],
+    '社会厚生局': ['社会厚生局', '保健福祉局', '国民厚生局'],
+    '国土環境局': ['国土環境局', '社会基盤・環境局', '国土整備局'],
+    '産業デジタル振興局': ['産業デジタル振興局', '経済DX推進局', '産業未来局'],
+    '危機管理・防災庁': ['危機管理・防災庁', '防災危機管理庁', '安全危機対策局'],
+    '法人管理本部': ['法人管理本部', '経営統括本部', '総務企画本部']
+  };
+
+  const SEC_STEM_SWAPS = [
+    ['企画', ['企画', '計画', '政策', '総合調整']],
+    ['推進', ['推進', '振興', '促進', '展開']],
+    ['対策', ['対策', '対応', '支援', '強化']],
+    ['整備', ['整備', '保全', '施設', '建設']],
+    ['管理', ['管理', '運営', '総括', '調整']]
+  ];
+
+  function maybeVaryName(baseName, usedSet, isDept) {
+    if (isDept && DEPT_SYNONYMS[baseName]) {
+      const cands = DEPT_SYNONYMS[baseName];
+      const pick = cands[Math.floor(Math.random() * cands.length)];
+      if (!usedSet[pick]) {
+        usedSet[pick] = true;
+        return pick;
+      }
+    }
+    if (!isDept && Math.random() < 0.35) {
+      for (let i = 0; i < SEC_STEM_SWAPS.length; i++) {
+        const [kw, alts] = SEC_STEM_SWAPS[i];
+        if (baseName.indexOf(kw) !== -1) {
+          const alt = alts[Math.floor(Math.random() * alts.length)];
+          const cand = baseName.replace(kw, alt);
+          if (!usedSet[cand]) {
+            usedSet[cand] = true;
+            return cand;
+          }
+          break;
+        }
+      }
+    }
+    usedSet[baseName] = true;
+    return baseName;
+  }
+
+  function expandTreeWithNamingStyle(specNode, namingStyle, options) {
     const style = namingStyle || 'functional';
+    const opts = options || {};
+    const doRand = Boolean(opts.randomize);
+    const usedNames = opts._usedNames || {};
+    const innerOpts = { randomize: doRand, _usedNames: usedNames, _isRoot: false };
+
     if (specNode.isDivSpec) {
       const unitLabel = style === 'team' ? '班' : '係';
       const secs = specNode.sections || [];
@@ -812,20 +889,20 @@
 
       if (style === 'functional') {
         for (let i = 0; i < secs.length; i++) {
+          const rawStem = doRand ? maybeVaryName(secs[i][0], usedNames, false) : secs[i][0];
+          const qDelta = doRand && Math.random() < 0.3 ? (Math.random() < 0.5 ? -1 : 1) : 0;
           expandedChildren.push({
-            name: `${secs[i][0]}係`,
+            name: `${rawStem}係`,
             unitType: '係',
-            quota: secs[i][1],
+            quota: Math.max(4, Math.min(6, secs[i][1] + qDelta)),
             domains: secs[i][2].slice()
           });
         }
       } else if (style === 'numbered') {
         if (secs.length === 2) {
-          // 2係の場合は必ず「第一係」「第二係」のペアにする
           expandedChildren.push({ name: `${specNode.numPrefix}第一係`, unitType: '係', quota: secs[0][1], domains: secs[0][2].slice() });
           expandedChildren.push({ name: `${specNode.numPrefix}第二係`, unitType: '係', quota: secs[1][1], domains: secs[1][2].slice() });
         } else if (secs.length >= 3) {
-          // 3係以上の場合は「総括係」＋「第一係」「第二係」（「第三係」...）で必ず2連番以上が揃う！
           expandedChildren.push({ name: `${specNode.numPrefix}総括係`, unitType: '係', quota: secs[0][1], domains: secs[0][2].slice() });
           for (let i = 1; i < secs.length; i++) {
             const kNum = KANJI_NUMS[i - 1] || `第${i}`;
@@ -863,14 +940,61 @@
       return {
         name: specNode.name,
         unitType: specNode.unitType,
+        quota: specNode.quota,
+        domains: [],
         children: expandedChildren
       };
     }
 
+    const isRoot = opts._isRoot !== false && specNode.unitType === '本省・本庁';
+    const nodeName = doRand && !isRoot ? maybeVaryName(specNode.name, usedNames, true) : specNode.name;
+    const children = (specNode.children || []).map((c) => expandTreeWithNamingStyle(c, style, innerOpts));
+
+    // ランダム構造ゆらぎ：50%の確率で特命室を1つ追加、45%の確率で事業部局に現場庶務係を1つ分散配置
+    if (doRand && isRoot && children.length >= 2) {
+      if (Math.random() < 0.55) {
+        const specials = [
+          { div: '特命DX推進室', sec: '業務改革班', dom: 'digital_dx' },
+          { div: '広域連携推進室', sec: '広域調整係', dom: 'pr_citizen' },
+          { div: '地域未来プロジェクト室', sec: '創生企画係', dom: 'agri_region' },
+          { div: '危機対応調整室', sec: '初動連絡係', dom: 'disaster' }
+        ];
+        const sp = specials[Math.floor(Math.random() * specials.length)];
+        const hostDept = children[0];
+        if (hostDept && hostDept.children) {
+          hostDept.children.push({
+            name: sp.div,
+            unitType: '室',
+            quota: 2,
+            domains: [],
+            children: [{ name: sp.sec, unitType: style === 'team' ? '班' : '係', quota: 4, domains: [sp.dom] }]
+          });
+        }
+      }
+      if (Math.random() < 0.45) {
+        // 事業部局（総務・官房以外）の先頭課に現場庶務係を1つ配置してハイブリッド構造にする
+        const lineDepts = children.filter((d) => !/官房|総務|管理|経営/.test(d.name));
+        if (lineDepts.length > 0) {
+          const pickedDept = lineDepts[Math.floor(Math.random() * lineDepts.length)];
+          const firstDiv = pickedDept.children && pickedDept.children[0];
+          if (firstDiv && firstDiv.children) {
+            firstDiv.children.push({
+              name: style === 'team' ? '部局庶務班' : '部局庶務経理係',
+              unitType: style === 'team' ? '班' : '係',
+              quota: 4,
+              domains: ['general_affairs']
+            });
+          }
+        }
+      }
+    }
+
     return {
-      name: specNode.name,
+      name: nodeName,
       unitType: specNode.unitType,
-      children: (specNode.children || []).map((ch) => expandTreeWithNamingStyle(ch, style))
+      quota: specNode.quota,
+      domains: (specNode.domains || []).slice(),
+      children
     };
   }
 
@@ -1438,6 +1562,8 @@
     GIVEN_NAME_POOLS,
     OFFICE_ADDRESSES,
     WELFARE_POLICIES,
+    ORG_NAME_POOLS,
+    pickRandomOrgName,
     expandTreeWithNamingStyle,
     ORG_TEMPLATES,
     EVENTS,

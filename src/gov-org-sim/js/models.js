@@ -625,7 +625,10 @@
   }
 
   // 組織生成（管理職を課・部・局へ厳格配置、係には係長以下のみ4〜6名配置！公会計予算スケール対応！）
-  function createOrganization(state, template, aiControlled, namingStyle) {
+  function createOrganization(state, template, aiControlled, namingStyle, options) {
+    options = options || {};
+    const doRandomize = options.randomize !== false;
+    const initOrgName = doRandomize && Data.pickRandomOrgName ? Data.pickRandomOrgName(template.tier) : template.name;
     const presetKey = template.positionPreset || 'local';
     const basePositions = (Data.DEFAULT_POSITIONS_BY_TIER[presetKey] || Data.DEFAULT_POSITIONS_BY_TIER.local).map((p) =>
       Object.assign({}, p)
@@ -637,7 +640,7 @@
       tier: template.tier,
       tierLabel: template.tierLabel,
       icon: template.icon,
-      name: template.name,
+      name: initOrgName,
       subtitle: template.subtitle,
       desc: template.desc,
       namingStyle: namingStyle || 'functional',
@@ -648,7 +651,9 @@
         autoStaffAssign: true,
         autoAnnualRecruit: true,
         autoPromote: true,
-        autoQuotaTune: false
+        autoQuotaTune: false,
+        autoFiscalHire: false,
+        fiscalTriggerPct: 88
       },
       // 政策予算配分スライダー（歳入に対する事業費目標配分%：Point 7）
       budgetPolicy: {
@@ -656,12 +661,14 @@
         welfareMedPct: isShowa ? 22 : 29, // 社会保障・医療・子育て扶助費
         industryDxPct: isShowa ? 19 : 19 // 産業振興・環境・DX推進事業費
       },
-      // 行革ポイント（組織改編リソース）と定期機構改革予約キュー
-      reorgPoints: 60,
-      reorgPointsCap: 120,
+      // 行革ポイント（組織改編リソース）と定期機構改革予約キュー（定例改編は減額適用）
+      reorgPoints: 80,
+      reorgPointsCap: 150,
       reorgSchedule: 'april', // 'april'（毎年4月1日） | 'april_october'（4月・10月1日）
       pendingReorgs: [],
-      lastMonthlyReorgGain: { total: 8, base: 5, trustBonus: 2, adminBonus: 1, fiscalMod: 0 },
+      lastMonthlyReorgGain: { total: 10, base: 7, trustBonus: 2, adminBonus: 1, fiscalMod: 0 },
+      // 会計年度任用職員（繁忙期・定員外人員）
+      fiscalStaff: [],
       rootUnitId: null,
       units: [],
       abolishedUnits: [],
@@ -706,7 +713,8 @@
     };
 
     sortPositions(org);
-    const expandedTree = Data.expandTreeWithNamingStyle(template.treeSpec, org.namingStyle);
+    const expandedTree = Data.expandTreeWithNamingStyle(template.treeSpec, org.namingStyle, { randomize: doRandomize });
+    expandedTree.name = org.name;
     org.rootUnitId = buildInitialUnits(state, org, expandedTree, null);
 
     // 厳格な階層別ポスト配置！
@@ -1017,11 +1025,21 @@
     unitA.quota = quotaA;
     unitA.domains = domainsA;
 
+    let targetParentBId = placeUnderA ? unitA.id : unitA.parentId;
+    let movedParentName = '';
+    if (params.parentIdB) {
+      const candidateParent = getUnitById(org, params.parentIdB);
+      if (candidateParent && candidateParent.id !== params.plannedIdB) {
+        targetParentBId = candidateParent.id;
+        if (candidateParent.id !== unitA.parentId) movedParentName = candidateParent.name;
+      }
+    }
+
     const metaB = Data.getUnitTypeMeta(unitTypeB);
     const unitB = {
       id: params.plannedIdB || nextId(state, 'u'),
       name: nameB,
-      parentId: placeUnderA ? unitA.id : unitA.parentId,
+      parentId: targetParentBId,
       unitType: unitTypeB,
       overheadTier: metaB.overheadTier || 'small',
       quota: quotaB,
@@ -1032,7 +1050,7 @@
         {
           dateStr: formatYearMonth(state.date),
           type: 'split',
-          text: `旧「${oldName}」（設置:${unitA.foundedDate}）からの分割独立により発足（定員:${quotaB}名）${cleanMemo ? ' ― ' + cleanMemo : ''}`
+          text: `旧「${oldName}」（設置:${unitA.foundedDate}）からの分割独立により${movedParentName ? `「${movedParentName}」傘下へ` : ''}発足（定員:${quotaB}名）${cleanMemo ? ' ― ' + cleanMemo : ''}`
         }
       ]
     };
@@ -1664,8 +1682,9 @@
   // ====== 行革ポイント（改編Pt）＆ 4月定期機構改革（予約一斉発令） ======
 
   function ensureOrgReorgState(org) {
-    if (typeof org.reorgPoints !== 'number' || isNaN(org.reorgPoints)) org.reorgPoints = 60;
-    if (typeof org.reorgPointsCap !== 'number' || isNaN(org.reorgPointsCap)) org.reorgPointsCap = 120;
+    if (typeof org.reorgPoints !== 'number' || isNaN(org.reorgPoints)) org.reorgPoints = 80;
+    if (typeof org.reorgPointsCap !== 'number' || isNaN(org.reorgPointsCap) || org.reorgPointsCap < 150) org.reorgPointsCap = 150;
+    if (!Array.isArray(org.fiscalStaff)) org.fiscalStaff = [];
     if (!org.reorgSchedule) org.reorgSchedule = 'april';
     if (!Array.isArray(org.pendingReorgs)) org.pendingReorgs = [];
     if (!org.lastMonthlyReorgGain) {
@@ -1793,18 +1812,19 @@
     return res;
   }
 
+  // 定例機構改革（4月・10月）の大幅減額コスト（臨時即時発令時は +100% 割増）
   function calcReorgCost(org, opType, params) {
     params = params || {};
     if (opType === 'create') {
       const unitType = String(params.customUnitType || params.unitType || '係').trim();
       const tier = Data.getUnitTypeMeta(unitType).overheadTier || 'small';
-      if (tier === 'large') return 20;
-      if (tier === 'medium') return 15;
-      return 10;
+      if (tier === 'large') return 10;
+      if (tier === 'medium') return 7;
+      return 4;
     }
     if (opType === 'edit') {
       const unit = getUnitById(org, params.unitId);
-      if (!unit) return 5;
+      if (!unit) return 2;
       const nameChanged = params.name !== undefined && String(params.name).trim() !== unit.name;
       const typeVal = String(params.customUnitType || params.unitType || unit.unitType).trim();
       const typeChanged = unit.parentId !== null && typeVal !== unit.unitType;
@@ -1812,18 +1832,22 @@
       const oldDom = (unit.domains || []).slice().sort().join(',');
       const newDom = Array.isArray(params.domains) ? params.domains.slice().sort().join(',') : oldDom;
       const domChanged = unit.parentId !== null && oldDom !== newDom;
-      if (!nameChanged && !typeChanged && !quotaChanged && !domChanged) return 2; // 事務分掌メモ追記のみ
-      return 5;
+      if (!nameChanged && !typeChanged && !quotaChanged && !domChanged) return 1; // 事務分掌メモ追記のみ
+      return 2;
     }
-    if (opType === 'split') return 12;
-    if (opType === 'move') return 8;
-    if (opType === 'merge') return 10;
-    if (opType === 'abolish') return 6;
+    if (opType === 'split') {
+      const unitA = getUnitById(org, params.unitId);
+      const movedOther = params.parentIdB && unitA && params.parentIdB !== unitA.parentId && params.parentIdB !== unitA.id;
+      return movedOther ? 6 : 5;
+    }
+    if (opType === 'move') return 3;
+    if (opType === 'merge') return 4;
+    if (opType === 'abolish') return 2;
     if (opType === 'bulk') {
       const est = estimateBulkAffectedCount(org, params);
-      return clamp(12 + Math.ceil(est * 0.4), 14, 35);
+      return clamp(6 + Math.ceil(est * 0.2), 7, 18);
     }
-    return 8;
+    return 4;
   }
 
   function queueReorgPlanAction(state, org, opType, params) {
@@ -1895,9 +1919,18 @@
       const quotaB = clamp(parseInt(params.quotaB, 10) >= 0 ? parseInt(params.quotaB, 10) : Math.max(2, Math.floor((unitA.quota || 5) / 2)), 0, 50);
       const plannedIdB = nextId(state, 'u');
       params.plannedIdB = plannedIdB;
+      let parentBId = params.placeUnderA ? unitA.id : unitA.parentId;
+      let parentBNote = '';
+      if (params.parentIdB) {
+        const pB = getProjectedUnitById(org, params.parentIdB);
+        if (!pB) return { ok: false, error: 'B側の設置先（移管先）部署が見つかりません。' };
+        if (getProjectedUnitDepth(org, pB.id) >= 8) return { ok: false, error: '移管先の階層が深すぎます（最大8階層まで）。' };
+        parentBId = pB.id;
+        if (pB.id !== unitA.parentId) parentBNote = `（B→「${pB.name}${pB.isPlanned ? '(予定)' : ''}」傘下）`;
+      }
       createdUnits.push({
         id: plannedIdB,
-        parentId: params.placeUnderA ? unitA.id : unitA.parentId,
+        parentId: parentBId,
         name: nameB,
         unitType: unitTypeB,
         overheadTier: metaB.overheadTier || 'small',
@@ -1906,7 +1939,7 @@
       });
       targetUnitId = unitA.id;
       targetUnitName = unitA.name;
-      summary = `✂️ 2分割：「${unitA.name}」→「${nameA}」＆「${nameB}」`;
+      summary = `✂️ 2分割：「${unitA.name}」→「${nameA}」＆「${nameB}」${parentBNote}`;
     } else if (opType === 'move') {
       const unit = getUnitById(org, params.unitId);
       const newParent = getProjectedUnitById(org, params.newParentId);
@@ -2039,7 +2072,7 @@
 
     const isScheduledDay = isScheduledReorgDay(state.date, org);
     const totalBaseCost = plans.reduce((acc, p) => acc + (p.cost || 0), 0);
-    const extraCost = triggerMode === 'emergency' && !isScheduledDay ? Math.ceil(totalBaseCost * 0.5) : 0;
+    const extraCost = triggerMode === 'emergency' && !isScheduledDay ? totalBaseCost : 0;
 
     if (extraCost > 0 && org.reorgPoints < extraCost) {
       return {
@@ -2136,6 +2169,387 @@
     return { ok: true, executed, skipped, refunded, extraCost, summaryLines };
   }
 
+  // ====== v0.7 多様な部署名自動生成（AI・提案・新規係用：重複ゼロ保証） ======
+  const DOMAIN_NAME_STEMS = {
+    civil_reg: ['総合窓口', '住民記録', '戸籍交付', 'マイナンバー支援', '証明発行', '市民サービス', '届出審査'],
+    tax_rev: ['課税調査', '収納整理', '資産評価', '納税相談', '徴収推進', '税制企画', '債権管理'],
+    budget_fin: ['財政企画', '予算調整', '決算審査', '公有資産', '行革推進', '基金運用', '事業評価'],
+    hr_labor: ['人事企画', '任用給与', '職員育成', '労務安全', '人材活用', '組織定員', '福利厚生'],
+    legal_audit: ['法制審査', '例規調整', '文書公開', '行政監察', 'コンプラ推進', '不服審査', '監査支援'],
+    disaster: ['危機管理', '防災計画', '応急対策', '避難支援', '広域応援', '減災推進', '消防連携'],
+    infra_urban: ['道路保全', '街路整備', '橋梁維持', '都市計画', '建築指導', '河川治水', '上下水道整備'],
+    env_sanitation: ['環境保全', '脱炭素推進', '資源循環', '廃棄物対策', '公害監視', '清掃指導', '自然共生'],
+    health_infect: ['感染症対策', '疫学監視', '予防接種', '地域保健', '健康増進', '検診推進', '衛生管理'],
+    medical_hosp: ['地域医療', '病院支援', '救急医療', '医師確保', '医療連携', '周産期支援', '看護確保'],
+    elder_welfare: ['高齢支援', '介護認定', '地域包括', '認知症支援', '障害福祉', '生活援護', '福祉施設指導'],
+    child_edu: ['こども企画', '保育支援', '子育て相談', '就学支援', '学校施設', '児童家庭', '青少育成'],
+    industry_tour: ['産業振興', '企業誘致', '創業支援', '観光推進', '商業活性', '中小金融', '地域ブランド'],
+    agri_region: ['農政企画', '農村整備', '林業水産', '移住定住', '地域おこし', '鳥獣対策', '地産地消'],
+    pr_citizen: ['広報企画', '広聴相談', '市民協働', '情報発信', '地域交流', '報道連絡', '住民対話'],
+    digital_dx: ['行政DX', 'システム標準化', 'オンライン推進', '情報保全', 'データ活用', '業務改革BPR', 'クラウド基盤'],
+    general_affairs: ['庶務集中', '契約入札', '出納経理', '管財調達', '庁舎管理', '文書出納', '事業庶務']
+  };
+
+  function generateUniqueUnitName(org, domainId, unitType) {
+    const suffix = String(unitType || '係').trim() || '係';
+    const existing = {};
+    getProjectedUnits(org).forEach((u) => {
+      existing[u.name] = true;
+    });
+    const stems = (DOMAIN_NAME_STEMS[domainId] || ['行政企画', '業務推進', '総合調整', '実務担当']).slice();
+    for (let i = stems.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = stems[i];
+      stems[i] = stems[j];
+      stems[j] = tmp;
+    }
+    const variants = ['', '推進', '支援', '調整', '企画', '管理'];
+    for (let v = 0; v < variants.length; v++) {
+      for (let i = 0; i < stems.length; i++) {
+        const stem = stems[i];
+        const vPart = variants[v] && stem.indexOf(variants[v]) === -1 ? variants[v] : '';
+        const cand = `${stem}${vPart}${suffix}`;
+        if (!existing[cand]) return cand;
+      }
+    }
+    const base = stems[0] || (Data.DOMAIN_MAP[domainId] ? Data.DOMAIN_MAP[domainId].shortName : '業務');
+    for (let n = 2; n <= 30; n++) {
+      const cand = `${base}第${n}${suffix}`;
+      if (!existing[cand]) return cand;
+    }
+    return `${base}特命${suffix}`;
+  }
+
+  // ====== v0.7 会計年度任用職員（繁忙期・定員外人員 ＆ 自動任用） ======
+  function ensureFiscalStaffState(org) {
+    if (!Array.isArray(org.fiscalStaff)) org.fiscalStaff = [];
+    if (!org.automation) org.automation = { autoStaffAssign: true, autoAnnualRecruit: true, autoPromote: true, autoQuotaTune: false };
+    if (typeof org.automation.autoFiscalHire !== 'boolean') org.automation.autoFiscalHire = false;
+    if (typeof org.automation.fiscalTriggerPct !== 'number') org.automation.fiscalTriggerPct = 88;
+  }
+
+  function getFiscalStaffCap(org) {
+    const base = org.initialStaffCount || (org.staff && org.staff.length) || 100;
+    return Math.max(15, Math.round(base * 0.25));
+  }
+
+  function getFiscalStaffMonthlyWage(org) {
+    const unitScale = org.personnelBudgetUnitScale || 45;
+    const salaryRatio = ((org.hrPolicy && org.hrPolicy.salaryIndex) || 100) / 100;
+    return Math.max(10, Math.round(unitScale * 0.55 * salaryRatio));
+  }
+
+  function getFiscalStaffCountByDomain(org, domainId) {
+    ensureFiscalStaffState(org);
+    let cnt = 0;
+    for (let i = 0; i < org.fiscalStaff.length; i++) {
+      if (!domainId || org.fiscalStaff[i].domainId === domainId) cnt++;
+    }
+    return cnt;
+  }
+
+  function hireFiscalStaffAction(state, org, domainId, count, reason) {
+    ensureFiscalStaffState(org);
+    const dom = Data.DOMAIN_MAP[domainId];
+    if (!dom) return { ok: false, error: '対象分野が見つかりません。' };
+    const n = clamp(parseInt(count, 10) || 1, 1, 20);
+    const cap = getFiscalStaffCap(org);
+    const avail = cap - org.fiscalStaff.length;
+    if (avail <= 0) {
+      return { ok: false, error: `会計年度任用職員の上限（${cap}名）に達しています。` };
+    }
+    const actual = Math.min(n, avail);
+    const wage = getFiscalStaffMonthlyWage(org);
+    const hireFee = Math.round(wage * 0.4 * actual);
+    const endYear = state.date.month >= 4 ? state.date.year + 1 : state.date.year;
+
+    for (let i = 0; i < actual; i++) {
+      org.fiscalStaff.push({
+        id: nextId(state, 'fs'),
+        domainId,
+        hiredDate: formatYearMonth(state.date),
+        termEndYear: endYear,
+        reason: reason || '繁忙期対応'
+      });
+    }
+    org.finance.fund -= hireFee;
+    if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
+    return { ok: true, count: actual, hireFee, wage, domainName: dom.shortName };
+  }
+
+  function releaseFiscalStaffAction(state, org, domainId, count) {
+    ensureFiscalStaffState(org);
+    const n = clamp(parseInt(count, 10) || 1, 1, 50);
+    let removed = 0;
+    const kept = [];
+    for (let i = 0; i < org.fiscalStaff.length; i++) {
+      const f = org.fiscalStaff[i];
+      if ((!domainId || f.domainId === domainId) && removed < n) {
+        removed++;
+      } else {
+        kept.push(f);
+      }
+    }
+    if (removed === 0) return { ok: false, error: '解除対象の会計年度任用職員がいません。' };
+    org.fiscalStaff = kept;
+    if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
+    return { ok: true, removed };
+  }
+
+  function runAutoFiscalStaff(state, org, isEventTrigger) {
+    ensureFiscalStaffState(org);
+    if (!org.automation.autoFiscalHire) return { hired: 0, released: 0 };
+    if (org.finance && org.finance.fund < 0) return { hired: 0, released: 0 };
+
+    const triggerPct = clamp(org.automation.fiscalTriggerPct || 88, 65, 100);
+    let hired = 0;
+    let released = 0;
+
+    const shortageList = Data.DOMAINS.map((d) => ({
+      d,
+      st: org.domainStats && org.domainStats[d.id]
+    }))
+      .filter((x) => x.st && x.st.fulfillment < triggerPct && !x.st.budgetConstrained)
+      .sort((a, b) => a.st.fulfillment - b.st.fulfillment);
+
+    for (let i = 0; i < shortageList.length && i < 4; i++) {
+      const item = shortageList[i];
+      const gapPct = triggerPct - item.st.fulfillment;
+      const want = isEventTrigger ? clamp(Math.ceil(gapPct / 10), 1, 4) : clamp(Math.ceil(gapPct / 12), 1, 3);
+      const r = hireFiscalStaffAction(state, org, item.d.id, want, isEventTrigger ? '時事繁忙の自動任用' : '月次自動任用');
+      if (r.ok) hired += r.count;
+    }
+
+    if (!isEventTrigger && org.fiscalStaff.length > 0) {
+      Data.DOMAINS.forEach((d) => {
+        const st = org.domainStats && org.domainStats[d.id];
+        const curCnt = getFiscalStaffCountByDomain(org, d.id);
+        if (curCnt > 0 && st && st.fulfillment >= 108 && !(st.eventAddPct > 0)) {
+          const r = releaseFiscalStaffAction(state, org, d.id, Math.min(curCnt, 2));
+          if (r.ok) released += r.removed;
+        }
+      });
+    }
+
+    return { hired, released };
+  }
+
+  function expireFiscalStaffOnAprilFirst(state, org) {
+    ensureFiscalStaffState(org);
+    const expired = org.fiscalStaff.length;
+    if (expired === 0) return 0;
+    org.fiscalStaff = [];
+    addHistory(state, org, {
+      category: 'hr',
+      subType: 'fiscal_expire',
+      title: `【年度末 任期満了】会計年度任用職員 ${expired}名が任期満了`,
+      detail: org.automation.autoFiscalHire ? '自動任用ONのため、新年度も繁忙分野は再任用されます。' : '必要に応じて繁忙分野へ新規任用してください。'
+    });
+    return expired;
+  }
+
+  // ====== v0.7 現状診断 ＆ 改編案の自動提案エンジン ======
+  function generateReorgProposals(state, org) {
+    ensureOrgReorgState(org);
+    ensureFiscalStaffState(org);
+    const proposals = [];
+    const seenKey = {};
+    const styleUnitType = org.namingStyle === 'team' ? '班' : '係';
+
+    const pushProp = (item) => {
+      if (seenKey[item.key] || proposals.length >= 8) return;
+      seenKey[item.key] = true;
+      proposals.push(item);
+    };
+
+    const findBestParentForDomain = (domainId) => {
+      const sameDom = org.units.find((u) => u.parentId && u.domains && u.domains.indexOf(domainId) !== -1);
+      if (sameDom && sameDom.parentId) {
+        const par = getUnitById(org, sameDom.parentId);
+        if (par) return par;
+      }
+      if (domainId === 'general_affairs') {
+        const central = getChildrenUnits(org, org.rootUnitId).find((u) => /官房|総務|管理|経営/.test(u.name));
+        if (central) {
+          const ch = getChildrenUnits(org, central.id)[0];
+          return ch || central;
+        }
+      }
+      const firstDept = getChildrenUnits(org, org.rootUnitId)[0];
+      return firstDept || getUnitById(org, org.rootUnitId);
+    };
+
+    Data.DOMAINS.forEach((d) => {
+      const st = org.domainStats && org.domainStats[d.id];
+      if (!st || st.assignedUnits > 0) return;
+      const par = findBestParentForDomain(d.id);
+      const name = generateUniqueUnitName(org, d.id, styleUnitType);
+      const params = { parentId: par.id, unitType: styleUnitType, name, quota: 5, domains: [d.id], memo: `提案採用：「${d.shortName}」担当不在の解消` };
+      pushProp({
+        key: `zero_${d.id}`,
+        priority: 'critical',
+        badge: '🚨 緊急',
+        title: `「${par.name}」の下に「${name}」を新設`,
+        reason: `「${d.name}」の担当係が0件で業務が止まっています。`,
+        actionType: 'queue_reorg',
+        opType: 'create',
+        params,
+        cost: calcReorgCost(org, 'create', params)
+      });
+    });
+
+    org.units.forEach((u) => {
+      if (!u.parentId || !isOperationalUnit(org, u)) return;
+      const agg = getUnitAggregate(org, u.id);
+      if (agg.directHeadcount >= 8) {
+        const baseClean = u.name.replace(/(係|班|課|室)$/, '');
+        const params = {
+          unitId: u.id,
+          nameA: `${baseClean}第一${u.unitType}`,
+          nameB: `${baseClean}第二${u.unitType}`,
+          unitTypeA: u.unitType,
+          unitTypeB: u.unitType,
+          quotaA: Math.ceil(agg.directHeadcount / 2),
+          quotaB: Math.floor(agg.directHeadcount / 2),
+          domainsA: (u.domains || []).slice(),
+          domainsB: (u.domains || []).slice(),
+          memo: '提案採用：過密ロスの解消'
+        };
+        pushProp({
+          key: `overcrowd_${u.id}`,
+          priority: 'warn',
+          badge: '⚠️ 過密解消',
+          title: `「${u.name}」（${agg.directHeadcount}名）を2分割`,
+          reason: '1係8名以上で過密効率ロスが発生中。分割すると適正規模へ回復します。',
+          actionType: 'queue_reorg',
+          opType: 'split',
+          params,
+          cost: calcReorgCost(org, 'split', params)
+        });
+      }
+    });
+
+    org.units.forEach((u) => {
+      if (!u.parentId || !u.domains || u.domains.length < 3) return;
+      const half = Math.ceil(u.domains.length / 2);
+      const domA = u.domains.slice(0, half);
+      const domB = u.domains.slice(half);
+      const nameB = generateUniqueUnitName(org, domB[0], u.unitType);
+      const params = {
+        unitId: u.id,
+        nameA: u.name,
+        nameB,
+        unitTypeA: u.unitType,
+        unitTypeB: u.unitType,
+        quotaA: Math.max(3, Math.ceil((u.quota || 6) / 2)),
+        quotaB: Math.max(3, Math.floor((u.quota || 6) / 2)),
+        domainsA: domA,
+        domainsB: domB,
+        memo: '提案採用：多業務兼務ロスの解消'
+      };
+      pushProp({
+        key: `multi_${u.id}`,
+        priority: 'warn',
+        badge: '⚠️ 専任化',
+        title: `「${u.name}」から「${nameB}」を分離`,
+        reason: `${u.domains.length}業務兼務による効率低下（-16%〜）を専任化で改善します。`,
+        actionType: 'queue_reorg',
+        opType: 'split',
+        params,
+        cost: calcReorgCost(org, 'split', params)
+      });
+    });
+
+    const gaSt = org.domainStats && org.domainStats.general_affairs;
+    if (gaSt && gaSt.fulfillment < 92) {
+      const par = findBestParentForDomain('general_affairs');
+      const name = generateUniqueUnitName(org, 'general_affairs', styleUnitType);
+      const params = { parentId: par.id, unitType: styleUnitType, name, quota: 5, domains: ['general_affairs'], memo: '提案採用：庶務ボトルネック解消' };
+      pushProp({
+        key: 'ga_shortage',
+        priority: 'critical',
+        badge: '🚨 庶務強化',
+        title: `「${par.name}」の下に「${name}」を新設（集中効率+18%）`,
+        reason: `庶務・契約・経理が充足${gaSt.fulfillment}%で全庁の執行が滞っています。`,
+        actionType: 'queue_reorg',
+        opType: 'create',
+        params,
+        cost: calcReorgCost(org, 'create', params)
+      });
+    }
+
+    const shortages = Data.DOMAINS.map((d) => ({ d, st: org.domainStats && org.domainStats[d.id] }))
+      .filter((x) => x.st && x.st.fulfillment < 84)
+      .sort((a, b) => a.st.fulfillment - b.st.fulfillment);
+
+    shortages.slice(0, 3).forEach(({ d, st }) => {
+      if (st.budgetConstrained) {
+        pushProp({
+          key: `bud_${d.id}`,
+          priority: 'critical',
+          badge: '💸 予算不足',
+          title: `議会で「${d.shortName}」向け事業予算を増額（または細目移管）`,
+          reason: `職員は足りていますが事業予算上限（資金充足${Math.round((st.fundingRatio || 0) * 100)}%）で頭打ちです。`,
+          actionType: 'open_parliament',
+          domainId: d.id,
+          cost: 0
+        });
+      } else if (st.eventAddPct > 0) {
+        pushProp({
+          key: `fisc_${d.id}`,
+          priority: 'warn',
+          badge: '🕒 繁忙応援',
+          title: `「${d.shortName}」へ会計年度任用職員を3名任用（定員外・0Pt）`,
+          reason: `時事イベント（+${st.eventAddPct}%）による一時的繁忙には、行革Pt不要の会計年度任用が効果的です。`,
+          actionType: 'hire_fiscal',
+          domainId: d.id,
+          count: 3,
+          cost: 0
+        });
+      } else {
+        const par = findBestParentForDomain(d.id);
+        const name = generateUniqueUnitName(org, d.id, styleUnitType);
+        const params = { parentId: par.id, unitType: styleUnitType, name, quota: 5, domains: [d.id], memo: `提案採用：「${d.shortName}」慢性不足の解消` };
+        pushProp({
+          key: `short_${d.id}`,
+          priority: st.fulfillment < 72 ? 'critical' : 'warn',
+          badge: st.fulfillment < 72 ? '🚨 増設推奨' : '⚠️ 体制強化',
+          title: `「${par.name}」の下に「${name}」を新設`,
+          reason: `「${d.name}」が充足${st.fulfillment}%と慢性不足（残務${Math.round(st.backlog || 0)}）。`,
+          actionType: 'queue_reorg',
+          opType: 'create',
+          params,
+          cost: calcReorgCost(org, 'create', params)
+        });
+      }
+    });
+
+    const surpluses = Data.DOMAINS.map((d) => ({ d, st: org.domainStats && org.domainStats[d.id] }))
+      .filter((x) => x.st && x.st.fulfillment >= 135 && x.st.assignedUnits >= 2)
+      .sort((a, b) => b.st.fulfillment - a.st.fulfillment);
+
+    if (surpluses.length > 0) {
+      const top = surpluses[0];
+      const u = org.units.find((x) => x.domains && x.domains.length === 1 && x.domains[0] === top.d.id && (x.quota || 0) >= 5);
+      if (u) {
+        const params = { unitId: u.id, name: u.name, unitType: u.unitType, quota: u.quota - 1, domains: u.domains.slice(), memo: '提案採用：余剰分野の定員スリム化' };
+        pushProp({
+          key: `slim_${u.id}`,
+          priority: 'tip',
+          badge: '💡 スリム化',
+          title: `「${u.name}」の定員を ${u.quota}→${u.quota - 1}名 へ縮減`,
+          reason: `「${top.d.shortName}」が充足${top.st.fulfillment}%と余剰。人員を不足分野へ回せます。`,
+          actionType: 'queue_reorg',
+          opType: 'edit',
+          params,
+          cost: calcReorgCost(org, 'edit', params)
+        });
+      }
+    }
+
+    return proposals;
+  }
+
   GovSim.Models = {
     nextId,
     pick,
@@ -2185,6 +2599,16 @@
     cancelReorgPlanAction,
     clearPendingReorgsAction,
     executePendingReorgsAction,
+    generateUniqueUnitName,
+    ensureFiscalStaffState,
+    getFiscalStaffCap,
+    getFiscalStaffMonthlyWage,
+    getFiscalStaffCountByDomain,
+    hireFiscalStaffAction,
+    releaseFiscalStaffAction,
+    runAutoFiscalStaff,
+    expireFiscalStaffOnAprilFirst,
+    generateReorgProposals,
     isGradeCompatibleWithUnit,
     scoreStaffForUnit,
     transferStaffAction,

@@ -77,7 +77,7 @@
     { id: 'industry_dx', key: 'industryDxPct', label: '産業・環境・DX費', icon: '💻', basePct: 19 }
   ];
 
-  const LOBBY_COST = 6;
+  const LOBBY_COST = 4;
 
   function clamp(v, lo, hi) {
     return Math.max(lo, Math.min(hi, v));

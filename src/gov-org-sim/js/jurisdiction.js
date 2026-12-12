@@ -39,108 +39,174 @@
   const A = 'agency';
 
   // [分野ID, 庁内業務の業務量, [ [細目ID, 名称, 初期所掌, 所掌可能範囲, 業務量w, 権限power], ... ] ]
+  // 17分野 × 7〜8細目（計130細目：旧IDをすべて維持しつつ国・県・市・公社の実務分担を細分化）
   const RAW_SUBS = [
-    ['civil_reg', 0.2, [
-      ['cr_system', '戸籍・住民台帳制度', M, [M, P], 0.45, 3],
-      ['cr_passport', '旅券（パスポート）発給', P, [P, C], 0.45, 2],
-      ['cr_window', '住民票・戸籍届出窓口', C, [C, A], 0.7, 1],
-      ['cr_mynumber', 'マイナンバーカード交付', C, [M, C, A], 0.5, 1]
+    ['civil_reg', 0.18, [
+      ['cr_system', '戸籍・住民台帳制度', M, [M, P], 0.25, 3],
+      ['cr_nationality', '国籍・帰化・在外戸籍調整', M, [M, P], 0.2, 3],
+      ['cr_passport', '旅券（パスポート）発給', P, [P, C], 0.28, 2],
+      ['cr_resident_net', '県域住基ネット運用・本人確認支援', P, [M, P, C], 0.18, 2],
+      ['cr_window', '住民票・戸籍届出窓口', C, [C, A], 0.4, 1],
+      ['cr_mynumber', 'マイナンバーカード交付', C, [M, C, A], 0.3, 1],
+      ['cr_seal_cert', '印鑑登録・埋火葬許可・住居表示', C, [C, A], 0.28, 1],
+      ['cr_branch_desk', '出張所・サービスコーナー窓口運営', A, [C, A], 0.24, 1]
     ]],
-    ['tax_rev', 0.4, [
-      ['tx_national', '国税・地方交付税算定', M, [M, P], 0.75, 5],
-      ['tx_pref', '県税（自動車税等）賦課徴収', P, [P, C], 0.7, 3],
-      ['tx_muni', '市町村税賦課・滞納整理', C, [P, C, A], 0.75, 3],
-      ['tx_fee', '使用料・料金徴収代行', A, [C, A], 0.2, 1]
+    ['tax_rev', 0.35, [
+      ['tx_national', '国税・地方交付税算定', M, [M, P], 0.42, 5],
+      ['tx_local_tax_law', '地方税制企画・非課税特例審査', M, [M, P], 0.32, 4],
+      ['tx_pref', '県税（自動車税・事業税）賦課徴収', P, [P, C], 0.4, 3],
+      ['tx_pref_delinq', '広域滞納整理・県税犯則調査', P, [P, C], 0.3, 3],
+      ['tx_muni', '市町村税（住民税）賦課・滞納整理', C, [P, C, A], 0.42, 3],
+      ['tx_fixed_asset', '固定資産評価・土地家屋台帳管理', C, [P, C], 0.34, 3],
+      ['tx_fee', '使用料・手数料の徴収代行', A, [C, A], 0.16, 1],
+      ['tx_callcenter', '納税コールセンター・口座振替受付', A, [C, A], 0.12, 1]
     ]],
-    ['budget_fin', 0.8, [
-      ['bf_localfin', '地方財政計画・地方債許可', M, [M, P], 0.6, 5],
-      ['bf_subsidy', '市町村財政支援・補助金審査', P, [M, P], 0.25, 4],
-      ['bf_facility', '公共施設マネジメント', C, [P, C, A], 0.2, 1],
-      ['bf_trust', '基金・資産運用受託', A, [P, C, A], 0.15, 1]
+    ['budget_fin', 0.72, [
+      ['bf_localfin', '地方財政計画・地方債許可', M, [M, P], 0.34, 5],
+      ['bf_national_grant', '国庫補助・交付金配分査定', M, [M, P], 0.28, 5],
+      ['bf_subsidy', '市町村財政支援・県補助金審査', P, [M, P], 0.18, 4],
+      ['bf_pref_debt', '県債発行・公営企業財務指導', P, [M, P], 0.14, 3],
+      ['bf_facility', '公共施設マネジメント・長寿命化', C, [P, C, A], 0.16, 2],
+      ['bf_ppp', 'PPP/PFI・指定管理者制度運用', C, [P, C, A], 0.14, 2],
+      ['bf_trust', '基金・公有資産運用受託', A, [P, C, A], 0.14, 1]
     ]],
-    ['hr_labor', 0.9, [
-      ['hr_standard', '公務員制度・定員給与基準', M, [M, P], 0.25, 4],
-      ['hr_labor_office', '労働相談・職業訓練', P, [M, P, C], 0.1, 2],
-      ['hr_employment', '就労支援・シルバー人材', C, [P, C, A], 0.1, 1],
-      ['hr_dispatch', '職員派遣・研修受託', A, [P, C, A], 0.05, 1]
+    ['hr_labor', 0.82, [
+      ['hr_standard', '公務員制度・定員給与基準', M, [M, P], 0.18, 4],
+      ['hr_pension', '共済年金・国家公務員倫理制度', M, [M, P], 0.12, 3],
+      ['hr_labor_office', '労働相談・職業訓練校運営', P, [M, P, C], 0.12, 2],
+      ['hr_personnel_comm', '人事委員会・公平審査・給与勧告', P, [P, C], 0.1, 3],
+      ['hr_employment', '地域就労支援・シルバー人材連携', C, [P, C, A], 0.1, 1],
+      ['hr_health_safety', '職員安全衛生・メンタルケア推進', C, [P, C, A], 0.08, 1],
+      ['hr_dispatch', '研修センター・職員派遣受託', A, [P, C, A], 0.1, 1]
     ]],
-    ['legal_audit', 0.7, [
-      ['la_legislation', '法令立案・解釈', M, [M, P], 0.75, 5],
-      ['la_appeal', '行政不服審査・市町村指導監督', P, [M, P], 0.3, 4],
-      ['la_bylaw', '例規整備・公文書管理', C, [P, C], 0.2, 1],
-      ['la_compliance', '受託事業の監査・コンプラ', A, [C, A], 0.1, 1]
+    ['legal_audit', 0.62, [
+      ['la_legislation', '法律案立案・法令解釈通知', M, [M, P], 0.42, 5],
+      ['la_eval', '行政評価・独立行政法人監督', M, [M, P], 0.32, 4],
+      ['la_appeal', '行政不服審査・市町村指導監督', P, [M, P], 0.2, 4],
+      ['la_election_comm', '選挙管理・政治資金収支監視', P, [M, P, C], 0.16, 3],
+      ['la_bylaw', '例規整備・議会提出議案審査', C, [P, C], 0.14, 2],
+      ['la_info_open', '情報公開・個人情報保護審査', C, [P, C, A], 0.14, 2],
+      ['la_compliance', '受託事業の内部監査・コンプラ', A, [C, A], 0.14, 1]
     ]],
-    ['disaster', 0.25, [
-      ['ds_national', '国家防災計画・広域応援調整', M, [M, P], 1.05, 5],
-      ['ds_river', '河川砂防・広域災害対策', P, [M, P, C], 1.0, 4],
-      ['ds_shelter', '避難所運営・消防団', C, [P, C, A], 0.85, 2],
-      ['ds_stockpile', '防災施設・備蓄倉庫の運営', A, [P, C, A], 0.7, 1]
+    ['disaster', 0.2, [
+      ['ds_national', '国家防災計画・広域応援調整', M, [M, P], 0.56, 5],
+      ['ds_civil_protect', '国民保護・緊急警報(Jアラート)運用', M, [M, P], 0.48, 5],
+      ['ds_river', '河川砂防・広域災害対策本部', P, [M, P, C], 0.54, 4],
+      ['ds_fire_coord', '広域消防応援・防災ヘリ運航', P, [M, P, C], 0.46, 4],
+      ['ds_shelter', '避難所運営・常備消防・消防団', C, [P, C, A], 0.48, 2],
+      ['ds_hazard_map', 'ハザードマップ・罹災証明発行', C, [P, C, A], 0.38, 2],
+      ['ds_stockpile', '防災備蓄倉庫・物資拠点の運営', A, [P, C, A], 0.42, 1],
+      ['ds_drill_center', '防災体験施設・地域訓練支援', A, [C, A], 0.28, 1]
     ]],
-    ['infra_urban', 0.15, [
-      ['iu_national_road', '国道・一級河川整備', M, [M, P], 0.95, 5],
-      ['iu_city_plan', '県道・都市計画決定', P, [M, P, C], 1.1, 4],
-      ['iu_local_road', '市道・上下水道・建築確認', C, [P, C, A], 1.0, 3],
-      ['iu_housing', '公営住宅・公園の管理運営', A, [P, C, A], 1.2, 1]
+    ['infra_urban', 0.12, [
+      ['iu_national_road', '直轄国道・一級河川整備', M, [M, P], 0.52, 5],
+      ['iu_port_rail', '港湾・空港・幹線鉄道計画', M, [M, P], 0.44, 5],
+      ['iu_city_plan', '県道・広域都市計画決定', P, [M, P, C], 0.58, 4],
+      ['iu_land_permit', '開発許可・盛土規制・県営住宅', P, [M, P, C], 0.52, 4],
+      ['iu_local_road', '市道・橋梁保全・建築確認', C, [P, C, A], 0.52, 3],
+      ['iu_waterworks', '上下水道整備・給水管理', C, [P, C, A], 0.48, 3],
+      ['iu_housing', '公営住宅・都市公園の管理運営', A, [P, C, A], 0.65, 1],
+      ['iu_redevelop', '市街地再開発・区画整理事業受託', A, [P, C, A], 0.52, 2]
     ]],
-    ['env_sanitation', 0.15, [
-      ['es_standard', '環境基準・温暖化対策', M, [M, P], 0.8, 4],
-      ['es_industrial', '産業廃棄物・公害規制', P, [M, P, C], 0.95, 4],
-      ['es_garbage', 'ごみ収集・一般廃棄物', C, [C, A], 1.1, 2],
-      ['es_plant', '清掃工場・斎場の運営', A, [C, A], 0.85, 1]
+    ['env_sanitation', 0.12, [
+      ['es_standard', '環境基準・脱炭素ロードマップ', M, [M, P], 0.44, 4],
+      ['es_nature_park', '国立公園・生物多様性保全', M, [M, P], 0.36, 4],
+      ['es_industrial', '産業廃棄物許可・工場公害規制', P, [M, P, C], 0.52, 4],
+      ['es_water_air', '大気水質常時監視・土壌汚染指導', P, [M, P, C], 0.44, 3],
+      ['es_garbage', '家庭ごみ収集・一般廃棄物処理', C, [C, A], 0.6, 2],
+      ['es_recycle', '資源回収・フードロス・ゼロカーボン', C, [P, C, A], 0.48, 2],
+      ['es_plant', '清掃工場・最終処分場の運営', A, [C, A], 0.48, 1],
+      ['es_crematorium', '斎場・公営霊園の管理運営', A, [C, A], 0.36, 1]
     ]],
-    ['health_infect', 0.15, [
-      ['hi_crisis', '感染症危機管理・検疫', M, [M, P], 1.1, 5],
-      ['hi_hc_center', '保健所・感染症調査', P, [M, P, C], 1.1, 4],
-      ['hi_vaccine', '予防接種・健康診断', C, [P, C, A], 1.0, 2],
-      ['hi_checkup', '検診センター運営', A, [C, A], 1.2, 1]
+    ['health_infect', 0.12, [
+      ['hi_crisis', '感染症危機管理・水際検疫', M, [M, P], 0.58, 5],
+      ['hi_pharma', 'ワクチン承認・医薬品供給確保', M, [M, P], 0.52, 5],
+      ['hi_hc_center', '保健所・感染症疫学調査', P, [M, P, C], 0.6, 4],
+      ['hi_food_hygiene', '食品衛生営業許可・生活衛生監視', P, [M, P, C], 0.5, 3],
+      ['hi_vaccine', '定期予防接種・集団接種会場運営', C, [P, C, A], 0.54, 2],
+      ['hi_maternal', '母子保健・特定健診・がん検診', C, [P, C, A], 0.46, 2],
+      ['hi_checkup', '総合検診センター・衛生検査所運営', A, [C, A], 0.68, 1],
+      ['hi_health_promo', '健康づくり施設・栄養相談受託', A, [C, A], 0.5, 1]
     ]],
     ['medical_hosp', 0.1, [
-      ['mh_insurance', '診療報酬・医療保険制度', M, [M, P], 1.1, 5],
-      ['mh_plan', '医療計画・病床規制', P, [M, P], 1.2, 5],
-      ['mh_emergency', '救急・休日診療所', C, [P, C, A], 0.9, 2],
-      ['mh_hospital', '公立病院運営', A, [P, C, A], 1.45, 2]
+      ['mh_insurance', '診療報酬改定・医療保険制度', M, [M, P], 0.58, 5],
+      ['mh_doctor_policy', '医師偏在対策・高度医療拠点指定', M, [M, P], 0.52, 5],
+      ['mh_plan', '地域医療構想・病床規制', P, [M, P], 0.65, 5],
+      ['mh_ems_net', '三次救急・周産期医療ネットワーク', P, [M, P, C], 0.55, 4],
+      ['mh_emergency', '夜間休日診療所・初期救急体制', C, [P, C, A], 0.48, 2],
+      ['mh_home_med', '在宅医療連携・かかりつけ医支援', C, [P, C, A], 0.42, 2],
+      ['mh_hospital', '公立総合病院の経営・診療運営', A, [P, C, A], 0.85, 2],
+      ['mh_clinic_net', 'へき地診療所・訪問看護拠点運営', A, [P, C, A], 0.58, 1]
     ]],
     ['elder_welfare', 0.1, [
-      ['ew_system', '介護保険・障害福祉制度', M, [M, P], 0.95, 4],
-      ['ew_guidance', '生活保護・施設指導監督', P, [M, P, C], 0.95, 4],
-      ['ew_care_cert', '介護認定・障害者支援', C, [P, C, A], 1.2, 2],
-      ['ew_facility', '福祉施設・デイサービス運営', A, [C, A], 1.1, 1]
+      ['ew_system', '介護保険・障害者総合支援制度', M, [M, P], 0.5, 4],
+      ['ew_livelihood_std', '生活保護基準・社会福祉法人制度', M, [M, P], 0.45, 4],
+      ['ew_guidance', '介護施設指定・指導監査', P, [M, P, C], 0.52, 4],
+      ['ew_care_worker', '介護人材確保・広域福祉計画', P, [M, P, C], 0.43, 3],
+      ['ew_care_cert', '要介護認定・地域包括支援センター', C, [P, C, A], 0.65, 2],
+      ['ew_livelihood', '生活保護ケースワーク・障害者給付', C, [P, C], 0.55, 2],
+      ['ew_facility', '特養・デイサービス施設の運営', A, [C, A], 0.62, 1],
+      ['ew_dementia_care', '認知症カフェ・配食見守り受託', A, [C, A], 0.48, 1]
     ]],
     ['child_edu', 0.1, [
-      ['ce_policy', '子ども政策・教育制度', M, [M, P], 0.9, 4],
-      ['ce_consult', '児童相談所・教員人事', P, [M, P, C], 0.9, 4],
-      ['ce_school', '保育所・小中学校運営', C, [P, C, A], 1.2, 2],
-      ['ce_support', '子育て支援施設運営', A, [C, A], 0.65, 1]
+      ['ce_policy', 'こども政策・学習指導要領', M, [M, P], 0.48, 4],
+      ['ce_univ_aid', '高等教育無償化・児童手当制度', M, [M, P], 0.42, 4],
+      ['ce_consult', '児童相談所・虐待一時保護', P, [M, P, C], 0.48, 4],
+      ['ce_teacher_hr', '県立高校・公立教員人事配置', P, [M, P, C], 0.44, 4],
+      ['ce_school', '公立小中学校・給食・就学援助', C, [P, C, A], 0.62, 2],
+      ['ce_nursery', '保育所入所調整・認定こども園支援', C, [P, C, A], 0.58, 2],
+      ['ce_support', '児童館・子育て支援拠点の運営', A, [C, A], 0.36, 1],
+      ['ce_afterschool', '放課後児童クラブ・図書館運営受託', A, [C, A], 0.3, 1]
     ]],
     ['industry_tour', 0.1, [
-      ['it_policy', '産業政策・通商', M, [M, P], 0.95, 5],
-      ['it_invest', '企業誘致・中小企業融資', P, [M, P, C], 1.15, 4],
-      ['it_local', '商店街・地域観光振興', C, [P, C, A], 0.85, 2],
-      ['it_facility', '観光施設・コンベンション運営', A, [P, C, A], 1.2, 1]
+      ['it_policy', '産業競争力・通商・エネルギー政策', M, [M, P], 0.5, 5],
+      ['it_startup', 'スタートアップ・先端技術補助金', M, [M, P], 0.45, 4],
+      ['it_invest', '企業誘致・工業団地・中小企業融資', P, [M, P, C], 0.62, 4],
+      ['it_inbound', '広域DMO・インバウンド観光戦略', P, [M, P, C], 0.53, 3],
+      ['it_local', '商店街振興・創業相談・地域商品券', C, [P, C, A], 0.46, 2],
+      ['it_event_tour', '祭り・観光案内・フィルムコミッション', C, [P, C, A], 0.4, 2],
+      ['it_facility', 'コンベンション・展示場運営', A, [P, C, A], 0.65, 1],
+      ['it_incubator', '創業インキュベーション・物産館運営', A, [C, A], 0.52, 1]
     ]],
     ['agri_region', 0.1, [
-      ['ag_policy', '農政・食料安全保障', M, [M, P], 0.85, 5],
-      ['ag_permit', '農地転用許可・林業水産', P, [M, P, C], 1.15, 4],
-      ['ag_revital', '地域おこし・移住定住', C, [P, C, A], 0.8, 2],
-      ['ag_market', '直売所・地域交流施設運営', A, [C, A], 0.7, 1]
+      ['ag_policy', '食料安全保障・農政基本計画', M, [M, P], 0.46, 5],
+      ['ag_forestry_nat', '国有林野・水産資源管理枠', M, [M, P], 0.4, 4],
+      ['ag_permit', '農地転用許可・農業改良普及', P, [M, P, C], 0.62, 4],
+      ['ag_land_improve', '土地改良事業・漁港林道整備', P, [M, P, C], 0.52, 3],
+      ['ag_revital', '移住定住・地域おこし協力隊', C, [P, C, A], 0.44, 2],
+      ['ag_wildlife', '有害鳥獣対策・耕作放棄地再生', C, [P, C, A], 0.36, 2],
+      ['ag_market', '道の駅・農産物直売所の運営', A, [C, A], 0.4, 1],
+      ['ag_brand', '地場産品ブランド化・交流施設運営', A, [C, A], 0.32, 1]
     ]],
-    ['pr_citizen', 0.55, [
-      ['pr_national', '国民向け政策広報', M, [M, P], 0.35, 2],
-      ['pr_pref', '県政広報・広域観光PR', P, [P, C], 0.4, 2],
-      ['pr_community', '市民協働・自治会支援', C, [P, C, A], 0.6, 2],
-      ['pr_service', '施設利用者サービス', A, [C, A], 0.3, 1]
+    ['pr_citizen', 0.5, [
+      ['pr_national', '政府広報・世論調査・白書編纂', M, [M, P], 0.2, 2],
+      ['pr_petition', '国会請願・パブリックコメント統括', M, [M, P], 0.16, 2],
+      ['pr_pref', '県政広報・記者クラブ・広域PR', P, [P, C], 0.22, 2],
+      ['pr_consumer', '消費生活センター・県民相談窓口', P, [P, C, A], 0.2, 2],
+      ['pr_community', '市民協働・町内会自治会支援', C, [P, C, A], 0.32, 2],
+      ['pr_paper_sns', '市報発行・公式SNS・市長への手紙', C, [P, C, A], 0.28, 1],
+      ['pr_service', '文化ホール・市民会館の利用者対応', A, [C, A], 0.2, 1],
+      ['pr_volunteer', '市民活動センター・ボランティア仲介', A, [C, A], 0.14, 1]
     ]],
-    ['digital_dx', 0.55, [
-      ['dx_standard', '自治体システム標準化・マイナ基盤', M, [M, P], 0.75, 5],
-      ['dx_pref_net', '県域ネットワーク・市町村DX支援', P, [M, P, C], 0.5, 3],
-      ['dx_online', '行政手続オンライン化', C, [P, C, A], 0.5, 2],
-      ['dx_facility', '施設予約・公社DX', A, [C, A], 0.7, 1]
+    ['digital_dx', 0.48, [
+      ['dx_standard', '自治体システム標準化・ガバクラ基盤', M, [M, P], 0.42, 5],
+      ['dx_cyber', '政府CSIRT・重要インフラ防衛基準', M, [M, P], 0.34, 5],
+      ['dx_pref_net', '県域LGWAN・市町村共同調達支援', P, [M, P, C], 0.28, 3],
+      ['dx_opendata', '広域オープンデータ・GIS整備', P, [M, P, C], 0.24, 3],
+      ['dx_online', '行政手続オンライン化・書かない窓口', C, [P, C, A], 0.28, 2],
+      ['dx_ai_rpa', '庁内RPA・生成AI導入・BPR推進', C, [P, C, A], 0.24, 2],
+      ['dx_facility', '施設予約システム・キャッシュレス運用', A, [C, A], 0.38, 1],
+      ['dx_helpdesk', '庁内ヘルプデスク・デジタル相談員', A, [C, A], 0.32, 1]
     ]],
-    ['general_affairs', 0.65, [
-      ['ga_gov_procure', '政府調達・官庁営繕基準', M, [M, P], 0.45, 3],
-      ['ga_pref_bid', '県有契約・入札監視事務', P, [M, P, C], 0.4, 2],
-      ['ga_muni_shared', '庶務集中・庁舎契約出納', C, [P, C, A], 0.4, 2],
-      ['ga_agency_procure', '施設備品調達・出納受託', A, [C, A], 0.3, 1]
+    ['general_affairs', 0.55, [
+      ['ga_gov_procure', '政府調達・官庁営繕基準', M, [M, P], 0.26, 3],
+      ['ga_archive_nat', '国立公文書館・庁舎管理基準', M, [M, P], 0.2, 3],
+      ['ga_pref_bid', '県有工事入札・業者格付監視', P, [M, P, C], 0.24, 2],
+      ['ga_pref_acct', '県出納審査・公有財産台帳管理', P, [M, P, C], 0.2, 2],
+      ['ga_muni_shared', '庶務集中管理・旅費給与出納', C, [P, C, A], 0.24, 2],
+      ['ga_muni_contract', '市発注契約検査・庁舎車両管理', C, [P, C, A], 0.2, 2],
+      ['ga_agency_procure', '施設備品一括調達・出納受託', A, [C, A], 0.18, 1],
+      ['ga_mail_supply', '文書収受・印刷消耗品管理受託', A, [C, A], 0.14, 1]
     ]]
   ];
 
@@ -282,7 +348,7 @@
     });
     const power = computePower(state, org);
     const basePower = typeof org.basePower === 'number' ? org.basePower : power;
-    const powerMult = clamp(1 + (power - basePower) * 0.004, 0.92, 1.1);
+    const powerMult = clamp(1 + (power - basePower) * 0.0022, 0.92, 1.1);
 
     // 上位機関との関係（補助金の付きやすさ）
     let relSum = 0;
@@ -387,7 +453,7 @@
     const fromCost = subMonthlyCost(fromOrg, sub);
     const toCost = subMonthlyCost(toOrg, sub);
     const grantAmount = funded ? Math.min(fromCost, Math.round(toCost * 1.5)) : 0;
-    const cost = 8 + sub.power;
+    const cost = 4 + sub.power;
     const canForce = proposerHigher && score < 50;
 
     return {
@@ -408,7 +474,7 @@
       toCost,
       grantAmount,
       cost,
-      forceCost: cost + 10,
+      forceCost: cost + 6,
       powerDelta: giving ? -sub.power : sub.power
     };
   }

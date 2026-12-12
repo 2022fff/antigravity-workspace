@@ -59,6 +59,7 @@
         o.domainStats.general_affairs = { demand: 40, capacity: 40, fulfillment: 100, backlog: 0, assignedUnits: 0 };
       }
       if (Parliament) Parliament.ensureParliamentState(parsed, o);
+      Models.ensureFiscalStaffState(o);
     });
     return parsed;
   }
@@ -628,15 +629,30 @@
         target.classList.add('selected');
         return;
       }
+      if (action === 'roll-random-org-name') {
+        const box = document.getElementById('newgame-form-box');
+        const tier = box ? box.getAttribute('data-sel-tier') : 'municipality';
+        const inp = document.getElementById('ng-custom-name');
+        if (inp && Data.pickRandomOrgName) {
+          let nextName = Data.pickRandomOrgName(tier);
+          for (let tries = 0; tries < 5 && nextName === inp.value; tries++) {
+            nextName = Data.pickRandomOrgName(tier);
+          }
+          inp.value = nextName;
+        }
+        return;
+      }
       if (action === 'start-newgame-confirm') {
         const box = document.getElementById('newgame-form-box');
         const customInput = document.getElementById('ng-custom-name');
+        const randChk = document.getElementById('ng-randomize-chk');
         const config = {
           gameMode: box ? box.getAttribute('data-sel-mode') : 'single_ai',
           selectedTier: box ? box.getAttribute('data-sel-tier') : 'municipality',
           namingStyle: box ? box.getAttribute('data-sel-style') : 'functional',
           startYear: box ? parseInt(box.getAttribute('data-sel-year'), 10) : 2025,
           difficulty: box ? box.getAttribute('data-sel-difficulty') || 'normal' : 'normal',
+          randomizeStart: randChk ? Boolean(randChk.checked) : true,
           customOrgName: customInput ? customInput.value : ''
         };
         app.setSpeed(0);
@@ -706,6 +722,7 @@
         // 組織図操作
         case 'select-unit':
           UI.uiState.selectedUnitId = target.getAttribute('data-unit-id');
+          UI.uiState.pickedSplitParentBId = null;
           UI.uiState.windows.forEach((w) => {
             if (w.type === 'org' || w.type === 'reorg') UI.renderSingleWindow(app, w, false);
           });
@@ -762,7 +779,7 @@
           UI.uiState.reorgTab = 'create';
           UI.openWindow(app, 'reorg');
           const nameInp = document.getElementById('reorg-create-name');
-          if (nameInp && d) nameInp.value = `${d.shortName}対策係`;
+          if (nameInp && d) nameInp.value = Models.generateUniqueUnitName ? Models.generateUniqueUnitName(org, dId, org.namingStyle === 'team' ? '班' : '係') : `${d.shortName}推進係`;
           const chk = document.querySelector(`input[name="reorg-create-domain"][value="${dId}"]`);
           if (chk) chk.checked = true;
           break;
@@ -965,12 +982,72 @@
             if (w.type === 'reorg') UI.renderSingleWindow(app, w, false);
           });
           break;
+        case 'pick-split-parent-b':
+          UI.uiState.pickedSplitParentBId = target.getAttribute('data-unit-id');
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'reorg') UI.renderSingleWindow(app, w, false);
+          });
+          break;
         case 'pick-merge-target':
           UI.uiState.pickedMergeTargetId = target.getAttribute('data-unit-id');
           UI.uiState.windows.forEach((w) => {
             if (w.type === 'reorg') UI.renderSingleWindow(app, w, false);
           });
           break;
+        case 'apply-reorg-proposal': {
+          const idx = parseInt(target.getAttribute('data-prop-idx'), 10);
+          const props = Models.generateReorgProposals ? Models.generateReorgProposals(app.state, org) : [];
+          const pr = props[idx];
+          if (!pr) break;
+          if (pr.actionType === 'open_parliament') {
+            UI.openWindow(app, 'parliament');
+            break;
+          }
+          if (pr.actionType === 'hire_fiscal') {
+            const r = Models.hireFiscalStaffAction(app.state, org, pr.domainId, pr.count || 3, '現状提案から任用');
+            if (!r.ok) return UI.showToast('任用エラー', r.error, 'warn');
+            UI.renderAll(app, false);
+            UI.showToast('🕒 会計年度任用職員を任用', `「${r.domainName}」へ定員外 ${r.count}名を即日配置しました（0Pt）。`, 'info');
+            break;
+          }
+          const res = Models.queueReorgPlanAction(app.state, org, pr.opType, pr.params);
+          if (!res.ok) return UI.showToast('提案採用エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('💡 提案を改編案に登録', `${res.plan.summary}（−${res.cost}Pt確保）`, 'info');
+          break;
+        }
+        case 'hire-fiscal-staff': {
+          const dId = target.getAttribute('data-domain-id');
+          const cnt = parseInt(target.getAttribute('data-count'), 10) || 1;
+          const res = Models.hireFiscalStaffAction(app.state, org, dId, cnt, '手動繁忙任用');
+          if (!res.ok) return UI.showToast('会計年度任用エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('🕒 会計年度任用職員を任用', `「${res.domainName}」へ定員外 ${res.count}名を配置しました（月額 ${Data.formatMoney(res.wage * res.count)}・3月末満了）。`, 'info');
+          break;
+        }
+        case 'release-fiscal-staff': {
+          const dId = target.getAttribute('data-domain-id');
+          const cnt = parseInt(target.getAttribute('data-count'), 10) || 1;
+          const res = Models.releaseFiscalStaffAction(app.state, org, dId, cnt);
+          if (!res.ok) return UI.showToast('解除エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('🕒 会計年度任用を解除', `${res.removed}名の任用を終了しました。`, 'info');
+          break;
+        }
+        case 'adj-fiscal-trigger': {
+          Models.ensureFiscalStaffState(org);
+          const delta = parseInt(target.getAttribute('data-delta'), 10) || 0;
+          org.automation.fiscalTriggerPct = Models.clamp((org.automation.fiscalTriggerPct || 88) + delta, 65, 100);
+          UI.renderAll(app, false);
+          break;
+        }
+        case 'set-juris-cat': {
+          UI.uiState.jurisCatFilter = target.getAttribute('data-cat') || 'all';
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'juris') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        }
 
         case 'exec-edit-unit': {
           const uId = UI.uiState.selectedUnitId;
@@ -1024,10 +1101,12 @@
             quotaB: parseInt(document.getElementById('split-quota-b').value, 10),
             domainsB: getCheckedValues('split-dom-b'),
             moveChildUnitIds: getCheckedValues('split-move-child'),
-            placeUnderA: document.getElementById('split-place-under-a').checked,
+            parentIdB: UI.uiState.pickedSplitParentBId || undefined,
+            placeUnderA: UI.uiState.pickedSplitParentBId === uId,
             memo: document.getElementById('split-memo').value
           });
           if (!res.ok) return UI.showToast('分割案登録エラー', res.error, 'warn');
+          UI.uiState.pickedSplitParentBId = null;
           const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
           UI.renderAll(app, false);
           UI.showToast('2分割案を登録', `${res.plan.summary}（-${res.cost}Pt確保・${nextInfo.shortLabel}一斉発令）`, 'info');
@@ -1312,6 +1391,13 @@
           if (w.type === 'org') UI.renderSingleWindow(app, w, false);
         });
         const el = document.getElementById('org-tree-search');
+        if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} }
+      } else if (e.target.id === 'juris-search-input') {
+        UI.uiState.jurisSearch = e.target.value;
+        UI.uiState.windows.forEach((w) => {
+          if (w.type === 'juris') UI.renderSingleWindow(app, w, false);
+        });
+        const el = document.getElementById('juris-search-input');
         if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} }
       } else if (e.target.id === 'ledger-search-input') {
         UI.uiState.ledgerSearch = e.target.value;
