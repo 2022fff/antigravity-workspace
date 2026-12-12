@@ -11,6 +11,8 @@
 
   function migrateLoadedState(parsed) {
     if (!parsed || !Array.isArray(parsed.organizations) || !parsed.date) return null;
+    if (!parsed.settings) parsed.settings = { pauseOnEvent: true };
+    if (typeof parsed.daysSinceLastEventResolved !== 'number') parsed.daysSinceLastEventResolved = 0;
     parsed.organizations.forEach((org) => {
       const tpl = Data.ORG_TEMPLATES.find((t) => t.tier === org.tier) || Data.ORG_TEMPLATES[2];
       if (!org.positions || org.positions.length === 0) {
@@ -34,6 +36,7 @@
         });
         org.personnelBudgetUnitScale = rawUnits > 0 ? (org.annualBudgetManYen / 12) * 0.162 / rawUnits : 45;
       }
+      Models.ensureOrgReorgState(org);
       org.units.forEach((u) => {
         if (!u.unitType) u.unitType = u.parentId === null ? '本省・本庁' : u.domains && u.domains.length > 0 ? '係' : '課';
         if (!u.overheadTier) u.overheadTier = u.parentId === null ? 'root' : Data.getUnitTypeMeta(u.unitType).overheadTier;
@@ -76,9 +79,13 @@
       const notes = Sim.stepDay(this.state);
 
       let shouldPause = false;
+      let hasMajorNote = false;
       notes.forEach((n) => {
         UI.showToast(n.title, n.body, n.severity || (n.type === 'era' ? 'warn' : 'info'));
         if (n.autoPause) shouldPause = true;
+        if (n.type === 'event' || n.type === 'resolved' || n.type === 'reorg' || n.type === 'era' || n.type === 'annual') {
+          hasMajorNote = true;
+        }
       });
       if (shouldPause && this.speed > 0) this.setSpeed(0);
 
@@ -86,7 +93,7 @@
         this.saveToStorage(true);
         if (this.hasLocalDiskApi) this.saveToDiskSlot('autosave', true);
       }
-      UI.renderAll(this, true);
+      UI.renderAll(this, !hasMajorNote);
     },
 
     advanceDays(days) {
@@ -741,7 +748,7 @@
           break;
         }
 
-        // 改編・一括改編
+        // 改編・一括改編（行革ポイント消費 ＆ 4月定期機構改革への予約登録）
         case 'set-reorg-tab':
           UI.uiState.reorgTab = target.getAttribute('data-tab');
           UI.uiState.windows.forEach((w) => {
@@ -754,6 +761,53 @@
             if (w.type === 'bulk') UI.renderSingleWindow(app, w, false);
           });
           break;
+        case 'set-reorg-schedule': {
+          Models.ensureOrgReorgState(org);
+          const sched = target.getAttribute('data-schedule');
+          org.reorgSchedule = sched === 'april_october' ? 'april_october' : 'april';
+          UI.renderAll(app, false);
+          UI.showToast(
+            '定期改編サイクルを変更',
+            org.reorgSchedule === 'april_october' ? '毎年4月1日・10月1日（年2回）に定期一斉発令します。' : '毎年4月1日（年1回・標準）に定期一斉発令します。',
+            'info'
+          );
+          break;
+        }
+        case 'cancel-reorg-plan': {
+          const planId = target.getAttribute('data-plan-id');
+          const res = Models.cancelReorgPlanAction(app.state, org, planId);
+          if (!res.ok) return UI.showToast('取消エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('改編案を取り消し', `${res.removed.summary} を取り消し、${res.removed.cost}Pt を返還しました。`, 'info');
+          break;
+        }
+        case 'clear-reorg-plans': {
+          const res = Models.clearPendingReorgsAction(app.state, org);
+          UI.renderAll(app, false);
+          UI.showToast('改編案を全取消', `${res.count}件の改編案を取り消し、計 ${res.refunded}Pt を返還しました。`, 'info');
+          break;
+        }
+        case 'exec-pending-reorgs': {
+          const res = Models.executePendingReorgsAction(app.state, org, 'emergency');
+          if (!res.ok) return UI.showToast('発令エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast(
+            `機構改革 一斉発令完了（${res.executed}件）`,
+            res.extraCost > 0
+              ? `臨時議会特例（追加 ${res.extraCost}Pt）により ${res.executed}件の組織改編を即時断行しました。`
+              : `定期発令日のため追加コスト0で ${res.executed}件の組織改編を一斉発令しました。`,
+            'info'
+          );
+          break;
+        }
+        case 'select-demand-domain': {
+          const dId = target.getAttribute('data-domain-id');
+          UI.uiState.selectedDemandDomainId = dId || null;
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'demand') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        }
         case 'exec-bulk-reorg': {
           const scopeUnitId = document.getElementById('bulk-scope-select').value;
           const mode = UI.uiState.bulkMode;
@@ -770,10 +824,11 @@
           } else {
             params.quotaDelta = parseInt(document.getElementById('bulk-quota-delta').value, 10);
           }
-          const res = Models.bulkReorgAction(app.state, org, params);
-          if (!res.ok) return UI.showToast('一括改編エラー', res.error, 'warn');
+          const res = Models.queueReorgPlanAction(app.state, org, 'bulk', params);
+          if (!res.ok) return UI.showToast('改編案登録エラー', res.error, 'warn');
+          const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
           UI.renderAll(app, false);
-          UI.showToast('一括組織改編を実行しました！', `計 ${res.changedCount} 部署を一括改編し、改編史に記録しました。`, 'info');
+          UI.showToast('一括改編案を登録', `${res.plan.summary}（-${res.cost}Pt確保・次回 ${nextInfo.shortLabel} に一斉発令）`, 'info');
           break;
         }
         case 'vtp-set-dept':
@@ -803,22 +858,23 @@
           const quotaEl = document.getElementById('reorg-edit-quota');
           const dutiesEl = document.getElementById('reorg-edit-duties');
           const memo = document.getElementById('reorg-edit-memo').value;
-          const params = { name, memo, customDutiesText: dutiesEl ? dutiesEl.value : undefined };
+          const params = { unitId: uId, name, memo, customDutiesText: dutiesEl ? dutiesEl.value : undefined };
           if (typeEl) {
             params.unitType = typeEl.value;
             params.customUnitType = customTypeEl ? customTypeEl.value : '';
             params.quota = parseInt(quotaEl.value, 10);
             params.domains = getCheckedValues('reorg-edit-domain');
           }
-          const res = Models.updateUnitAction(app.state, org, uId, params);
-          if (!res.ok) return UI.showToast('改編エラー', res.error, 'warn');
+          const res = Models.queueReorgPlanAction(app.state, org, 'edit', params);
+          if (!res.ok) return UI.showToast('改編案登録エラー', res.error, 'warn');
+          const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
           UI.renderAll(app, false);
-          UI.showToast('編成変更を決裁', `「${res.unit.name}」の編成・分掌を更新しました。`, 'info');
+          UI.showToast('改編案を登録', `${res.plan.summary}（-${res.cost}Pt確保・${nextInfo.shortLabel}一斉発令）`, 'info');
           break;
         }
         case 'exec-create-unit': {
           const parentId = UI.uiState.selectedUnitId || org.rootUnitId;
-          const res = Models.createUnitAction(app.state, org, {
+          const res = Models.queueReorgPlanAction(app.state, org, 'create', {
             parentId,
             unitType: document.getElementById('reorg-create-type').value,
             customUnitType: document.getElementById('reorg-create-custom-type').value,
@@ -827,16 +883,16 @@
             domains: getCheckedValues('reorg-create-domain'),
             memo: document.getElementById('reorg-create-memo').value
           });
-          if (!res.ok) return UI.showToast('新設エラー', res.error, 'warn');
-          UI.uiState.selectedUnitId = res.unit.id;
-          UI.uiState.reorgTab = 'edit';
+          if (!res.ok) return UI.showToast('新設案登録エラー', res.error, 'warn');
+          const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
           UI.renderAll(app, false);
-          UI.showToast('新部署を設置', `「${res.unit.name}」（${res.unit.unitType}）を発足させました。`, 'info');
+          UI.showToast('新設案を登録', `${res.plan.summary}（-${res.cost}Pt確保・${nextInfo.shortLabel}一斉発令）`, 'info');
           break;
         }
         case 'exec-split-unit': {
           const uId = UI.uiState.selectedUnitId;
-          const res = Models.splitUnitAction(app.state, org, uId, {
+          const res = Models.queueReorgPlanAction(app.state, org, 'split', {
+            unitId: uId,
             nameA: document.getElementById('split-name-a').value,
             unitTypeA: document.getElementById('split-type-a').value,
             quotaA: parseInt(document.getElementById('split-quota-a').value, 10),
@@ -849,43 +905,48 @@
             placeUnderA: document.getElementById('split-place-under-a').checked,
             memo: document.getElementById('split-memo').value
           });
-          if (!res.ok) return UI.showToast('分割エラー', res.error, 'warn');
-          UI.uiState.selectedUnitId = res.unitB.id;
-          UI.uiState.reorgTab = 'edit';
+          if (!res.ok) return UI.showToast('分割案登録エラー', res.error, 'warn');
+          const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
           UI.renderAll(app, false);
-          UI.showToast('組織分割を実行', `「${res.unitA.name}」と「${res.unitB.name}」へ分割しました！`, 'info');
+          UI.showToast('2分割案を登録', `${res.plan.summary}（-${res.cost}Pt確保・${nextInfo.shortLabel}一斉発令）`, 'info');
           break;
         }
         case 'exec-move-unit': {
-          const res = Models.moveUnitAction(app.state, org, UI.uiState.selectedUnitId, UI.uiState.pickedMoveParentId, document.getElementById('reorg-move-memo').value);
-          if (!res.ok) return UI.showToast('移管エラー', res.error, 'warn');
+          const res = Models.queueReorgPlanAction(app.state, org, 'move', {
+            unitId: UI.uiState.selectedUnitId,
+            newParentId: UI.uiState.pickedMoveParentId,
+            memo: document.getElementById('reorg-move-memo').value
+          });
+          if (!res.ok) return UI.showToast('移管案登録エラー', res.error, 'warn');
+          const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
           UI.renderAll(app, false);
-          UI.showToast('部署移管を完了', '新しい上位組織へ移管しました。', 'info');
+          UI.showToast('移管案を登録', `${res.plan.summary}（-${res.cost}Pt確保・${nextInfo.shortLabel}一斉発令）`, 'info');
           break;
         }
         case 'exec-merge-unit': {
-          const res = Models.mergeUnitsAction(
-            app.state,
-            org,
-            UI.uiState.selectedUnitId,
-            UI.uiState.pickedMergeTargetId,
-            document.getElementById('reorg-merge-name').value,
-            document.getElementById('reorg-merge-type').value,
-            document.getElementById('reorg-merge-memo').value
-          );
-          if (!res.ok) return UI.showToast('統合エラー', res.error, 'warn');
+          const res = Models.queueReorgPlanAction(app.state, org, 'merge', {
+            keepUnitId: UI.uiState.selectedUnitId,
+            absorbUnitId: UI.uiState.pickedMergeTargetId,
+            newName: document.getElementById('reorg-merge-name').value,
+            newUnitType: document.getElementById('reorg-merge-type').value,
+            memo: document.getElementById('reorg-merge-memo').value
+          });
+          if (!res.ok) return UI.showToast('統合案登録エラー', res.error, 'warn');
           UI.uiState.pickedMergeTargetId = null;
+          const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
           UI.renderAll(app, false);
-          UI.showToast('統合完了', `「${res.unit.name}」へ統合しました。`, 'info');
+          UI.showToast('統合案を登録', `${res.plan.summary}（-${res.cost}Pt確保・${nextInfo.shortLabel}一斉発令）`, 'info');
           break;
         }
         case 'exec-abolish-unit': {
-          const res = Models.abolishUnitAction(app.state, org, UI.uiState.selectedUnitId, document.getElementById('reorg-abolish-memo').value);
-          if (!res.ok) return UI.showToast('廃止エラー', res.error, 'warn');
-          UI.uiState.selectedUnitId = org.rootUnitId;
-          UI.uiState.reorgTab = 'edit';
+          const res = Models.queueReorgPlanAction(app.state, org, 'abolish', {
+            unitId: UI.uiState.selectedUnitId,
+            memo: document.getElementById('reorg-abolish-memo').value
+          });
+          if (!res.ok) return UI.showToast('廃止案登録エラー', res.error, 'warn');
+          const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
           UI.renderAll(app, false);
-          UI.showToast('部署廃止完了', `旧所属職員 ${res.releasedStaff}名を再配置対象へ移しました。`, 'info');
+          UI.showToast('廃止案を登録', `${res.plan.summary}（-${res.cost}Pt確保・${nextInfo.shortLabel}一斉発令）`, 'info');
           break;
         }
 
@@ -1156,12 +1217,24 @@
         UI.closeContextMenu();
         return;
       }
-      if (e.code !== 'Space') return;
+      if (!app.state || e.ctrlKey || e.altKey || e.metaKey) return;
       const tag = (e.target && e.target.tagName) || '';
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
-      e.preventDefault();
-      if (app.speed > 0) app.setSpeed(0);
-      else app.setSpeed(app.lastSpeedBeforePause || 1);
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (e.code === 'Space') {
+        if (tag === 'BUTTON') return;
+        e.preventDefault();
+        if (app.speed > 0) app.setSpeed(0);
+        else app.setSpeed(app.lastSpeedBeforePause || 1);
+      } else if (e.key === '0') {
+        app.setSpeed(0);
+      } else if (e.key === '1') {
+        app.setSpeed(1);
+      } else if (e.key === '2') {
+        app.setSpeed(2);
+      } else if (e.key === '3' || e.key === '4') {
+        app.setSpeed(4);
+      }
     });
   }
 

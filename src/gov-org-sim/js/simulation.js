@@ -292,6 +292,7 @@
     const demands = {};
     const targetDemands = {};
     const eventMetaByDomain = {};
+    const demandBreakdowns = {};
     const activeEventPhases = (state.activeEvents || []).map((ev) => ({
       ev,
       phaseInfo: getEventPhaseInfo(ev)
@@ -303,6 +304,7 @@
       let eventAdd = 0;
       let dominantTrend = '';
       let dominantAdd = 0;
+      const eventDetails = [];
 
       activeEventPhases.forEach(({ ev, phaseInfo }) => {
         if (ev.multipliers && ev.multipliers[d.id]) {
@@ -313,6 +315,13 @@
           }
           const add = Math.max(0, (peakMult - 1) * phaseInfo.intensity);
           eventAdd += add;
+          eventDetails.push({
+            title: ev.title,
+            curPct: Math.round(add * 100),
+            peakPct: Math.round(Math.max(0, peakMult - 1) * 100),
+            phaseLabel: phaseInfo.phaseLabel,
+            trendArrow: phaseInfo.trendArrow
+          });
           if (add > dominantAdd) {
             dominantAdd = add;
             dominantTrend = phaseInfo.trendArrow;
@@ -355,6 +364,21 @@
         eventAddPct: Math.round(cappedAdd * 100),
         eventTrend: cappedAdd >= 0.01 ? dominantTrend : ''
       };
+
+      demandBreakdowns[d.id] = {
+        baseDemand: d.baseDemand,
+        tierWeight: Math.round(tierWeight * 100) / 100,
+        eraName: era.name,
+        eraMult: Math.round(eraMult * 100) / 100,
+        organicGrowth: Math.round(organicGrowth * 1000) / 1000,
+        demandScale: Math.round(dScale * 100) / 100,
+        eventMult: Math.round(eventMult * 100) / 100,
+        eventAddPct: Math.round(cappedAdd * 100),
+        eventDetails,
+        spillover: Math.round(spillover * 100) / 100,
+        targetDemand: target,
+        currentDemand: demands[d.id]
+      };
     });
 
     const middleUnits = org.units.filter((u) => u.parentId !== null && (childrenMap[u.id] || []).length > 0);
@@ -392,9 +416,21 @@
     });
 
     const capacities = {};
+    const capacityUnitContribs = {};
     Data.DOMAINS.forEach((d) => {
       capacities[d.id] = 0;
+      capacityUnitContribs[d.id] = [];
     });
+
+    const budgetGroupLabels = {
+      public_works: { name: '公共事業・防災費', pct: bp.publicWorksPct },
+      welfare: { name: '社会保障・医療費', pct: bp.welfareMedPct },
+      industry_dx: { name: '産業・環境・DX費', pct: bp.industryDxPct },
+      admin: { name: '一般行政経費（定常）', pct: null }
+    };
+
+    const interGovEffMult =
+      interGov.nationalPolicyEff * (org.tier === 'municipality' || org.tier === 'agency' ? interGov.prefRegionalSupport : 1.0);
 
     // 各部署の出力・診断値算出
     org.units.forEach((u) => {
@@ -463,6 +499,8 @@
           const bGroupMult = budgetGroupMult[domDef.budgetGroup || 'admin'] || 1.0;
 
           let domainOut = 0;
+          let matchedJobCount = 0;
+          let matchedQualCount = 0;
           for (let i = 0; i < directStaff.length; i++) {
             const st = directStaff[i];
             const pos = posMap[st.positionId];
@@ -474,11 +512,15 @@
             let individual = rawStat / 5.45;
 
             if (pos && pos.roleType === 'specialist') individual *= 1.14;
-            if (domDef.jobTypes.indexOf(st.jobType) !== -1) individual *= 1.24;
+            if (domDef.jobTypes.indexOf(st.jobType) !== -1) {
+              individual *= 1.24;
+              matchedJobCount++;
+            }
             if (st.specialties.indexOf(dId) !== -1) individual *= 1.13;
             for (let q = 0; q < st.qualifications.length; q++) {
               if (domDef.quals.indexOf(st.qualifications[q]) !== -1) {
                 individual *= 1.15;
+                matchedQualCount++;
                 break;
               }
             }
@@ -501,11 +543,29 @@
             siloMult *
             dxOrgBonus *
             welfareEff.outputMult *
-            interGov.nationalPolicyEff *
-            (org.tier === 'municipality' || org.tier === 'agency' ? interGov.prefRegionalSupport : 1.0);
+            interGovEffMult;
 
           capacities[dId] += effectiveOut;
           unitTotalOutput += effectiveOut;
+          capacityUnitContribs[dId].push({
+            unitId: u.id,
+            unitName: u.name,
+            unitType: u.unitType,
+            staffCount: directStaff.length,
+            quota: u.quota || 0,
+            matchedJobCount,
+            matchedQualCount,
+            rawStaffPower: Math.round(domainOut * 10) / 10,
+            sharePct: Math.round(share * 100),
+            focusTag,
+            focusMult: Math.round(focusMult * 100) / 100,
+            spanMult: Math.round(spanMult * 100) / 100,
+            leaderMult: Math.round(leaderMult * 100) / 100,
+            hasLeader,
+            commandMult: Math.round(cmdMult * 100) / 100,
+            avgFatigue,
+            output: Math.round(effectiveOut)
+          });
         });
       }
 
@@ -527,6 +587,7 @@
       };
     });
 
+    org.domainBreakdowns = {};
     Data.DOMAINS.forEach((d) => {
       const prev = org.domainStats[d.id] || { backlog: 0 };
       const dem = demands[d.id];
@@ -542,6 +603,24 @@
         fulfillment,
         backlog: prev.backlog || 0,
         assignedUnits: domainUnitCount[d.id] || 0
+      };
+
+      const bgKey = d.budgetGroup || 'admin';
+      const bgInfo = budgetGroupLabels[bgKey] || budgetGroupLabels.admin;
+      const unitContribs = (capacityUnitContribs[d.id] || []).sort((a, b) => b.output - a.output);
+      org.domainBreakdowns[d.id] = {
+        demand: demandBreakdowns[d.id],
+        capacity: {
+          totalCapacity: cap,
+          budgetGroupName: bgInfo.name,
+          budgetGroupPct: bgInfo.pct,
+          budgetGroupMult: Math.round((budgetGroupMult[bgKey] || 1.0) * 100) / 100,
+          siloMult: Math.round(siloMult * 100) / 100,
+          dxOrgBonus: Math.round(dxOrgBonus * 100) / 100,
+          welfareOutputMult: Math.round(welfareEff.outputMult * 100) / 100,
+          interGovMult: Math.round(interGovEffMult * 100) / 100,
+          units: unitContribs
+        }
       };
     });
 
@@ -762,6 +841,12 @@
     org.finance.lastMonthlyBalance = fin.balance;
     org.finance.personnelRatioPct = fin.personnelRatioPct;
 
+    // 行革ポイント（組織改編リソース）の月次回復
+    Models.ensureOrgReorgState(org);
+    const reorgGain = computeMonthlyReorgPointGain(org);
+    org.lastMonthlyReorgGain = reorgGain;
+    org.reorgPoints = Models.clamp(org.reorgPoints + reorgGain.total, 0, org.reorgPointsCap || 120);
+
     let avgF = 0;
     Data.DOMAINS.forEach((d) => {
       avgF += Math.min(130, (org.domainStats[d.id] && org.domainStats[d.id].fulfillment) || 100);
@@ -905,11 +990,41 @@
     Models.captureSnapshot(state, org, `${year}年（${Data.toWareki(year)}）4月 当初体制`, 'annual');
   }
 
+  function computeMonthlyReorgPointGain(org) {
+    const base = 5;
+    const dissat = org.dissatisfaction || 0;
+    let trustBonus = 0;
+    if (dissat < 15) trustBonus = 3;
+    else if (dissat < 30) trustBonus = 2;
+    else if (dissat < 45) trustBonus = 1;
+    else if (dissat >= 60) trustBonus = -2;
+
+    const budF = (org.domainStats && org.domainStats.budget_fin && org.domainStats.budget_fin.fulfillment) || 100;
+    const hrF = (org.domainStats && org.domainStats.hr_labor && org.domainStats.hr_labor.fulfillment) || 100;
+    const legF = (org.domainStats && org.domainStats.legal_audit && org.domainStats.legal_audit.fulfillment) || 100;
+    const adminAvg = (budF + hrF + legF) / 3;
+    let adminBonus = 0;
+    if (adminAvg >= 105) adminBonus = 2;
+    else if (adminAvg >= 90) adminBonus = 1;
+    else if (adminAvg < 75) adminBonus = -1;
+
+    const fiscalMod = org.finance && org.finance.fund < 0 ? -2 : 0;
+    const total = Models.clamp(base + trustBonus + adminBonus + fiscalMod, 1, 10);
+    return { total, base, trustBonus, adminBonus, fiscalMod };
+  }
+
   function maybeTriggerEvent(state) {
     state.daysSinceLastEvent = (state.daysSinceLastEvent || 0) + 1;
-    if ((state.activeEvents || []).length >= 2) return null;
-    if (state.daysSinceLastEvent < 60) return null;
-    if (Math.random() > 0.014) return null;
+    if ((state.activeEvents || []).length > 0) {
+      state.daysSinceLastEventResolved = 0;
+      return null; // 自然発生は原則同時1件まで（頻繁すぎる連続発生を防止）
+    }
+    state.daysSinceLastEventResolved = (state.daysSinceLastEventResolved || 0) + 1;
+
+    // 前回発生から最低240日 ＆ 前回収束から最低90日の平穏期間を確保し、おおむね1年〜1年半に1回の自然な発生ペースにする
+    if (state.daysSinceLastEvent < 240) return null;
+    if (state.daysSinceLastEventResolved < 90) return null;
+    if (Math.random() > 0.0045) return null;
 
     const year = state.date.year;
     const month = state.date.month;
@@ -927,6 +1042,7 @@
 
     state.activeEvents.push(instance);
     state.daysSinceLastEvent = 0;
+    state.daysSinceLastEventResolved = 0;
 
     state.organizations.forEach((org) => {
       Models.addHistory(state, org, { category: 'event', subType: chosen.severity, title: `【時事発生】${chosen.title}`, detail: chosen.desc });
@@ -990,6 +1106,22 @@
         autoPause: Boolean(state.settings && state.settings.pauseOnEvent)
       });
     }
+
+    // 定期機構改革日（4月1日 ／ または年2回設定時の10月1日）に予約改編案を一斉発令！
+    state.organizations.forEach((org) => {
+      Models.ensureOrgReorgState(org);
+      if (org.pendingReorgs.length > 0 && Models.isScheduledReorgDay(state.date, org)) {
+        const batchRes = Models.executePendingReorgsAction(state, org, 'scheduled');
+        if (batchRes && batchRes.ok && batchRes.executed > 0) {
+          notifications.push({
+            type: 'reorg',
+            title: `🏛️ ${org.name} ${state.date.month}月定期機構改革を一斉発令！`,
+            body: `予定していた計 ${batchRes.executed}件の組織改編をまとめて実施しました。${batchRes.skipped > 0 ? `（競合スキップ ${batchRes.skipped}件・${batchRes.refunded}Pt返還）` : ''}`,
+            autoPause: false
+          });
+        }
+      }
+    });
 
     computeInterGovEffects(state);
     state.organizations.forEach((org) => recalculateOrg(state, org, { smoothDemand: true }));
@@ -1063,7 +1195,7 @@
     const era = Data.getEraForYear(startYear);
 
     const state = {
-      version: '0.3.0',
+      version: '0.4.0',
       seq: 100,
       startYear,
       date: { year: startYear, month: 4, day: 1 },
@@ -1074,7 +1206,8 @@
       namingStyle,
       activeOrgId: `org_${selectedTier}`,
       activeEvents: [],
-      daysSinceLastEvent: 20,
+      daysSinceLastEvent: 60,
+      daysSinceLastEventResolved: 0,
       interGovEffects: {},
       settings: {
         pauseOnEvent: true
@@ -1096,6 +1229,7 @@
     computeInterGovEffects(state);
     state.organizations.forEach((org) => {
       recalculateOrg(state, org, { forceSnapDemand: true });
+      org.lastMonthlyReorgGain = computeMonthlyReorgPointGain(org);
       const fin = computeMonthlyFinance(state, org);
       org.finance.lastMonthlyRevenue = fin.monthlyRevenue;
       org.finance.lastMonthlySalary = fin.salaryTotal;
@@ -1130,6 +1264,7 @@
     computeInterGovEffects,
     getEventPhaseInfo,
     createEventInstance,
+    computeMonthlyReorgPointGain,
     recalculateOrg,
     computeMonthlyFinance,
     runAiGovernor,

@@ -45,7 +45,8 @@
     ledgerJob: 'all',
     ledgerExam: 'all',
     ledgerSort: 'grade',
-    // 統計・アーカイブ状態
+    // 統計・アーカイブ・需要内訳状態
+    selectedDemandDomainId: 'civil_reg',
     statsSubTab: 'budget',
     archiveSubTab: 'timeline',
     timelineFilter: 'all',
@@ -470,17 +471,76 @@
     `;
   }
 
-  // ====== 上部4段固定バー描画（Point 2：2行目と3行目を完全独立固定！） ======
+  // ====== 上部4段固定バー描画（DOM骨格再利用＋差分更新で速度切替クリックの消失を完全防止） ======
+  function ensureChromeSkeleton(chromeEl) {
+    if (chromeEl.getAttribute('data-chrome-mounted') === '1') return;
+    chromeEl.setAttribute('data-chrome-mounted', '1');
+    chromeEl.innerHTML = `
+      <header class="top-header">
+        <div class="brand-area">
+          <span class="brand-title">🏛️ 庁舎の系譜 v0.4</span>
+          <span class="era-badge" id="chrome-era-badge"></span>
+          <button class="speed-btn paused-active" id="chrome-ev-btn" data-action="open-win" data-win-type="demand" style="display:none;"></button>
+        </div>
+
+        <div class="clock-controls">
+          <span class="date-display" id="chrome-date-display"></span>
+          <button type="button" class="speed-btn" id="chrome-speed-0" data-action="set-speed" data-speed="0" title="停止 (0 / Space)">⏸ 停止</button>
+          <button type="button" class="speed-btn" id="chrome-speed-1" data-action="set-speed" data-speed="1" title="標準速度 (1)">▶ 1x</button>
+          <button type="button" class="speed-btn" id="chrome-speed-2" data-action="set-speed" data-speed="2" title="2倍速 (2)">▶▶ 2x</button>
+          <button type="button" class="speed-btn" id="chrome-speed-4" data-action="set-speed" data-speed="4" title="4倍速 (3 / 4)">⏩ 4x</button>
+          <button type="button" class="speed-btn" id="chrome-step-once" data-action="step-once">＋1日</button>
+        </div>
+
+        <div style="display:flex; align-items:center; gap:0.45rem; flex-shrink:0;">
+          <div class="ui-scale-controls" data-tip="文字・UIの表示倍率を調整します（27型WQHDなど高解像度画面で自動最適化された基準からさらに微調整できます）">
+            <button type="button" class="sys-btn" data-action="adj-ui-scale" data-delta="-0.1" title="文字を小さく">A-</button>
+            <button type="button" class="sys-btn ui-scale-label" id="chrome-scale-label" data-action="reset-ui-scale" title="標準倍率(100%)へ戻す">100%</button>
+            <button type="button" class="sys-btn" data-action="adj-ui-scale" data-delta="0.1" title="文字を大きく">A+</button>
+          </div>
+          <label style="font-size:0.82rem; display:flex; align-items:center; gap:0.25rem; cursor:pointer; color:#cbd5e1; white-space:nowrap;">
+            <input type="checkbox" id="chrome-pause-event-chk" data-action="toggle-pause-event">有事停止
+          </label>
+          <button type="button" class="sys-btn" data-action="open-win" data-win-type="help">❓ 用語解説</button>
+          <button type="button" class="sys-btn" data-action="open-win" data-win-type="saveload">💾 保存・読込</button>
+          <button type="button" class="sys-btn" data-action="open-win" data-win-type="newgame">🆕 新規開始</button>
+        </div>
+      </header>
+
+      <div class="org-switcher-row">
+        <div class="org-tabs" id="chrome-org-tabs"></div>
+        <button type="button" class="sys-btn" id="chrome-ai-toggle" data-action="toggle-org-ai"></button>
+      </div>
+
+      <div class="kpi-status-row" id="chrome-kpi-row"></div>
+
+      <div class="window-dock">
+        <div class="dock-launchers" id="chrome-dock-launchers"></div>
+        <div style="display:flex; gap:0.3rem; flex-shrink:0;" id="chrome-tile-btns">
+          <button type="button" class="btn btn-sm" id="chrome-tile-2col" data-action="tile-wins" data-mode="2col">📐 左右2分割</button>
+          <button type="button" class="btn btn-sm" id="chrome-tile-3col" data-action="tile-wins" data-mode="3col" title="27型WQHDなど広画面におすすめの横3列フル高さ整列">📐 ワイド3列</button>
+          <button type="button" class="btn btn-sm" id="chrome-tile-3pane" data-action="tile-wins" data-mode="3pane">📐 3画面整列</button>
+        </div>
+      </div>
+    `;
+  }
+
   function renderChrome(app) {
     const state = app.state;
     if (!state) return;
     const chromeEl = document.getElementById('chrome-root');
     if (!chromeEl) return;
 
+    ensureChromeSkeleton(chromeEl);
+
     const org = getActiveOrg(state);
+    Models.ensureOrgReorgState(org);
     const era = Data.getEraForYear(state.date.year);
     const rootAgg = Models.getUnitAggregate(org, org.rootUnitId);
     const tips = Data.HELP_TOOLTIPS;
+    const nextReorg = Models.getNextReorgDateInfo(state.date, org);
+    const gainInfo = org.lastMonthlyReorgGain || (Sim.computeMonthlyReorgPointGain ? Sim.computeMonthlyReorgPointGain(org) : { total: 8 });
+    const pendingCount = (org.pendingReorgs || []).length;
 
     let fulfillSum = 0;
     let shortageDomains = 0;
@@ -493,70 +553,69 @@
     const avgFulfill = Math.round(fulfillSum / Data.DOMAINS.length);
     const bal = org.finance.lastMonthlyBalance || 0;
     const annualScale = (org.finance.lastMonthlyRevenue || org.annualBudgetManYen / 12) * 12;
-
-    const orgTabsHtml = state.organizations
-      .map((o) => {
-        const active = o.id === org.id ? 'active' : '';
-        return `
-          <button class="org-tab ${active}" data-action="switch-org" data-org-id="${esc(o.id)}">
-            <span>${o.icon} ${esc(o.name)}</span>
-            <span style="opacity:0.8; font-size:0.82rem;">(${o.staff.length.toLocaleString()}名${o.aiControlled ? '・AI' : ''})</span>
-          </button>
-        `;
-      })
-      .join('');
-
-    function isWinOpen(type) {
-      return uiState.windows.some((w) => w.type === type && !w.minimized);
-    }
-
     const activeEvCount = (state.activeEvents || []).length;
     const scalePct = Math.round((uiState.uiScale || 1.0) * 100);
 
-    chromeEl.innerHTML = `
-      <header class="top-header">
-        <div class="brand-area">
-          <span class="brand-title">🏛️ 庁舎の系譜 v0.3</span>
-          <span class="era-badge" data-tip="${esc(era.summary)}">${esc(era.name)}</span>
-          ${
-            activeEvCount > 0
-              ? `<button class="speed-btn paused-active" data-action="open-win" data-win-type="demand">🚨 時事進行中 ${activeEvCount}件</button>`
-              : ''
-          }
-        </div>
+    // 1段目：既存ノードのテキストとクラスのみ差分更新（クリック消失を完全防止）
+    const eraBadge = document.getElementById('chrome-era-badge');
+    if (eraBadge) {
+      eraBadge.textContent = era.name;
+      eraBadge.setAttribute('data-tip', era.summary);
+    }
+    const evBtn = document.getElementById('chrome-ev-btn');
+    if (evBtn) {
+      if (activeEvCount > 0) {
+        evBtn.style.display = '';
+        evBtn.textContent = `🚨 時事進行中 ${activeEvCount}件`;
+      } else {
+        evBtn.style.display = 'none';
+      }
+    }
+    const dateEl = document.getElementById('chrome-date-display');
+    if (dateEl) dateEl.textContent = `📅 ${Models.formatDateFull(state.date)}`;
 
-        <div class="clock-controls">
-          <span class="date-display">📅 ${esc(Models.formatDateFull(state.date))}</span>
-          <button class="speed-btn ${app.speed === 0 ? 'paused-active' : ''}" data-action="set-speed" data-speed="0">⏸ 停止</button>
-          <button class="speed-btn ${app.speed === 1 ? 'active' : ''}" data-action="set-speed" data-speed="1">▶ 1x</button>
-          <button class="speed-btn ${app.speed === 2 ? 'active' : ''}" data-action="set-speed" data-speed="2">▶▶ 2x</button>
-          <button class="speed-btn ${app.speed === 4 ? 'active' : ''}" data-action="set-speed" data-speed="4">⏩ 4x</button>
-          <button class="speed-btn" data-action="step-once">＋1日</button>
-        </div>
+    const s0 = document.getElementById('chrome-speed-0');
+    const s1 = document.getElementById('chrome-speed-1');
+    const s2 = document.getElementById('chrome-speed-2');
+    const s4 = document.getElementById('chrome-speed-4');
+    if (s0) s0.classList.toggle('paused-active', app.speed === 0);
+    if (s1) s1.classList.toggle('active', app.speed === 1);
+    if (s2) s2.classList.toggle('active', app.speed === 2);
+    if (s4) s4.classList.toggle('active', app.speed === 4);
 
-        <div style="display:flex; align-items:center; gap:0.45rem; flex-shrink:0;">
-          <div class="ui-scale-controls" data-tip="文字・UIの表示倍率を調整します（27型WQHDなど高解像度画面で自動最適化された基準からさらに微調整できます）">
-            <button class="sys-btn" data-action="adj-ui-scale" data-delta="-0.1" title="文字を小さく">A-</button>
-            <button class="sys-btn ui-scale-label" data-action="reset-ui-scale" title="標準倍率(100%)へ戻す">${scalePct}%</button>
-            <button class="sys-btn" data-action="adj-ui-scale" data-delta="0.1" title="文字を大きく">A+</button>
-          </div>
-          <label style="font-size:0.82rem; display:flex; align-items:center; gap:0.25rem; cursor:pointer; color:#cbd5e1; white-space:nowrap;">
-            <input type="checkbox" data-action="toggle-pause-event" ${state.settings && state.settings.pauseOnEvent ? 'checked' : ''}>有事停止
-          </label>
-          <button class="sys-btn" data-action="open-win" data-win-type="help">❓ 用語解説</button>
-          <button class="sys-btn" data-action="open-win" data-win-type="saveload">💾 保存・読込</button>
-          <button class="sys-btn" data-action="open-win" data-win-type="newgame">🆕 新規開始</button>
-        </div>
-      </header>
+    const scaleLbl = document.getElementById('chrome-scale-label');
+    if (scaleLbl) scaleLbl.textContent = `${scalePct}%`;
 
-      <div class="org-switcher-row">
-        <div class="org-tabs">${orgTabsHtml}</div>
-        <button class="sys-btn" data-action="toggle-org-ai">
-          ${org.aiControlled ? '🤖 AI自律運営中（クリックで直接指揮へ）' : '👤 プレイヤー直接指揮中（クリックでAI委任へ）'}
-        </button>
-      </div>
+    const pauseChk = document.getElementById('chrome-pause-event-chk');
+    if (pauseChk) pauseChk.checked = Boolean(state.settings && state.settings.pauseOnEvent);
 
-      <div class="kpi-status-row">
+    // 2段目：機関タブ ＆ AI委任切替
+    const orgTabsEl = document.getElementById('chrome-org-tabs');
+    if (orgTabsEl) {
+      orgTabsEl.innerHTML = state.organizations
+        .map((o) => {
+          const active = o.id === org.id ? 'active' : '';
+          return `
+            <button type="button" class="org-tab ${active}" data-action="switch-org" data-org-id="${esc(o.id)}">
+              <span>${o.icon} ${esc(o.name)}</span>
+              <span style="opacity:0.8; font-size:0.82rem;">(${o.staff.length.toLocaleString()}名${o.aiControlled ? '・AI' : ''})</span>
+            </button>
+          `;
+        })
+        .join('');
+    }
+    const aiToggleEl = document.getElementById('chrome-ai-toggle');
+    if (aiToggleEl) {
+      aiToggleEl.textContent = org.aiControlled
+        ? '🤖 AI自律運営中（クリックで直接指揮へ）'
+        : '👤 プレイヤー直接指揮中（クリックでAI委任へ）';
+    }
+
+    // 3段目：主要指標（KPI）＆ 行革ポイント・定期改編案
+    const kpiEl = document.getElementById('chrome-kpi-row');
+    if (kpiEl) {
+      const reorgTip = `${tips.kpi_reorg_pts} 現在: ${org.reorgPoints}/${org.reorgPointsCap}Pt（毎月1日 +${gainInfo.total}Pt回復：基本${gainInfo.base || 5}＋世論${gainInfo.trustBonus || 0}＋総務${gainInfo.adminBonus || 0}${gainInfo.fiscalMod ? `＋財政${gainInfo.fiscalMod}` : ''}）`;
+      kpiEl.innerHTML = `
         <div class="kpi-cell" data-tip="${esc(tips.kpi_headcount)}">
           <span class="kpi-cell-label">現員／総定員:</span>
           <strong>${org.staff.length.toLocaleString()} ／ ${rootAgg.quota.toLocaleString()}名</strong>
@@ -569,6 +628,14 @@
         <div class="kpi-cell" data-tip="${esc(tips.kpi_dissat)}">
           <span class="kpi-cell-label">世間の不満度:</span>
           <strong class="${org.dissatisfaction < 22 ? 'val-good' : org.dissatisfaction < 48 ? 'val-warn' : 'val-bad'}">${org.dissatisfaction.toFixed(1)}%</strong>
+        </div>
+        <div class="kpi-cell" data-tip="${esc(reorgTip)}">
+          <span class="kpi-cell-label">行革Pt:</span>
+          <strong class="${org.reorgPoints >= 20 ? 'val-good' : org.reorgPoints >= 10 ? 'val-warn' : 'val-bad'}">${org.reorgPoints}/${org.reorgPointsCap}</strong>
+          <span style="font-size:0.78rem; color:#94a3b8;">(+${gainInfo.total}/月)</span>
+          <button type="button" class="kpi-action-pill" data-action="open-win" data-win-type="reorg" title="次期定期機構改革案を確認・発令">
+            📋 改編案 ${pendingCount}件（次期 ${esc(nextReorg.shortLabel)}）
+          </button>
         </div>
         <div class="kpi-cell" data-tip="${esc(tips.kpi_budget)}">
           <span class="kpi-cell-label">年間予算規模:</span>
@@ -583,39 +650,53 @@
           <span class="kpi-cell-label">人件費率:</span>
           <strong class="${(org.finance.personnelRatioPct || 18) > 25 ? 'val-bad' : 'val-good'}">${org.finance.personnelRatioPct || 17.5}%</strong>
         </div>
-      </div>
+      `;
+    }
 
-      <div class="window-dock">
-        <div class="dock-launchers">
-          <button class="dock-btn ${isWinOpen('org') ? 'open' : ''}" data-action="open-win" data-win-type="org">🗂️ 組織図・部署実態</button>
-          <button class="dock-btn ${isWinOpen('reorg') ? 'open' : ''}" data-action="open-win" data-win-type="reorg">🛠️ 部署改編・分割</button>
-          <button class="dock-btn ${isWinOpen('bulk') ? 'open' : ''}" data-action="open-win" data-win-type="bulk">🔄 一括組織改編</button>
-          <button class="dock-btn ${isWinOpen('demand') ? 'open' : ''}" data-action="open-win" data-win-type="demand">
-            📊 需要・時事 ${shortageDomains > 0 ? `<span class="badge-count">${shortageDomains}</span>` : ''}
-          </button>
-          <button class="dock-btn ${isWinOpen('stats') ? 'open' : ''}" data-action="open-win" data-win-type="stats">📈 予算配分・統計</button>
-          <button class="dock-btn ${isWinOpen('hr') ? 'open' : ''}" data-action="open-win" data-win-type="hr">👥 人事ボード・名簿</button>
-          <button class="dock-btn ${isWinOpen('positions') ? 'open' : ''}" data-action="open-win" data-win-type="positions">🎖️ 職制・独自職名</button>
-          <button class="dock-btn ${isWinOpen('policy') ? 'open' : ''}" data-action="open-win" data-win-type="policy">⚙️ 自動化・給与・福利</button>
-          <button class="dock-btn ${isWinOpen('archive') ? 'open' : ''}" data-action="open-win" data-win-type="archive">📜 組織改編史</button>
-        </div>
-        <div style="display:flex; gap:0.3rem; flex-shrink:0;">
-          <button class="btn btn-sm ${uiState.lastTileMode === '2col' ? 'btn-primary' : ''}" data-action="tile-wins" data-mode="2col">📐 左右2分割</button>
-          <button class="btn btn-sm ${uiState.lastTileMode === '3col' ? 'btn-primary' : ''}" data-action="tile-wins" data-mode="3col" title="27型WQHDなど広画面におすすめの横3列フル高さ整列">📐 ワイド3列</button>
-          <button class="btn btn-sm ${uiState.lastTileMode === '3pane' ? 'btn-primary' : ''}" data-action="tile-wins" data-mode="3pane">📐 3画面整列</button>
-        </div>
-      </div>
-    `;
+    // 4段目：ウィンドウランチャー＆整列ボタン
+    function isWinOpen(type) {
+      return uiState.windows.some((w) => w.type === type && !w.minimized);
+    }
+    const dockEl = document.getElementById('chrome-dock-launchers');
+    if (dockEl) {
+      dockEl.innerHTML = `
+        <button type="button" class="dock-btn ${isWinOpen('org') ? 'open' : ''}" data-action="open-win" data-win-type="org">🗂️ 組織図・部署実態</button>
+        <button type="button" class="dock-btn ${isWinOpen('reorg') ? 'open' : ''}" data-action="open-win" data-win-type="reorg">
+          🛠️ 部署改編・改革案 ${pendingCount > 0 ? `<span class="badge-count" style="background:#2563eb;">${pendingCount}</span>` : ''}
+        </button>
+        <button type="button" class="dock-btn ${isWinOpen('bulk') ? 'open' : ''}" data-action="open-win" data-win-type="bulk">🔄 一括組織改編</button>
+        <button type="button" class="dock-btn ${isWinOpen('demand') ? 'open' : ''}" data-action="open-win" data-win-type="demand">
+          📊 需要・時事 ${shortageDomains > 0 ? `<span class="badge-count">${shortageDomains}</span>` : ''}
+        </button>
+        <button type="button" class="dock-btn ${isWinOpen('stats') ? 'open' : ''}" data-action="open-win" data-win-type="stats">📈 予算配分・統計</button>
+        <button type="button" class="dock-btn ${isWinOpen('hr') ? 'open' : ''}" data-action="open-win" data-win-type="hr">👥 人事ボード・名簿</button>
+        <button type="button" class="dock-btn ${isWinOpen('positions') ? 'open' : ''}" data-action="open-win" data-win-type="positions">🎖️ 職制・独自職名</button>
+        <button type="button" class="dock-btn ${isWinOpen('policy') ? 'open' : ''}" data-action="open-win" data-win-type="policy">⚙️ 自動化・給与・福利</button>
+        <button type="button" class="dock-btn ${isWinOpen('archive') ? 'open' : ''}" data-action="open-win" data-win-type="archive">📜 組織改編史</button>
+      `;
+    }
+    const t2 = document.getElementById('chrome-tile-2col');
+    const t3c = document.getElementById('chrome-tile-3col');
+    const t3p = document.getElementById('chrome-tile-3pane');
+    if (t2) t2.classList.toggle('btn-primary', uiState.lastTileMode === '2col');
+    if (t3c) t3c.classList.toggle('btn-primary', uiState.lastTileMode === '3col');
+    if (t3p) t3p.classList.toggle('btn-primary', uiState.lastTileMode === '3pane');
   }
 
   // ====== [1] 組織図 ＆ 右側「部署の生き物感（分掌・職員・沿革）パネル」 ======
   function renderOrgWindowBody(state, org) {
+    Models.ensureOrgReorgState(org);
     ensureSelectedUnit(org);
     const sel = Models.getUnitById(org, uiState.selectedUnitId) || Models.getUnitById(org, org.rootUnitId);
     const selAgg = Models.getUnitAggregate(org, sel.id);
     const selDiag = sel.diagnostics || {};
     const dutyInfo = Models.getUnitDutiesAndStatus(org, sel);
     const filterTxt = (uiState.orgTreeFilter || '').trim().toLowerCase();
+
+    const pendingUnitCountMap = {};
+    (org.pendingReorgs || []).forEach((p) => {
+      if (p.targetUnitId) pendingUnitCountMap[p.targetUnitId] = (pendingUnitCountMap[p.targetUnitId] || 0) + 1;
+    });
 
     function renderNode(uId) {
       const u = Models.getUnitById(org, uId);
@@ -644,6 +725,10 @@
         })
         .join(' ');
 
+      const pendingBadge = pendingUnitCountMap[u.id]
+        ? `<span class="pending-reorg-chip" title="次期定期機構改革案に ${pendingUnitCountMap[u.id]}件登録済み">📝改編予定(${pendingUnitCountMap[u.id]})</span>`
+        : '';
+
       const collapseBtn =
         children.length > 0 && u.parentId !== null
           ? `<button class="btn btn-sm" style="padding:0 4px; font-size:0.78rem;" data-action="toggle-collapse-unit" data-unit-id="${esc(u.id)}">${isCollapsed ? `▶(${children.length})` : '▼'}</button>`
@@ -658,6 +743,7 @@
               ${collapseBtn}
               <span class="lvl-tag" style="background:${meta.color}; color:#fff;">${esc(u.unitType)}</span>
               <strong>${esc(u.name)}</strong>
+              ${pendingBadge}
               ${domChips}
             </div>
             <span class="quota-pill ${qClass}">${agg.headcount}/${agg.quota}名</span>
@@ -811,8 +897,76 @@
     `;
   }
 
+  // ====== 共通：行革ポイント ＆ 次期定期機構改革案（予約一斉発令）パネル ======
+  function renderPendingReorgsPanel(state, org) {
+    Models.ensureOrgReorgState(org);
+    const canEdit = !org.aiControlled;
+    const nextInfo = Models.getNextReorgDateInfo(state.date, org);
+    const plans = org.pendingReorgs || [];
+    const totalPlannedCost = plans.reduce((acc, p) => acc + (p.cost || 0), 0);
+    const emergencyExtra = nextInfo.isToday ? 0 : Math.ceil(totalPlannedCost * 0.5);
+    const gainInfo = org.lastMonthlyReorgGain || (Sim.computeMonthlyReorgPointGain ? Sim.computeMonthlyReorgPointGain(org) : { total: 8 });
+    const ptPct = Math.min(100, Math.round((org.reorgPoints / Math.max(1, org.reorgPointsCap)) * 100));
+
+    const listHtml =
+      plans.length === 0
+        ? '<div style="color:#64748b; padding:0.35rem 0; font-size:0.84rem;">まだ改編案は登録されていません。下のフォームから改編案を積み上げると、次期定期改編日（<strong>' +
+          esc(nextInfo.shortLabel) +
+          '</strong>）に一斉発令されます。</div>'
+        : `<div class="reorg-plan-list">${plans
+            .map(
+              (p, idx) => `
+                <div class="reorg-plan-item">
+                  <div style="flex:1; min-width:0;">
+                    <strong>#${idx + 1}</strong> ${esc(p.summary)}
+                    <span class="lvl-tag" style="margin-left:0.3rem; background:#dbeafe; color:#1e40af;">-${p.cost}Pt確保済</span>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-danger" data-action="cancel-reorg-plan" data-plan-id="${esc(p.id)}" ${!canEdit ? 'disabled' : ''} title="取り消して行革ポイントを返還">✕ 取消</button>
+                </div>
+              `
+            )
+            .join('')}</div>`;
+
+    const execBtnHtml =
+      plans.length > 0
+        ? nextInfo.isToday
+          ? `<button type="button" class="btn btn-sm btn-primary" data-action="exec-pending-reorgs" ${!canEdit ? 'disabled' : ''}>🏛️ 本日の定期機構改革を一斉発令（追加 0Pt）</button>`
+          : `<button type="button" class="btn btn-sm btn-primary" data-action="exec-pending-reorgs" ${!canEdit || org.reorgPoints < emergencyExtra ? 'disabled' : ''} title="定期発令日まで待たず臨時議会特例で今すぐ一斉発令します（追加コスト +50%）">⚡ 臨時即時一斉発令（追加 ${emergencyExtra}Pt）</button>`
+        : '';
+
+    return `
+      <div class="reorg-plan-box">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+          <div data-tip="${esc(Data.HELP_TOOLTIPS.kpi_reorg_pts)}">
+            <strong>⚡ 行革ポイント（改編Pt）：</strong>
+            <strong style="color:#1d4ed8; font-size:1.02rem;">${org.reorgPoints} / ${org.reorgPointsCap} Pt</strong>
+            <span style="color:#475569; font-size:0.8rem;">（毎月1日 +${gainInfo.total}Pt回復：基本${gainInfo.base || 5}＋世論${gainInfo.trustBonus || 0}＋総務${gainInfo.adminBonus || 0}${gainInfo.fiscalMod ? `＋財政${gainInfo.fiscalMod}` : ''}）</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:0.3rem; flex-wrap:wrap;">
+            <span style="font-size:0.8rem; color:#475569;">定期発令:</span>
+            <button type="button" class="btn btn-sm ${org.reorgSchedule === 'april' ? 'btn-primary' : ''}" data-action="set-reorg-schedule" data-schedule="april" ${!canEdit ? 'disabled' : ''}>年1回（4月1日）</button>
+            <button type="button" class="btn btn-sm ${org.reorgSchedule === 'april_october' ? 'btn-primary' : ''}" data-action="set-reorg-schedule" data-schedule="april_october" ${!canEdit ? 'disabled' : ''}>年2回（4月・10月）</button>
+          </div>
+        </div>
+        <div class="progress-track" style="height:0.42rem; margin:0.35rem 0 0.45rem 0;">
+          <div class="progress-fill" style="width:${ptPct}%; background:${org.reorgPoints >= 20 ? '#2563eb' : '#d97706'};"></div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+          <strong>📋 次期定期機構改革案（${plans.length}件・確保計 ${totalPlannedCost}Pt ／ 次回発令：${esc(nextInfo.fullLabel)}）</strong>
+          <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+            ${execBtnHtml}
+            ${plans.length > 0 ? `<button type="button" class="btn btn-sm btn-danger" data-action="clear-reorg-plans" ${!canEdit ? 'disabled' : ''}>🗑️ 全取消</button>` : ''}
+          </div>
+        </div>
+        ${listHtml}
+      </div>
+    `;
+  }
+
   // ====== [2] 個別部署改編・分割・新設エディタ ======
   function renderReorgWindowBody(state, org) {
+    Models.ensureOrgReorgState(org);
     ensureSelectedUnit(org);
     const unit = Models.getUnitById(org, uiState.selectedUnitId) || Models.getUnitById(org, org.rootUnitId);
     const isRoot = unit.parentId === null;
@@ -884,12 +1038,12 @@
           <label class="form-label">改編理由メモ（年表・沿革に記録）</label>
           <input type="text" class="form-input" id="reorg-edit-memo" placeholder="例：DX推進体制強化に伴う改組">
         </div>
-        <button class="btn btn-primary" data-action="exec-edit-unit" ${!canEdit ? 'disabled' : ''}>✅ この内容で改編決裁</button>
+        <button class="btn btn-primary" data-action="exec-edit-unit" ${!canEdit ? 'disabled' : ''}>📋 改編案に登録（消費 5Pt ／ 分掌のみ 2Pt）</button>
       `;
     } else if (tab === 'create') {
       formHtml = `
         <p style="margin-top:0; font-size:0.88rem; color:#475569;">
-          「<strong>${esc(unit.name)}（${esc(unit.unitType)}）</strong>」の直下に新部署を設置します（1係あたり定員4〜6名が適正です）。
+          「<strong>${esc(unit.name)}（${esc(unit.unitType)}）</strong>」の直下に新部署を設置する案を登録します（消費：係・班 10Pt ／ 課・室 15Pt ／ 局・部 20Pt）。
         </p>
         <div style="display:grid; grid-template-columns:1fr 1fr 90px; gap:6px;">
           <div class="form-group">
@@ -917,7 +1071,7 @@
           <label class="form-label">改編理由メモ</label>
           <input type="text" class="form-input" id="reorg-create-memo" placeholder="例：感染症拡大に対応する専門係の増設">
         </div>
-        <button class="btn btn-primary" data-action="exec-create-unit" ${!canEdit ? 'disabled' : ''}>➕ 傘下に新部署を発足</button>
+        <button class="btn btn-primary" data-action="exec-create-unit" ${!canEdit ? 'disabled' : ''}>📋 新設案を登録（消費 10〜20Pt）</button>
       `;
     } else if (tab === 'split') {
       if (isRoot) {
@@ -975,7 +1129,7 @@
             <input type="checkbox" id="split-place-under-a">B側をA側の直下（内部組織）として設置する
           </label>
           <input type="text" class="form-input" id="split-memo" placeholder="分割理由メモ（任意）" style="margin-bottom:8px;">
-          <button class="btn btn-primary" data-action="exec-split-unit" ${!canEdit ? 'disabled' : ''}>✂️ 第一・第二など2部署へ分割</button>
+          <button class="btn btn-primary" data-action="exec-split-unit" ${!canEdit ? 'disabled' : ''}>📋 2分割案を登録（消費 12Pt）</button>
         `;
       }
     } else if (tab === 'move') {
@@ -989,7 +1143,7 @@
         formHtml = `
           ${renderVisualUnitPicker(org, { pickedId: uiState.pickedMoveParentId, excludeIds: exclude, actionName: 'pick-move-parent', maxHeight: 220 })}
           <input type="text" class="form-input" id="reorg-move-memo" placeholder="移管理由メモ（任意）" style="margin:8px 0;">
-          <button class="btn btn-primary" data-action="exec-move-unit" ${!canEdit ? 'disabled' : ''}>🔀 選択した親部署の下へ移管</button>
+          <button class="btn btn-primary" data-action="exec-move-unit" ${!canEdit ? 'disabled' : ''}>📋 移管案を登録（消費 8Pt）</button>
         `;
       }
     } else if (tab === 'merge') {
@@ -1007,7 +1161,7 @@
             <select class="form-select" id="reorg-merge-type">${unitTypeOptions(unit.unitType)}</select>
           </div>
           <input type="text" class="form-input" id="reorg-merge-memo" placeholder="統合理由メモ（任意）" style="margin:6px 0;">
-          <button class="btn btn-primary" data-action="exec-merge-unit" ${!canEdit || !uiState.pickedMergeTargetId ? 'disabled' : ''}>🔗 2部署を統合する</button>
+          <button class="btn btn-primary" data-action="exec-merge-unit" ${!canEdit || !uiState.pickedMergeTargetId ? 'disabled' : ''}>📋 統合案を登録（消費 10Pt）</button>
         `;
       }
     } else {
@@ -1017,32 +1171,34 @@
         const agg = Models.getUnitAggregate(org, unit.id);
         formHtml = `
           <div style="background:#fef2f2; border:1px solid #fca5a5; border-radius:6px; padding:9px; margin-bottom:8px; font-size:0.92rem;">
-            「<strong>${esc(unit.name)}</strong>」（傘下計 ${agg.headcount}名）を廃止します。所属職員は解雇されず他部署または待機枠へ移ります。
+            「<strong>${esc(unit.name)}</strong>」（傘下計 ${agg.headcount}名）の廃止案を登録します。発令時に所属職員は解雇されず他部署または待機枠へ移ります。
           </div>
           <input type="text" class="form-input" id="reorg-abolish-memo" placeholder="廃止理由メモ（任意）" style="margin-bottom:8px;">
-          <button class="btn btn-danger" data-action="exec-abolish-unit" ${!canEdit ? 'disabled' : ''}>🗑️ この部署を廃止する</button>
+          <button class="btn btn-danger" data-action="exec-abolish-unit" ${!canEdit ? 'disabled' : ''}>📋 廃止案を登録（消費 6Pt）</button>
         `;
       }
     }
 
     return `
+      ${renderPendingReorgsPanel(state, org)}
       <div style="font-size:0.88rem; margin-bottom:7px; padding:5px 8px; background:#eff6ff; border-radius:5px; border:1px solid #bfdbfe;">
         対象：<strong>[${esc(unit.unitType)}] ${esc(Models.getUnitPathNames(org, unit.id))}</strong>
       </div>
       <div class="sub-tabs">
-        <button class="btn btn-sm ${tab === 'edit' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="edit">✏️ 編集・分掌</button>
-        <button class="btn btn-sm ${tab === 'create' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="create">➕ 傘下新設</button>
-        <button class="btn btn-sm ${tab === 'split' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="split">✂️ 2分割</button>
-        <button class="btn btn-sm ${tab === 'move' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="move">🔀 移管</button>
-        <button class="btn btn-sm ${tab === 'merge' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="merge">🔗 統合</button>
-        <button class="btn btn-sm ${tab === 'abolish' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="abolish">🗑️ 廃止</button>
+        <button class="btn btn-sm ${tab === 'edit' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="edit">✏️ 編集・分掌 (5Pt)</button>
+        <button class="btn btn-sm ${tab === 'create' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="create">➕ 傘下新設 (10〜20Pt)</button>
+        <button class="btn btn-sm ${tab === 'split' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="split">✂️ 2分割 (12Pt)</button>
+        <button class="btn btn-sm ${tab === 'move' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="move">🔀 移管 (8Pt)</button>
+        <button class="btn btn-sm ${tab === 'merge' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="merge">🔗 統合 (10Pt)</button>
+        <button class="btn btn-sm ${tab === 'abolish' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="abolish">🗑️ 廃止 (6Pt)</button>
       </div>
       ${formHtml}
     `;
   }
 
-  // ====== [3] 一括組織改編ウィンドウ（Point 11：係→班一括改組、一括改称、一律定数査定！） ======
+  // ====== [3] 一括組織改編ウィンドウ（係→班一括改組、一括改称、一律定数査定） ======
   function renderBulkWindowBody(state, org) {
+    Models.ensureOrgReorgState(org);
     const canEdit = !org.aiControlled;
     const mode = uiState.bulkMode;
     const majorUnits = org.units.filter((u) => u.parentId !== null && Models.getChildrenUnits(org, u.id).length > 0);
@@ -1071,7 +1227,7 @@
     if (mode === 'convert_type') {
       bodyHtml = `
         <p style="font-size:0.92rem; color:#475569; margin-top:0;">
-          例：全庁または特定部局のすべての<strong>「係」を「班」や「グループ」に一括改組</strong>します。末尾の「〇〇係」→「〇〇班」への自動書き換えも同時に行えます。
+          例：全庁または特定部局のすべての<strong>「係」を「班」や「グループ」に一括改組</strong>する案を登録します（消費：規模に応じ 14〜35Pt）。
         </p>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
           <div class="form-group">
@@ -1092,12 +1248,12 @@
           部署名の末尾も一括置換する（例：「道路計画係」→「道路計画班」）
         </label>
         <input type="text" class="form-input" id="bulk-memo" placeholder="改革理由メモ（例：全庁フラット化・グループ制導入改革）" style="margin-bottom:10px;">
-        <button class="btn btn-primary" data-action="exec-bulk-reorg" ${!canEdit ? 'disabled' : ''}>🔄 組織区分の一括改組を実行</button>
+        <button class="btn btn-primary" data-action="exec-bulk-reorg" ${!canEdit ? 'disabled' : ''}>📋 一括改組案を定期改編に登録（14〜35Pt）</button>
       `;
     } else if (mode === 'rename_keyword') {
       bodyHtml = `
         <p style="font-size:0.92rem; color:#475569; margin-top:0;">
-          対象範囲内の部署名に含まれるキーワードを一括で置換します（例：「電算」→「デジタル」、「情報」→「DX」、「衛生」→「健康衛生」など）。
+          対象範囲内の部署名に含まれるキーワードを一括置換する案を登録します（例：「電算」→「デジタル」、「情報」→「DX」等／消費 14〜35Pt）。
         </p>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
           <div class="form-group">
@@ -1110,12 +1266,12 @@
           </div>
         </div>
         <input type="text" class="form-input" id="bulk-memo" placeholder="改称理由メモ（任意）" style="margin-bottom:10px;">
-        <button class="btn btn-primary" data-action="exec-bulk-reorg" ${!canEdit ? 'disabled' : ''}>🔄 部署名キーワードを一括置換</button>
+        <button class="btn btn-primary" data-action="exec-bulk-reorg" ${!canEdit ? 'disabled' : ''}>📋 一括改称案を定期改編に登録（14〜35Pt）</button>
       `;
     } else {
       bodyHtml = `
         <p style="font-size:0.92rem; color:#475569; margin-top:0;">
-          対象範囲内のすべての実働部署（係・班など）の定員枠を一律に増減査定します（下限2名〜上限15名）。
+          対象範囲内のすべての実働部署（係・班など）の定員枠を一律増減査定する案を登録します（下限2名〜上限15名／消費 14〜35Pt）。
         </p>
         <div class="form-group">
           <label class="form-label">実働1部署あたりの定員増減数</label>
@@ -1127,11 +1283,12 @@
           </select>
         </div>
         <input type="text" class="form-input" id="bulk-memo" placeholder="定数査定メモ（例：行革大綱に基づく一律定数見直し）" style="margin-bottom:10px;">
-        <button class="btn btn-primary" data-action="exec-bulk-reorg" ${!canEdit ? 'disabled' : ''}>🔄 一括定数査定を実行</button>
+        <button class="btn btn-primary" data-action="exec-bulk-reorg" ${!canEdit ? 'disabled' : ''}>📋 一括定数査定案を定期改編に登録（14〜35Pt）</button>
       `;
     }
 
     return `
+      ${renderPendingReorgsPanel(state, org)}
       <div class="form-group">
         <label class="form-label">🎯 一括改編を適用する範囲</label>
         <select class="form-select" id="bulk-scope-select">${scopeOpts}</select>
@@ -1145,7 +1302,119 @@
     `;
   }
 
-  // ====== [4] 需要・時事分析ウィンドウ ======
+  // ====== [4] 需要・時事分析ウィンドウ（需要・処理力の算出内訳パネルつき） ======
+  function renderDemandBreakdownPanel(org, domainId) {
+    if (!domainId) return '';
+    const domDef = Data.DOMAIN_MAP[domainId];
+    if (!domDef) return '';
+    const st = org.domainStats[domainId] || { demand: 0, capacity: 0, fulfillment: 100 };
+    const bd = org.domainBreakdowns && org.domainBreakdowns[domainId];
+    if (!bd) return '';
+
+    const dem = bd.demand;
+    const cap = bd.capacity;
+    const jobNames = (domDef.jobTypes || [])
+      .map((jt) => (Data.JOB_TYPE_MAP[jt] ? Data.JOB_TYPE_MAP[jt].name : jt))
+      .join('・');
+    const qualNames = (domDef.quals || [])
+      .map((q) => (Data.QUAL_MAP[q] ? Data.QUAL_MAP[q].name : q))
+      .join('・');
+
+    const evDetailHtml =
+      dem.eventDetails && dem.eventDetails.length > 0
+        ? dem.eventDetails
+            .map(
+              (ed) =>
+                `<div style="font-size:0.8rem; color:#b45309;">・${esc(ed.title)}（${esc(ed.phaseLabel)} ${ed.trendArrow}）：現在 <strong>+${ed.curPct}%</strong>（ピーク時 +${ed.peakPct}%）</div>`
+            )
+            .join('')
+        : '<div style="font-size:0.8rem; color:#64748b;">・現在この分野に影響している時事イベントはありません（×1.00）。</div>';
+
+    const maxUnitOut = Math.max(1, ...(cap.units || []).map((u) => u.output));
+    const unitRowsHtml =
+      !cap.units || cap.units.length === 0
+        ? '<div style="color:#dc2626; font-weight:700; font-size:0.84rem; padding:0.35rem 0;">⚠️ 担当している係・班がありません！右クリックまたは改編エディタから担当係を新設してください。</div>'
+        : cap.units
+            .map((u) => {
+              const barW = Math.min(100, Math.round((u.output / maxUnitOut) * 100));
+              const sharePctOfCap = cap.totalCapacity > 0 ? Math.round((u.output / cap.totalCapacity) * 100) : 0;
+              return `
+                <div style="margin-bottom:0.42rem;">
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; font-size:0.8rem; flex-wrap:wrap;">
+                    <div>
+                      <button type="button" class="btn btn-sm" style="padding:0.08rem 0.38rem; font-size:0.78rem;" data-action="focus-unit-in-org" data-unit-id="${esc(u.unitId)}">[${esc(u.unitType)}] ${esc(u.unitName)}</button>
+                      <span style="color:#475569;">${u.staffCount}名（適性職種${u.matchedJobCount}名・資格${u.matchedQualCount}名）</span>
+                    </div>
+                    <strong style="font-variant-numeric:tabular-nums;">処理力 ${u.output.toLocaleString()} <span style="color:#64748b; font-weight:400;">(${sharePctOfCap}%)</span></strong>
+                  </div>
+                  <div style="font-size:0.75rem; color:#64748b; margin:0.12rem 0 0.18rem 0;">
+                    職員基礎力合計 ${u.rawStaffPower} × 配分${u.sharePct}% × ${esc(u.focusTag)} × ${u.hasLeader ? '係長あり(×1.04)' : '係長不在(×0.91)'} × 上位統率(×${u.commandMult.toFixed(2)})${u.spanMult < 1 ? ` × 過密ロス(×${u.spanMult.toFixed(2)})` : ''}
+                  </div>
+                  <div class="progress-track" style="height:0.38rem;">
+                    <div class="progress-fill" style="width:${barW}%; background:#2563eb;"></div>
+                  </div>
+                </div>
+              `;
+            })
+            .join('');
+
+    return `
+      <div class="breakdown-panel">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+          <div>
+            <strong style="font-size:0.96rem; color:#1e3a8a;">📐 「${esc(domDef.name)}」の需要 ＆ 処理力 算出内訳</strong>
+            <span style="font-size:0.82rem; color:#475569; margin-left:0.4rem;">現在：処理力 <strong>${st.capacity.toLocaleString()}</strong> ／ 需要 <strong>${st.demand.toLocaleString()}</strong>（充足率 <strong>${st.fulfillment}%</strong>）</span>
+          </div>
+          <button type="button" class="btn btn-sm" data-action="select-demand-domain" data-domain-id="">✕ 閉じる</button>
+        </div>
+
+        <div class="breakdown-grid">
+          <div class="breakdown-card">
+            <strong style="color:#b45309; font-size:0.88rem;">📈 世間需要（${st.demand.toLocaleString()}）はどこから生まれているか</strong>
+            <div class="formula-pill-row">
+              <span class="formula-pill">基礎需要 <strong>${dem.baseDemand}</strong></span>
+              <span>×</span>
+              <span class="formula-pill">機関比重 <strong>×${dem.tierWeight.toFixed(2)}</strong></span>
+              <span>×</span>
+              <span class="formula-pill">時代(${esc(dem.eraName.slice(0, 6))}…) <strong>×${dem.eraMult.toFixed(2)}</strong></span>
+              <span>×</span>
+              <span class="formula-pill">組織規模 <strong>×${dem.demandScale.toFixed(2)}</strong></span>
+              <span>×</span>
+              <span class="formula-pill">経年成長 <strong>×${dem.organicGrowth.toFixed(2)}</strong></span>
+              ${dem.eventAddPct > 0 ? `<span>×</span><span class="formula-pill warn">時事補正 <strong>×${dem.eventMult.toFixed(2)} (+${dem.eventAddPct}%)</strong></span>` : ''}
+              ${dem.spillover > 1.005 ? `<span>×</span><span class="formula-pill warn">自治体波及 <strong>×${dem.spillover.toFixed(2)}</strong></span>` : ''}
+              <span>＝</span>
+              <span class="formula-pill highlight">目標 ${dem.targetDemand.toLocaleString()} → 現在 ${dem.currentDemand.toLocaleString()}</span>
+            </div>
+            <div style="font-size:0.8rem; color:#475569; line-height:1.5;">
+              <div>・<strong>基礎需要 × 機関比重 × 組織規模</strong>：省庁・県・市・公社の役割と管轄規模に応じた定常業務量です。</div>
+              <div>・<strong>時代係数 ＆ 経年成長</strong>：時代（${esc(dem.eraName)}）の社会変化と年数経過に伴い緩やかに推移します。</div>
+              ${evDetailHtml}
+              ${dem.targetDemand !== dem.currentDemand ? `<div style="color:#1d4ed8;">・<strong>滑らか追従中</strong>：急激なスパイクを防ぐため、現在需要(${dem.currentDemand})は目標需要(${dem.targetDemand})へ日次で少しずつ近づきます。</div>` : ''}
+            </div>
+          </div>
+
+          <div class="breakdown-card">
+            <strong style="color:#1d4ed8; font-size:0.88rem;">⚙️ 処理能力（${st.capacity.toLocaleString()}）はどう算出されているか</strong>
+            <div class="formula-pill-row">
+              <span class="formula-pill">${esc(cap.budgetGroupName)}${cap.budgetGroupPct !== null ? `(${cap.budgetGroupPct}%)` : ''} <strong>×${cap.budgetGroupMult.toFixed(2)}</strong></span>
+              <span class="formula-pill">全庁DX <strong>×${cap.dxOrgBonus.toFixed(2)}</strong></span>
+              <span class="formula-pill">福利厚生 <strong>×${cap.welfareOutputMult.toFixed(2)}</strong></span>
+              ${cap.siloMult < 0.995 ? `<span class="formula-pill warn">縦割りロス <strong>×${cap.siloMult.toFixed(2)}</strong></span>` : ''}
+              ${cap.interGovMult !== 1 ? `<span class="formula-pill">広域連携 <strong>×${cap.interGovMult.toFixed(2)}</strong></span>` : ''}
+            </div>
+            <div style="font-size:0.78rem; color:#475569; margin-bottom:0.45rem; background:#f8fafc; padding:0.35rem 0.5rem; border-radius:0.3rem;">
+              <strong>職員1名の基礎出力</strong>＝(事務35%＋専門32%＋企画18%＋統率15%) ÷ 5.45 に、<strong>適性職種［${esc(jobNames)}］(×1.24)</strong>・<strong>関連資格［${esc(qualNames)}］(×1.15)</strong>・得意分野(×1.13)・習熟度・士気・疲労を乗算して各係で合算します。
+            </div>
+            <div style="max-height:11rem; overflow-y:auto; padding-right:0.2rem;">
+              ${unitRowsHtml}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function renderDemandWindowBody(state, org) {
     const eventsHtml = (state.activeEvents || [])
       .map((ev) => {
@@ -1194,7 +1463,7 @@
               .slice(0, 2)
               .map(
                 (u) =>
-                  `<button class="btn btn-sm" style="padding:0.12rem 0.38rem; font-size:0.78rem;" data-action="focus-unit-in-org" data-unit-id="${esc(u.id)}">${esc(u.name)}</button>`
+                  `<button type="button" class="btn btn-sm" style="padding:0.12rem 0.38rem; font-size:0.78rem;" data-action="focus-unit-in-org" data-unit-id="${esc(u.id)}">${esc(u.name)}</button>`
               )
               .join(' ') + (handling.length > 2 ? ` <small style="color:#64748b;">ほか${handling.length - 2}係</small>` : '')
           : '<span class="surface-bad" style="font-weight:700;">⚠️ 担当0部署</span>';
@@ -1203,10 +1472,13 @@
         st.eventAddPct > 0
           ? `<span class="demand-ev-tag ${st.eventAddPct >= 30 ? 'high' : ''}">時事+${st.eventAddPct}% ${esc(st.eventTrend || '')}</span>`
           : '';
+      const isSelected = uiState.selectedDemandDomainId === d.id;
 
       return `
-        <tr data-ctx-domain="${esc(d.id)}" data-tip="${esc(d.desc)}">
-          <td><strong>${esc(d.name)}</strong>${evBadge}</td>
+        <tr class="demand-row-clickable ${isSelected ? 'demand-row-selected' : ''}" data-action="select-demand-domain" data-domain-id="${esc(d.id)}" data-ctx-domain="${esc(d.id)}" data-tip="${esc(d.desc)}（クリックで下の算出内訳パネルに表示）">
+          <td>
+            <strong>${isSelected ? '▶ ' : ''}${esc(d.name)}</strong>${evBadge}
+          </td>
           <td>${unitBtns}</td>
           <td style="min-width:10.5rem;">
             <div style="display:flex; justify-content:space-between; font-size:0.8rem;">
@@ -1226,16 +1498,17 @@
 
     return `
       <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.6rem; flex-wrap:wrap;">
-        <span style="font-size:0.86rem; color:#475569;">行にマウスを乗せると業務解説、右クリックで担当係の新設ができます。時事需要は立ち上がり→ピーク→収束へ段階的に推移します。</span>
-        <button class="btn btn-sm" data-action="force-random-event">🎲 テスト時事発生</button>
+        <span style="font-size:0.86rem; color:#475569;">各行を<strong>クリック</strong>すると需要・処理力の詳しい算出内訳を下部に表示します（右クリックで係新設）。</span>
+        <button type="button" class="btn btn-sm" data-action="force-random-event">🎲 テスト時事発生</button>
       </div>
       ${eventsHtml}
       <table class="data-table">
         <thead>
-          <tr><th>行政分野</th><th>主な担当係</th><th>処理能力 ／ 世間需要</th><th>充足率</th><th>残務</th></tr>
+          <tr><th>行政分野（クリックで内訳）</th><th>主な担当係</th><th>処理能力 ／ 世間需要</th><th>充足率</th><th>残務</th></tr>
         </thead>
         <tbody>${rows}</tbody>
       </table>
+      ${renderDemandBreakdownPanel(org, uiState.selectedDemandDomainId)}
     `;
   }
 
@@ -1778,34 +2051,34 @@
     `;
   }
 
-  // [9] 用語・パラメータ早見ガイドウィンドウ（Point 8：親切設計！）
+  // [9] 用語・パラメータ早見ガイドウィンドウ
   function renderHelpWindowBody() {
     return `
       <div style="font-size:0.92rem; line-height:1.65; color:#1e293b;">
         <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">🖱️ 便利な基本操作（右クリック・マルチウィンドウ・高解像度対応）</h4>
         <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
           <li><strong>右クリックメニュー</strong>：組織図の部署、職員名、需要テーブルの行、背景のどこでも右クリックで即座に操作できます。</li>
-          <li><strong>マウスホバー解説</strong>：上部バーの指標や名刺の能力値にマウスを乗せると、詳しい意味が表示されます。</li>
+          <li><strong>速度ショートカット</strong>：<code>Space</code>（停止/再開）、<code>0</code>（停止）、<code>1</code>（1x）、<code>2</code>（2x）、<code>3</code>または<code>4</code>（4x）。</li>
           <li><strong>WQHDなど広画面向け表示</strong>：画面解像度に合わせて文字サイズが自動最適化されます。右上の<strong>「A- / 100% / A+」</strong>で好みの倍率へ微調整でき、ドック右の<strong>「📐 ワイド3列」</strong>で組織図・需要・予算統計を横3列フル高さに整頓できます。</li>
         </ul>
 
-        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">📊 時事イベントと需要推移のしくみ</h4>
+        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">⚡ 行革ポイント（改編Pt）と 4月定期機構改革（一斉改編）</h4>
         <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
-          <li><strong>段階的な需要変化</strong>：時事イベントが発生しても需要が1日で極端に跳ね上がることはなく、<strong>「立ち上がり期 ↗」→「ピーク期 ━」→「収束期 ↘」</strong>と日を追って滑らかに推移します。</li>
-          <li><strong>早めの体制準備が鍵</strong>：立ち上がり期の兆候を見ながら係の増設・応援異動・予算配分調整を進めることで、ピーク時の混乱を抑えられます。</li>
+          <li><strong>行革ポイントの消費と回復</strong>：新設・改定・2分割・移管・統合・廃止・一括改編には行革ポイントが必要です。毎月1日に自動回復し、世間の不満度が低く総務部門（予算・人事・法務）が充実しているほど多く回復します。</li>
+          <li><strong>定期機構改革での一斉発令</strong>：作成した改編案は「次期定期機構改革案」に蓄積され、<strong>毎年4月1日</strong>（年2回設定時は4月・10月1日）にまとめて一斉発令されます。発令前なら何度でも取り消し（ポイント全額返還）が可能です。</li>
+          <li><strong>緊急時の臨時即時発令</strong>：災害・感染症などで4月まで待てない場合は、追加コスト（+50%）を支払って「⚡ 臨時即時一斉発令」することも可能です（定期発令日当日は追加コスト0）。</li>
+        </ul>
+
+        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">📊 需要・処理力の算出根拠と時事イベント</h4>
+        <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
+          <li><strong>算出内訳の確認</strong>：「📊 需要・時事」ウィンドウで<strong>各行政分野の行をクリック</strong>すると、需要の計算式（基礎需要×機関比重×時代係数×規模×時事補正）と、処理力の担当係別内訳・全庁補正が一目で確認できます。</li>
+          <li><strong>段階的な時事推移</strong>：時事イベントはおおむね1年〜1年半に1回のペースで発生し、<strong>「立ち上がり期 ↗」→「ピーク期 ━」→「収束期 ↘」</strong>と滑らかに推移します。</li>
         </ul>
 
         <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">🏛️ リアルな組織階層と管理職・係のルール</h4>
         <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
-          <li><strong>1係の適正人数は 4〜6名（最大7名）</strong>：1つの係に8人以上詰め込むと過密で効率が落ちます。忙しい時は「係の新設」または「✂️ 第一係・第二係への2分割」を行いましょう。</li>
+          <li><strong>1係の適正人数は 4〜6名（最大7名）</strong>：1つの係に8人以上詰め込むと過密で効率が落ちます。忙しい時は「係の新設」または「✂️ 第一係・第二係への2分割」を次期改編案に組み込みましょう。</li>
           <li><strong>管理職の配置場所</strong>：5級以上（課長補佐・課長・参事・部長・局長）は係ではなく<strong>「課・室・部・局」に直接配置</strong>され、傘下の全係の効率を統率ブーストします（空席だと決裁停滞ペナルティが発生します）。</li>
-          <li><strong>自由な組織構造 ＆ 一括改編</strong>：部の下に局を置くことも自由自在です。「🔄 一括組織改編」から全庁の「係」を一気に「班」へ改組することも可能です。</li>
-        </ul>
-
-        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">🎓 職員の採用区分・職種・能力の意味</h4>
-        <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
-          <li><strong>採用試験区分</strong>：「上級（国家Ⅰ種総合職）」は企画力と幹部への昇進速度が高く、「中級（Ⅱ種）」「初級（Ⅲ種・高卒）」は現場実務の安定感、「経験者・専門枠」は医療・土木・IT等の即戦力に優れます。</li>
-          <li><strong>専門職種と資格</strong>：各業務に合った職種（例：感染症→保健医療職、道路河川→土木建築職、システム→情報DX職）や資格保持者を配置すると処理能力が大きく伸びます。</li>
         </ul>
 
         <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">💰 公会計予算と公共事業費・人件費率</h4>
@@ -1953,6 +2226,7 @@
         const tag = active.tagName;
         if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
       }
+      const d = app.state.date.day;
       if (
         win.type === 'reorg' ||
         win.type === 'bulk' ||
@@ -1961,9 +2235,11 @@
         win.type === 'help' ||
         win.type === 'positions' ||
         win.type === 'staff_card' ||
-        (win.type === 'hr' && app.state.date.day !== 1) ||
-        (win.type === 'policy' && app.state.date.day !== 1) ||
-        (win.type === 'archive' && app.state.date.day !== 1)
+        (win.type === 'org' && d !== 1 && d % 5 !== 0) ||
+        (win.type === 'stats' && d !== 1 && d % 5 !== 0) ||
+        (win.type === 'hr' && d !== 1) ||
+        (win.type === 'policy' && d !== 1) ||
+        (win.type === 'archive' && d !== 1)
       ) {
         return;
       }
@@ -2003,8 +2279,11 @@
   function renderAll(app, isBackgroundTick) {
     renderChrome(app);
     uiState.windows.forEach((win) => {
-      mountWindowDom(app, win);
-      renderSingleWindow(app, win, isBackgroundTick);
+      if (!document.getElementById(`dom-${win.id}`)) {
+        mountWindowDom(app, win);
+      } else {
+        renderSingleWindow(app, win, isBackgroundTick);
+      }
     });
   }
 
