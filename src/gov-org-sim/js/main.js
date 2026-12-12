@@ -61,7 +61,9 @@
       if (Parliament) Parliament.ensureParliamentState(parsed, o);
       Models.ensureFiscalStaffState(o);
       Models.ensureUnitSortOrders(o);
+      if (GovSim.Campaigns) GovSim.Campaigns.ensureCampaignState(parsed, o);
     });
+    if (GovSim.Campaigns) GovSim.Campaigns.ensureCampaignState(parsed, null);
     return parsed;
   }
 
@@ -824,6 +826,10 @@
         case 'select-unit':
           UI.uiState.selectedUnitId = target.getAttribute('data-unit-id');
           UI.uiState.pickedSplitParentBId = null;
+          if (GovSim.Campaigns && !org.aiControlled) {
+            GovSim.Campaigns.markOnboardingStep(app.state, 'stepInspect');
+            UI.renderChrome(app);
+          }
           UI.uiState.windows.forEach((w) => {
             if (w.type === 'org' || w.type === 'reorg') UI.renderSingleWindow(app, w, false);
           });
@@ -1020,6 +1026,20 @@
           });
           break;
         }
+        case 'accept-party-rider': {
+          if (!Parliament) break;
+          const res = Parliament.acceptPartyRiderAction(app.state, org, target.getAttribute('data-party-id'));
+          if (!res.ok) return UI.showToast('付帯要求合意エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('📜 付帯要求を受け入れ', `${res.party.name}の要求「${res.rider.label}」を予算案へ反映しました（−${res.rider.cost}Pt・合意ボーナス+14）。`, 'info');
+          break;
+        }
+        case 'dismiss-onboarding': {
+          if (GovSim.Campaigns) GovSim.Campaigns.ensureCampaignState(app.state, org);
+          if (app.state && app.state.onboarding) app.state.onboarding.dismissed = true;
+          UI.renderChrome(app);
+          break;
+        }
         case 'lobby-party': {
           if (!Parliament) break;
           const res = Parliament.lobbyPartyAction(app.state, org, target.getAttribute('data-party-id'));
@@ -1031,6 +1051,9 @@
         case 'submit-budget-vote': {
           if (!Parliament) break;
           const res = Parliament.submitBudgetVoteAction(app.state, org);
+          if (GovSim.Campaigns && GovSim.Campaigns.markOnboardingStep(app.state, 'stepBudgetVote')) {
+            UI.showToast('🎉 初回ガイド完了！', '基本3ステップをすべて達成しました。自由に行政運営をお楽しみください！', 'info');
+          }
           UI.renderAll(app, false);
           if (!res.ok) {
             UI.showToast('🗳️ 予算案が否決されました', res.error, 'warn');

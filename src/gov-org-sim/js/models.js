@@ -510,9 +510,14 @@
     const siblingCount = org.units.filter((u) => u.parentId === (parentId || null)).length;
     const isEnt = Boolean(node.isEnterprise || typeLabel === '公営企業局' || meta.isEnterprise);
     const entKind = node.enterpriseKind || (isEnt ? 'general' : null);
+    const unitName = parentId === null
+      ? node.name
+      : Data.localizeUnitNameForYear
+      ? Data.localizeUnitNameForYear(node.name, state && state.date ? state.date.year : 2025)
+      : node.name;
     const unit = {
       id,
-      name: node.name,
+      name: unitName,
       parentId: parentId || null,
       unitType: typeLabel,
       overheadTier: parentId === null ? 'root' : meta.overheadTier,
@@ -529,7 +534,7 @@
         {
           dateStr: formatYearMonth(state.date),
           type: 'create',
-          text: parentId === null ? `${node.name} 発足` : `初期設置（区分:${typeLabel} ／ 定員:${quota}名）`
+          text: parentId === null ? `${unitName} 発足` : `初期設置（区分:${typeLabel} ／ 定員:${quota}名）`
         }
       ]
     };
@@ -1677,6 +1682,9 @@
   }
 
   function emergencyRecruitAction(state, org, jobType, count, targetUnitId) {
+    if (org.crisisState && org.crisisState.fiscalReconstruction) {
+      return { ok: false, error: '財政再生団体に指定されているため、基金が黒字回復するまで緊急正規採用は停止されています。' };
+    }
     const num = clamp(parseInt(count, 10) || 1, 1, 50);
     const costPerHead = Math.round(org.personnelBudgetUnitScale * 2.5);
     const totalCost = num * costPerHead;

@@ -209,8 +209,11 @@
         let baseW = (org.domainWeights && org.domainWeights[d.id]) || 1.0;
         if (GovSim.Juris && GovSim.Juris.SUBS_BY_DOMAIN) {
           let iw = GovSim.Juris.INTERNAL_WEIGHT[d.id] || 0;
+          const yr = (state && state.date && state.date.year) || 2025;
           (GovSim.Juris.SUBS_BY_DOMAIN[d.id] || []).forEach((sub) => {
-            if (sub.owner === org.tier) iw += sub.w;
+            if (sub.owner === org.tier && (!GovSim.Juris.isSubActiveForYear || GovSim.Juris.isSubActiveForYear(sub, yr))) {
+              iw += sub.w;
+            }
           });
           baseW = Math.max(0.05, iw);
         }
@@ -220,7 +223,11 @@
         curDem += st && st.demand > 0 ? st.demand : baseline;
       });
       const pressureRatio = refDem > 0 ? clamp(curDem / refDem, 0.72, 1.55) : 1.0;
-      const requiredPct = Math.round(bg.basePct * pressureRatio * 10) / 10;
+      const yrNow = (state && state.date && state.date.year) || 2025;
+      const tModern = clamp((yrNow - 1985) / 25, 0, 1);
+      const showaBase = bg.id === 'public_works' ? 28 : bg.id === 'welfare' ? 22 : bg.basePct;
+      const eraBasePct = showaBase + (bg.basePct - showaBase) * tModern;
+      const requiredPct = Math.round(eraBasePct * pressureRatio * 10) / 10;
       const allocatedPct = bp[bg.key] || bg.basePct;
       const effectivePct = Math.round(allocatedPct * provisionalMult * fundMult * 10) / 10;
       const fundingRatio = Math.round((effectivePct / Math.max(8, requiredPct)) * 1000) / 1000;
@@ -247,7 +254,7 @@
   }
 
   // ====== 予算案の議会賛否シミュレーション ======
-  function evaluateBudgetBill(state, org, draft) {
+  function evaluateBudgetBill(state, org, draft, opts) {
     const parl = ensureParliamentState(state, org);
     const d = draft || parl.draftBudget;
     const prevPolicy = org.budgetPolicy;
@@ -315,9 +322,18 @@
       if (party.lobbyBonus) {
         add('政策協定', party.lobbyBonus);
       }
+      if (parl.acceptedRiderPartyId === party.id) {
+        add('付帯要求合意', 14);
+      }
 
       score = clamp(Math.round(score), 0, 100);
-      const support = score >= 50;
+      const isBorderline = score >= 46 && score <= 54;
+      let finalScore = score;
+      if (isBorderline && opts && opts.resolveVote) {
+        const swing = Math.floor(Math.random() * 9) - 4; // -4..+4 議場ムード揺らぎ
+        finalScore = clamp(score + swing, 0, 100);
+      }
+      const support = finalScore >= 50;
       if (support) yesSeats += party.seats;
       else noSeats += party.seats;
 
@@ -329,7 +345,10 @@
         shortTag: party.shortTag,
         seats: party.seats,
         lobbyBonus: party.lobbyBonus || 0,
-        score,
+        score: finalScore,
+        baseScore: score,
+        isBorderline,
+        riderAccepted: parl.acceptedRiderPartyId === party.id,
         support,
         reasons
       };
@@ -347,11 +366,35 @@
     };
   }
 
+  const PARTY_RIDERS = {
+    infra: { label: '公共事業24%以上確保', cost: 2, apply: (d) => { d.publicWorksPct = Math.max(d.publicWorksPct || 21, 24); } },
+    welfare: { label: '社会保障32%以上確保', cost: 2, apply: (d) => { d.welfareMedPct = Math.max(d.welfareMedPct || 29, 32); } },
+    reform: { label: '産業DX22%以上確保', cost: 2, apply: (d) => { d.industryDxPct = Math.max(d.industryDxPct || 19, 22); } },
+    region: { label: '3分野均衡配分へ調整', cost: 2, apply: (d) => { d.publicWorksPct = 21; d.welfareMedPct = 29; d.industryDxPct = 19; } },
+    fiscal: { label: '緊縮黒字案(19/27/17%)', cost: 2, apply: (d) => { d.publicWorksPct = Math.min(d.publicWorksPct || 21, 19); d.welfareMedPct = Math.min(d.welfareMedPct || 29, 27); d.industryDxPct = Math.min(d.industryDxPct || 19, 17); } }
+  };
+
   function adjustDraftBudget(state, org, key, delta) {
     const parl = ensureParliamentState(state, org);
     if (!parl.draftBudget || parl.draftBudget[key] === undefined) return { ok: false };
     parl.draftBudget[key] = clamp((parl.draftBudget[key] || 20) + delta, 8, 45);
     return { ok: true, draftBudget: parl.draftBudget };
+  }
+
+  function acceptPartyRiderAction(state, org, partyId) {
+    Models.ensureOrgReorgState(org);
+    const parl = ensureParliamentState(state, org);
+    const party = parl.parties.find((p) => p.id === partyId);
+    const rider = PARTY_RIDERS[partyId];
+    if (!party || !rider) return { ok: false, error: '対象会派の付帯要求が見つかりません。' };
+    if (parl.acceptedRiderPartyId === partyId) return { ok: false, error: 'すでにこの会派の付帯要求を受け入れています。' };
+    if (org.reorgPoints < rider.cost) {
+      return { ok: false, error: `行革ポイントが不足しています（必要: ${rider.cost} Pt ／ 保有: ${org.reorgPoints} Pt）。` };
+    }
+    org.reorgPoints -= rider.cost;
+    rider.apply(parl.draftBudget);
+    parl.acceptedRiderPartyId = partyId;
+    return { ok: true, party, rider };
   }
 
   function lobbyPartyAction(state, org, partyId) {
@@ -370,7 +413,7 @@
 
   function submitBudgetVoteAction(state, org) {
     const parl = ensureParliamentState(state, org);
-    const ev = evaluateBudgetBill(state, org, parl.draftBudget);
+    const ev = evaluateBudgetBill(state, org, parl.draftBudget, { resolveVote: !org.aiControlled });
     const dateStr = Models.formatDateFull(state.date);
     parl.lastVote = {
       dateStr,
@@ -393,7 +436,7 @@
         ok: false,
         rejected: true,
         evalRes: ev,
-        error: `${parl.assemblyName}で予算案が否決されました（賛成 ${ev.yesSeats}／過半数 ${ev.majority}）。配分を見直すか、各会派へ根回ししてください。`
+        error: `${parl.assemblyName}で予算案が否決されました（賛成 ${ev.yesSeats}／過半数 ${ev.majority}）。配分や付帯要求合意を見直してください。`
       };
     }
 
@@ -406,6 +449,7 @@
     const approvedFY = getTargetFiscalYear(state.date);
     parl.budgetApprovedYear = Math.max(parl.budgetApprovedYear || 0, approvedFY);
     parl.provisionalMode = false;
+    parl.acceptedRiderPartyId = null;
     parl.parties.forEach((p) => {
       p.lobbyBonus = 0;
     });
@@ -620,6 +664,7 @@
     ASSEMBLY_META,
     PARTY_DEFS,
     PARTY_MAP,
+    PARTY_RIDERS,
     BUDGET_GROUPS,
     LOBBY_COST,
     ensureParliamentState,
@@ -628,6 +673,7 @@
     computeBudgetConstraints,
     evaluateBudgetBill,
     adjustDraftBudget,
+    acceptPartyRiderAction,
     lobbyPartyAction,
     submitBudgetVoteAction,
     holdElection,

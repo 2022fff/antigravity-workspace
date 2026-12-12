@@ -138,34 +138,58 @@
 
 ---
 
+## 1-7. v0.8.1 〜 v1.0.0 完成ロードマップ対応（外部批評レポート全3フェーズ完遂）
+
+詳細は `docs/review-v0.8-director-critique.md` を参照。
+
+- **Phase 1（v0.8.1）**：公営企業の需要ベース収益化＆対象部局制限、会計年度任用職員の法定福利費＆ノウハウ希薄化＆赤字任用禁止、年度判定バグ・AI暫定予算スパイラル・AIスナップショット肥大化・孤児臨任・連鎖取消漏れ・IME破壊・古い表記の一掃、セーブ時キャッシュ除外、常設テスト `tests/run_all.js` 整備。
+- **Phase 2（v0.9.0）**：`models.js`（5ファイル）と `ui.js`（6ファイル）の責務分割、`renderChrome` のHTML差分キャッシュ化、`IndexedDB` 優先保存、`Program.cs` のパストラバーサル厳密化・20MB上限（413）・`.tmp` アトミック保存・スレッドセーフ65秒ハートビート。
+- **Phase 3（v1.0.0）**：`js/campaigns.js` / `js/ui-awards.js` による **4年任期評価（S〜Dランク）＆実績8種**、**不信任決議＆財政再生団体指定**、議会の **政党別「付帯要求」＆接戦±4揺らぎ**、**初回3ステップガイド**、**1965/1995/2025 時代考証ネーミング＆年代解禁細目＆時代別予算基準**。
+
+---
+
 ## 2. ディレクトリ構成
 
 ```text
 antigravity-workspace/
 ├── docs/
-│   ├── game-design.md          # 本設計書（v0.8）
+│   ├── game-design.md          # 本設計書（v1.0.0）
+│   ├── review-v0.8-director-critique.md # 外部批評レポート
 │   ├── design-v0.5-jurisdiction.md # v0.5 所掌・権限・難易度・UI刷新 設計書
 │   ├── design-v0.6-parliament-affairs.md # v0.6 議会・選挙・予算制約・庶務経理・連鎖改編 設計書
 │   ├── design-v0.7-fiscal-proposals-random.md # v0.7 会計年度任用・現状提案・分割移管・133細目 設計書
 │   ├── design-v0.8-enterprise-fiscal-protocol.md # v0.8 地方公営企業・実名1号/2号会計年度任用・建制順 設計書
-│   └── how-to-play.md          # 遊び方・操作ガイド（v0.8）
+│   └── how-to-play.md          # 遊び方・操作ガイド（v1.0.0）
+├── tests/
+│   └── run_all.js              # 常設自動回帰テスト（全7セクション・38項目）
 ├── saves/                      # 実行ファイル版(.exe)のローカルセーブ保存先
 ├── src/
 │   ├── launcher/
-│   │   ├── Program.cs          # Windows実行ファイル用C#ソース
+│   │   ├── Program.cs          # Windows実行ファイル用C#ソース（セキュリティ＆安定化済）
 │   │   └── build-exe.bat       # 再ビルドバッチ
 │   └── gov-org-sim/
 │       ├── 庁舎の系譜.exe      # 専用ウィンドウ起動ファイル
-│       ├── index.html          # エントリHTML
+│       ├── index.html          # エントリHTML（全18スクリプト）
 │       ├── css/
-│       │   └── style.css       # 固定ヘッダー・マルチウィンドウ・名刺・コンテキストメニューCSS
+│       │   └── style.css       # 固定ヘッダー・マルチウィンドウ・名刺・オンボーディングCSS
 │       └── js/
-│           ├── data.js         # 命名法則3種対応ツリー生成器・姓名ローマ字・学校110校・分掌条文・解説辞書
-│           ├── jurisdiction.js # 133業務細目・所掌・権限・関係・移管協議・難易度キャリブレーション
-│           ├── parliament.js   # 議会（国会/県議会/市議会/理事会）・5政党・選挙・予算承認・予算制約
-│           ├── models.js       # 管理職配置ルール・分割・一括改編・採用区分ロジック
-│           ├── simulation.js   # 公共事業予算配分・管理職統率効果・高速日次エンジン
-│           ├── charts.js       # 性質別歳出円グラフ・部局別棒グラフ・階層ピラミッド描画
-│           ├── ui.js           # 右クリックメニュー・部署実態パネル・職員名刺・マルチウィンドウ描画
-│           └── main.js         # 右クリック・ホバー解説・ドラッグ操作・セーブ連携制御
+│           ├── data.js         # マスタデータ・時代考証変換・イベント・解説辞書
+│           ├── models.js       # 組織・職員・職制コア
+│           ├── models-reorg.js # 行革Pt・定期改革予約・連鎖改編・AI命名
+│           ├── models-enterprise.js # 建制順・地方公営企業アクション
+│           ├── models-fiscal.js # 実名1号/2号会計年度任用職員
+│           ├── models-proposals.js # 現状診断＆改編提案エンジン
+│           ├── jurisdiction.js # 130+業務細目・年代解禁・権限・移管協議
+│           ├── parliament.js   # 議会・5政党・付帯要求・接戦採決・選挙・時代別予算制約
+│           ├── campaigns.js    # 任期評価S〜D・実績8種・危機システム・オンボーディング
+│           ├── simulation.js   # 日次/月次/年次エンジン・公会計・AI運営
+│           ├── charts.js       # 性質別歳出・公営企業会計・階層ピラミッド描画
+│           ├── ui.js           # マルチウィンドウ基盤・差分キャッシュヘッダー・基本画面
+│           ├── ui-reorg.js     # 改編案・一括改編ペイン
+│           ├── ui-juris.js     # 所掌・権限マップペイン
+│           ├── ui-parliament.js # 議会・予算・選挙ペイン
+│           ├── ui-demand.js    # 需要・時事・算出内訳ペイン
+│           ├── ui-awards.js    # 任期評価・実績・危機状況ペイン
+│           └── main.js         # アプリ制御・IndexedDB/ローカル保存・イベント処理
 ```
+

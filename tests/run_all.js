@@ -216,6 +216,64 @@ function loadApp() {
     check(progCs.includes('lock (_stateLock)') && progCs.includes('IdleTimeoutSeconds = 65.0'), 'Program.cs uses thread-safe 65s heartbeat');
   }
 
+  console.log('\n=== 7. Phase 3 v1.0.0 Gameplay, Crisis, Riders & Era Authenticity ===');
+  {
+    const Campaigns = ctx.GovSim.Campaigns;
+    check(Boolean(Campaigns) && typeof ctx.GovSim.UIPanes.renderAwardsWindowBody === 'function', 'Campaigns & ui-awards loaded');
+
+    // Term evaluation S-D rank & awards window rendering
+    const st3 = Sim.createNewGameState({ difficulty: 'normal', selectedTier: 'municipality', randomizeStart: false, startYear: 2025 });
+    const muni3 = Juris.getOrgByTier(st3, 'municipality');
+    const evalRes = Campaigns.evaluateTerm(st3, muni3);
+    check(['S', 'A', 'B', 'C', 'D'].includes(evalRes.record.rank) && muni3.termEvaluations.length === 1,
+      `term evaluation produced rank ${evalRes.record.rank} (${evalRes.record.total}pt)`);
+    const awardsHtml = ctx.GovSim.UIPanes.renderAwardsWindowBody(st3, muni3);
+    check(awardsHtml.includes('任期評価履歴') && awardsHtml.includes('実績マイルストーン'), 'awards window renders evaluations & achievements');
+
+    // Party rider acceptance & bonus
+    const rRes = Parliament.acceptPartyRiderAction(st3, muni3, 'welfare');
+    const evAfterRider = Parliament.evaluateBudgetBill(st3, muni3, muni3.parliament.draftBudget);
+    const wVote = evAfterRider.partyVotes.find((p) => p.id === 'welfare');
+    check(rRes.ok && muni3.parliament.draftBudget.welfareMedPct >= 32 && wVote.riderAccepted,
+      `party rider accepted (welfareMedPct=${muni3.parliament.draftBudget.welfareMedPct}%, score=${wVote.score})`);
+
+    // Fiscal reconstruction trigger, emergency recruit block, and recovery exit
+    muni3.finance.fund = -Math.round(muni3.annualBudgetManYen * 0.20);
+    Campaigns.stepMonthlyCrisis(st3, muni3);
+    check(muni3.crisisState.fiscalReconstruction === true && muni3.hrPolicy.salaryIndex <= 95,
+      'fiscal reconstruction triggers & caps salaryIndex <= 95');
+    const blockedRecruit = Models.emergencyRecruitAction(st3, muni3, 'general', 2, null);
+    check(!blockedRecruit.ok, `emergency recruit blocked under fiscal reconstruction: ${blockedRecruit.error}`);
+    muni3.finance.fund = 100000;
+    Campaigns.stepMonthlyCrisis(st3, muni3);
+    check(muni3.crisisState.fiscalReconstruction === false && muni3.crisisState.survivedFiscalRecon === true,
+      'fiscal reconstruction exits cleanly when fund >= 0');
+
+    // No-confidence crisis after 30 days >= 85% dissatisfaction
+    muni3.dissatisfaction = 90;
+    for (let i = 0; i < 30; i++) Campaigns.stepDailyCrisis(st3, muni3);
+    check(muni3.crisisState.noConfidenceCount === 1 && muni3.dissatisfaction < 85,
+      `no-confidence triggers snap election after 30d (count=${muni3.crisisState.noConfidenceCount}, dissat=${muni3.dissatisfaction})`);
+
+    // Onboarding 3-step completion
+    Campaigns.markOnboardingStep(st3, 'stepInspect');
+    Campaigns.markOnboardingStep(st3, 'stepReorgOrFiscal');
+    const obDone = Campaigns.markOnboardingStep(st3, 'stepBudgetVote');
+    check(obDone && st3.onboarding.dismissed === true, '3-step onboarding auto-completes and dismisses');
+
+    // 1965 Era authenticity: localized Showa unit names & future sub-items locked until minYear
+    const st1965 = Sim.createNewGameState({ difficulty: 'easy', selectedTier: 'municipality', randomizeStart: false, startYear: 1965 });
+    const m1965 = Juris.getOrgByTier(st1965, 'municipality');
+    const hasModernDxUnit = m1965.units.some((u) => /デジタル|DX|脱炭素|こども未来/.test(u.name));
+    const hasShowaUnit = m1965.units.some((u) => /電子計算|電算|公害|児童福祉/.test(u.name));
+    const myNumberActive1965 = Juris.isSubActiveForYear(Juris.SUB_MAP.cr_mynumber, 1965);
+    const myNumberActive2016 = Juris.isSubActiveForYear(Juris.SUB_MAP.cr_mynumber, 2016);
+    const c1965 = Data.DOMAINS.filter((d) => m1965.domainStats[d.id].budgetConstrained).length;
+    check(!hasModernDxUnit && hasShowaUnit, '1965 start uses authentic Showa unit names (no デジタル/DX/脱炭素)');
+    check(!myNumberActive1965 && myNumberActive2016, '1965 locks modern sub-items (マイナンバー unlocks in 2016)');
+    check(c1965 === 0, `1965 easy Day-1 has 0 false budget constraints (got ${c1965})`);
+  }
+
   console.log(fails === 0 ? '\nALL REPOSITORY TESTS PASSED' : `\n${fails} FAILURE(S)`);
   process.exit(fails ? 1 : 0);
 })();

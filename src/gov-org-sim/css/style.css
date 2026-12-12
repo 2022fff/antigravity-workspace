@@ -1674,3 +1674,41 @@ body.show-hints .hint-inline {
   color: #0369a1;
   white-space: nowrap;
 }
+
+/* ====== v1.0 初回3ステップ・オンボーディングバー ====== */
+.onboarding-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.28rem 0.85rem;
+  background: linear-gradient(90deg, #eff6ff, #f0fdf4);
+  border-bottom: 1px solid #bfdbfe;
+  font-size: 0.78rem;
+  color: #1e3a8a;
+  flex-wrap: wrap;
+}
+.onboarding-steps {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.onboarding-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 99px;
+  background: #ffffff;
+  border: 1px solid #93c5fd;
+  font-weight: 700;
+  cursor: pointer;
+}
+.onboarding-step.done {
+  background: #dcfce7;
+  border-color: #86efac;
+  color: #166534;
+  text-decoration: line-through;
+}
+

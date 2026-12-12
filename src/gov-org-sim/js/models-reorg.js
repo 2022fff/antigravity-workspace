@@ -343,6 +343,7 @@
       createdDate: formatDateFull(state.date)
     };
     org.pendingReorgs.push(plan);
+    if (GovSim.Campaigns && !org.aiControlled) GovSim.Campaigns.markOnboardingStep(state, 'stepReorgOrFiscal');
     return { ok: true, plan, cost };
   }
 

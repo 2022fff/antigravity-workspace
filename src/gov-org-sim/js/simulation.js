@@ -979,9 +979,10 @@
 
     // 2. 政策事業予算3本柱（公共事業費 ／ 社会保障・医療扶助費 ／ 産業・環境・DX推進費）
     const bp = org.budgetPolicy || { publicWorksPct: 21, welfareMedPct: 29, industryDxPct: 19 };
-    const publicWorksTotal = Math.round(taxRevenue * (bp.publicWorksPct / 100));
+    const reconAusterity = org.crisisState && org.crisisState.fiscalReconstruction ? 0.94 : 1.0;
+    const publicWorksTotal = Math.round(taxRevenue * (bp.publicWorksPct / 100) * reconAusterity);
     const socialWelfareTotal = Math.round(taxRevenue * (bp.welfareMedPct / 100));
-    const industryDxTotal = Math.round(taxRevenue * (bp.industryDxPct / 100));
+    const industryDxTotal = Math.round(taxRevenue * (bp.industryDxPct / 100) * reconAusterity);
     // 所掌業務の増減に伴う事業費差分 ＋ 他機関への交付金
     const jurisdictionTotal = Math.round(juris.extraCost + juris.grantsOut);
 
@@ -1548,7 +1549,33 @@
 
       org.dissatisfaction = Models.clamp(org.dissatisfaction + deltaDissat, 0, 100);
       org.trustRating = Models.clamp(100 - org.dissatisfaction * 0.85 - Math.min(15, totalBacklog * 0.02), 5, 99);
+      if (GovSim.Campaigns) {
+        GovSim.Campaigns.stepDailyCrisis(state, org).forEach((n) => notifications.push(n));
+      }
     });
+
+    // 1月1日：年代解禁の所掌事務チェック（1965/1995開始時の時代進行ドラマ）
+    if (state.date.month === 1 && state.date.day === 1 && Juris && Juris.getNewlyUnlockedSubsForYear) {
+      const unlocked = Juris.getNewlyUnlockedSubsForYear(state.date.year);
+      if (unlocked.length > 0) {
+        const names = unlocked.slice(0, 3).map((s) => `「${s.name}」`).join('・');
+        const extra = unlocked.length > 3 ? ` ほか${unlocked.length - 3}件` : '';
+        state.organizations.forEach((org) => {
+          Models.addHistory(state, org, {
+            category: 'event',
+            subType: 'era',
+            title: `【制度新設・時代解禁】${state.date.year}年 新事務 ${names}${extra}`,
+            detail: '時代の進展に伴い、新たな法定・行政事務が所掌マップへ追加されました。'
+          });
+        });
+        notifications.push({
+          type: 'era',
+          title: `📜 ${state.date.year}年 新制度解禁（${unlocked.length}件）`,
+          body: `${names}${extra}が所掌マップへ追加されました。体制の見直しを検討してください。`,
+          autoPause: false
+        });
+      }
+    }
 
     if (Parliament && state.date.month === 2 && state.date.day === 1) {
       state.organizations.forEach((org) => {
@@ -1587,8 +1614,18 @@
             }
           }
           if (state.date.year >= parl.nextElectionYear && state.date.month === parl.nextElectionMonth) {
+            const evalRes = GovSim.Campaigns ? GovSim.Campaigns.evaluateTerm(state, org) : null;
             const elRes = Parliament.holdElection(state, org);
             if (!org.aiControlled) {
+              if (evalRes && evalRes.record) {
+                notifications.push({
+                  type: 'election',
+                  severity: evalRes.record.rank === 'D' ? 'warn' : 'info',
+                  title: `🏆 ${org.name} 第${evalRes.record.termNo}期 任期評価【ランク ${evalRes.record.rank}】（${evalRes.record.total}点）`,
+                  body: `${evalRes.record.title} ― ${evalRes.record.comment}${evalRes.bonusPt > 0 ? `（信任ボーナス +${evalRes.bonusPt}Pt）` : ''}`,
+                  autoPause: false
+                });
+              }
               notifications.push({
                 type: 'election',
                 title: `🗳️ ${org.name} ${parl.assemblyName} 改選結果！`,
@@ -1622,7 +1659,23 @@
       }
       state.organizations.forEach((org) => processMonthlyOrg(state, org));
       computeInterGovEffects(state);
-      state.organizations.forEach((org) => recalculateOrg(state, org));
+      state.organizations.forEach((org) => {
+        recalculateOrg(state, org);
+        if (GovSim.Campaigns) {
+          GovSim.Campaigns.stepMonthlyCrisis(state, org).forEach((n) => notifications.push(n));
+          const unlockedAch = GovSim.Campaigns.checkAchievements(state, org);
+          if (!org.aiControlled) {
+            unlockedAch.forEach((ach) => {
+              notifications.push({
+                type: 'achievement',
+                title: `🏅 実績解除：${ach.icon} ${ach.title}`,
+                body: ach.desc,
+                autoPause: false
+              });
+            });
+          }
+        }
+      });
     }
 
     return notifications;
@@ -1639,7 +1692,7 @@
     const era = Data.getEraForYear(startYear);
 
     const state = {
-      version: '0.9.0',
+      version: '1.0.0',
       difficulty: Juris && Juris.DIFFICULTY_MAP[config.difficulty] ? config.difficulty : 'normal',
       seq: 100,
       startYear,

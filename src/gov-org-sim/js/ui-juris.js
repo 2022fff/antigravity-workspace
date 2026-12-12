@@ -79,14 +79,19 @@
       return `<th class="${isAct ? 'active-col' : ''}"><span class="tier-tag ${t}">${m.short}</span> ${esc(m.label)} <span style="color:#7c3aed; font-size:0.75rem;">👑${pw}</span></th>`;
     }).join('');
 
+    const curYear = (state && state.date && state.date.year) || 2025;
+    const activeSubsAll = Juris.SUB_ITEMS.filter((s) => !Juris.isSubActiveForYear || Juris.isSubActiveForYear(s, curYear));
     const jSearch = (uiState.jurisSearch || '').trim().toLowerCase();
     const jCat = uiState.jurisCatFilter || 'all';
     const catList = ['all', '総務・財政', '都市・防災', '保健・医療', '市民・福祉', '産業・未来'];
+    const allBtnLabel = activeSubsAll.length < Juris.SUB_ITEMS.length
+      ? `全分野 (${activeSubsAll.length}/${Juris.SUB_ITEMS.length}細目・時代解禁)`
+      : `全分野 (${activeSubsAll.length}細目)`;
     const jurisFilterBar = `
       <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; margin-bottom:0.45rem; flex-wrap:wrap;">
         <div style="display:flex; gap:0.25rem; flex-wrap:wrap;">
           ${catList
-            .map((cat) => `<button type="button" class="btn btn-sm ${jCat === cat ? 'btn-primary' : ''}" data-action="set-juris-cat" data-cat="${esc(cat)}">${cat === 'all' ? `全分野 (${Juris.SUB_ITEMS.length}細目)` : esc(cat)}</button>`)
+            .map((cat) => `<button type="button" class="btn btn-sm ${jCat === cat ? 'btn-primary' : ''}" data-action="set-juris-cat" data-cat="${esc(cat)}">${cat === 'all' ? allBtnLabel : esc(cat)}</button>`)
             .join('')}
         </div>
         <input type="text" class="form-input" id="juris-search-input" style="max-width:14rem; padding:0.22rem 0.5rem; font-size:0.82rem;" placeholder="🔍 細目名で絞り込み..." value="${esc(uiState.jurisSearch)}">
@@ -96,7 +101,9 @@
     const matrixRows = Data.DOMAINS.filter((d) => jCat === 'all' || d.category === jCat)
       .map((d) => {
       const subs = (Juris.SUBS_BY_DOMAIN[d.id] || []).filter(
-        (sub) => !jSearch || sub.name.toLowerCase().indexOf(jSearch) !== -1 || d.name.toLowerCase().indexOf(jSearch) !== -1
+        (sub) =>
+          (!Juris.isSubActiveForYear || Juris.isSubActiveForYear(sub, curYear)) &&
+          (!jSearch || sub.name.toLowerCase().indexOf(jSearch) !== -1 || d.name.toLowerCase().indexOf(jSearch) !== -1)
       );
       if (jSearch && subs.length === 0) return '';
       const icon = Juris.DOMAIN_ICONS[d.id] || '📌';

@@ -172,6 +172,7 @@
     }
     org.finance.fund -= hireFee;
     if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
+    if (GovSim.Campaigns && !org.aiControlled) GovSim.Campaigns.markOnboardingStep(state, 'stepReorgOrFiscal');
     return { ok: true, count: actual, hireFee, wage, domainName: dom.shortName, fiscalTypeLabel: ft.label, hiredPeople };
   }
 

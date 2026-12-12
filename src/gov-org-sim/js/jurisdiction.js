@@ -292,9 +292,49 @@
     return (state.jurisdiction && state.jurisdiction[subId]) || (SUB_MAP[subId] && SUB_MAP[subId].owner);
   }
 
+  // 時代考証：近代・現代に創設された制度細目の解禁年（2025年開始時は全130細目が有効）
+  const SUB_MIN_YEARS = {
+    cr_resident_net: 2002,
+    cr_mynumber: 2016,
+    bf_ppp: 1999,
+    la_info_open: 1999,
+    ds_civil_protect: 2004,
+    es_recycle: 1995,
+    ew_system: 2000,
+    ew_care_cert: 2000,
+    ew_dementia_care: 2012,
+    ce_policy: 2015,
+    it_startup: 2005,
+    it_inbound: 2008,
+    dx_standard: 2020,
+    dx_cyber: 2010,
+    dx_pref_net: 2001,
+    dx_opendata: 2012,
+    dx_online: 2005,
+    dx_ai_rpa: 2022,
+    dx_facility: 2008,
+    ga_muni_shared: 1995
+  };
+
+  function isSubActiveForYear(sub, year) {
+    if (!sub) return false;
+    const minY = SUB_MIN_YEARS[sub.id];
+    if (!minY) return true;
+    return (year || 2025) >= minY;
+  }
+
+  function getSubMinYear(subId) {
+    return SUB_MIN_YEARS[subId] || 1965;
+  }
+
+  function getNewlyUnlockedSubsForYear(year) {
+    return SUB_ITEMS.filter((s) => SUB_MIN_YEARS[s.id] === year);
+  }
+
   function getOwnedSubs(state, org, domainId) {
     const list = domainId ? SUBS_BY_DOMAIN[domainId] || [] : SUB_ITEMS;
-    return list.filter((s) => getOwnerTier(state, s.id) === org.tier);
+    const yr = (state && state.date && state.date.year) || 2025;
+    return list.filter((s) => isSubActiveForYear(s, yr) && getOwnerTier(state, s.id) === org.tier);
   }
 
   function getOrgDomainWeight(state, org, domainId) {
@@ -661,12 +701,16 @@
     SUB_ITEMS,
     SUB_MAP,
     SUBS_BY_DOMAIN,
+    SUB_MIN_YEARS,
     INTERNAL_WEIGHT,
     DIFFICULTIES,
     DIFFICULTY_MAP,
     ensureJurisdictionState,
     getOrgByTier,
     getOwnerTier,
+    isSubActiveForYear,
+    getSubMinYear,
+    getNewlyUnlockedSubsForYear,
     getOwnedSubs,
     getOrgDomainWeight,
     computePower,

@@ -58,10 +58,18 @@
     const partyRowsHtml = ev.partyVotes
       .map((pv) => {
         const def = Parliament.PARTY_MAP[pv.id];
+        const rider = Parliament.PARTY_RIDERS && Parliament.PARTY_RIDERS[pv.id];
         const reasonPills = pv.reasons
           .map((r) => `<span class="mini-pill ${r.v > 0 ? 'good' : 'danger'}">${esc(r.label)} ${r.v > 0 ? '+' : ''}${r.v}</span>`)
           .join(' ');
         const canLobby = canEdit && pv.lobbyBonus < 32 && org.reorgPoints >= Parliament.LOBBY_COST;
+        const canRider = canEdit && rider && !pv.riderAccepted && org.reorgPoints >= rider.cost;
+        const votePillClass = pv.isBorderline ? 'warn' : pv.support ? 'good' : 'danger';
+        const votePillText = pv.isBorderline
+          ? `⚖️ 接戦 (${pv.score}±4)`
+          : pv.support
+          ? `⭕ 賛成 (${pv.score})`
+          : `❌ 反対 (${pv.score})`;
         return `
           <div class="party-row" style="border-left-color:${pv.color};" data-tip="${esc(def ? def.focusDesc : '')}">
             <div class="party-row-top">
@@ -71,8 +79,9 @@
                 <span class="mini-pill">${pv.seats}${esc(parl.unitLabel)}</span>
                 <span class="mini-pill" style="background:#eef2ff; color:#3730a3;">${esc(pv.shortTag)}</span>
               </div>
-              <div style="display:flex; align-items:center; gap:0.3rem;">
-                <span class="mini-pill ${pv.support ? 'good' : 'danger'}">${pv.support ? '⭕ 賛成' : '❌ 反対'} (${pv.score})</span>
+              <div style="display:flex; align-items:center; gap:0.28rem; flex-wrap:wrap;">
+                <span class="mini-pill ${votePillClass}" title="${pv.isBorderline ? '採決時の議場ムード（±4）で賛否が揺れる接戦ゾーンです。スコア55以上で確実可決！' : ''}">${votePillText}</span>
+                ${rider ? `<button type="button" class="btn btn-sm ${pv.riderAccepted ? 'btn-primary' : ''}" data-action="accept-party-rider" data-party-id="${esc(pv.id)}" ${!canRider ? 'disabled' : ''} title="付帯要求「${esc(rider.label)}」を受け入れて予算案を調整し、この会派に+14の合意ボーナスを得ます（${rider.cost}Pt）">${pv.riderAccepted ? '✅ 付帯合意済' : `📜 ${esc(rider.label)}(${rider.cost}Pt)`}</button>` : ''}
                 <button type="button" class="btn btn-sm" data-action="lobby-party" data-party-id="${esc(pv.id)}" ${!canLobby ? 'disabled' : ''} title="行革${Parliament.LOBBY_COST}Ptで今会期の賛成傾向を+16します">🤝 根回し(${Parliament.LOBBY_COST}Pt)</button>
               </div>
             </div>

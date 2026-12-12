@@ -146,6 +146,7 @@
     positions: { title: '🎖️ 職制・職名', w: 720, h: 590, x: 380, y: 40 },
     policy: { title: '⚙️ 政策・自動化', w: 720, h: 610, x: 350, y: 35 },
     archive: { title: '📜 改編史', w: 860, h: 620, x: 290, y: 32 },
+    awards: { title: '🏆 任期評価・実績・危機状況', w: 860, h: 620, x: 260, y: 26 },
     help: { title: '❓ ガイド', w: 680, h: 600, x: 380, y: 40 },
     saveload: { title: '💾 保存・読込', w: 560, h: 480, x: 420, y: 70 },
     newgame: { title: '🏛️ 新規スタート', w: 900, h: 660, x: 240, y: 14 }
@@ -496,7 +497,7 @@
     chromeEl.innerHTML = `
       <header class="top-header">
         <div class="brand-area">
-          <span class="brand-title">🏛️ 庁舎の系譜 v0.9.0</span>
+          <span class="brand-title">🏛️ 庁舎の系譜 v1.0.0</span>
           <span class="era-badge" id="chrome-era-badge"></span>
           <button class="speed-btn paused-active" id="chrome-ev-btn" data-action="open-win" data-win-type="demand" style="display:none;"></button>
         </div>
@@ -541,6 +542,7 @@
           <button type="button" class="btn btn-sm" id="chrome-tile-3pane" data-action="tile-wins" data-mode="3pane">📐 3画面整列</button>
         </div>
       </div>
+      <div class="onboarding-strip" id="chrome-onboarding-bar" style="display:none;"></div>
     `;
   }
 
@@ -689,6 +691,8 @@
           <strong class="${(org.finance.personnelRatioPct || 18) > 25 ? 'val-bad' : 'val-good'}">${org.finance.personnelRatioPct || 17.5}%</strong>
         </div>
         ${diffDef ? `<div class="kpi-chip" data-tip="難易度：${esc(diffDef.label)}（${esc(diffDef.tip)}）"><span>${diffDef.icon}</span><span class="kpi-chip-sub">${esc(diffDef.label)}</span></div>` : ''}
+        ${org.crisisState && org.crisisState.fiscalReconstruction ? `<button type="button" class="kpi-action-pill" style="background:rgba(185,28,28,0.55); border-color:#f87171;" data-action="open-win" data-win-type="awards">🚨 財政再生中</button>` : ''}
+        ${org.crisisState && (org.crisisState.highDissatDays || 0) >= 10 ? `<button type="button" class="kpi-action-pill" style="background:rgba(234,88,12,0.5); border-color:#fb923c;" data-action="open-win" data-win-type="awards">⚠️ 不信任警戒(${org.crisisState.highDissatDays}/30日)</button>` : ''}
         ${parl && parlAlert ? `<button type="button" class="kpi-action-pill" style="background:rgba(220,38,38,0.35); border-color:#f87171;" data-action="open-win" data-win-type="parliament">🏛️ ${parl.provisionalMode ? '暫定予算中' : '予算要承認'}</button>` : ''}
         ${inboxCount > 0 ? `<button type="button" class="kpi-action-pill" style="background:rgba(245,158,11,0.3); border-color:#fbbf24;" data-action="open-win" data-win-type="juris">📨 協議 ${inboxCount}件</button>` : ''}
       `;
@@ -705,6 +709,7 @@
     const inboxBadge = (state.juriInbox || []).length;
     const parlNeed = Parliament ? Parliament.needsBudgetApprovalSoon(state, org) : false;
     const parlShort = Parliament ? Parliament.ensureParliamentState(state, org).shortName : '議会';
+    const achCount = (org.achievements || []).length;
     const dockEl = document.getElementById('chrome-dock-launchers');
     if (dockEl) {
       const dockHtml = `
@@ -727,10 +732,34 @@
         <button type="button" class="dock-btn ${isWinOpen('positions') ? 'open' : ''}" data-action="open-win" data-win-type="positions">🎖️ 職制</button>
         <button type="button" class="dock-btn ${isWinOpen('policy') ? 'open' : ''}" data-action="open-win" data-win-type="policy">⚙️ 政策</button>
         <button type="button" class="dock-btn ${isWinOpen('archive') ? 'open' : ''}" data-action="open-win" data-win-type="archive">📜 改編史</button>
+        <button type="button" class="dock-btn ${isWinOpen('awards') ? 'open' : ''}" data-action="open-win" data-win-type="awards">🏆 任期・実績 ${achCount > 0 ? `<span class="badge-count" style="background:#ca8a04;">${achCount}</span>` : ''}</button>
       `;
       if (dockEl._lastHtml !== dockHtml) {
         dockEl.innerHTML = dockHtml;
         dockEl._lastHtml = dockHtml;
+      }
+    }
+    const obBar = document.getElementById('chrome-onboarding-bar');
+    if (obBar) {
+      if (GovSim.Campaigns) GovSim.Campaigns.ensureCampaignState(state, org);
+      const ob = state.onboarding;
+      if (ob && !ob.dismissed && !org.aiControlled) {
+        obBar.style.display = 'flex';
+        const obHtml = `
+          <div class="onboarding-steps">
+            <strong>🔰 はじめての3ステップ：</strong>
+            <button type="button" class="onboarding-step ${ob.stepInspect ? 'done' : ''}" data-action="open-win" data-win-type="org">${ob.stepInspect ? '✅' : '①'} 組織図・需要で不足部署を確認</button>
+            <button type="button" class="onboarding-step ${ob.stepReorgOrFiscal ? 'done' : ''}" data-action="open-win" data-win-type="reorg">${ob.stepReorgOrFiscal ? '✅' : '②'} 改編案登録 または 会計年度任用</button>
+            <button type="button" class="onboarding-step ${ob.stepBudgetVote ? 'done' : ''}" data-action="open-win" data-win-type="parliament">${ob.stepBudgetVote ? '✅' : '③'} 議会で予算案を採決</button>
+          </div>
+          <button type="button" class="btn btn-sm" data-action="dismiss-onboarding" title="ガイドを閉じる">✕ 閉じる</button>
+        `;
+        if (obBar._lastHtml !== obHtml) {
+          obBar.innerHTML = obHtml;
+          obBar._lastHtml = obHtml;
+        }
+      } else {
+        obBar.style.display = 'none';
       }
     }
     const t2 = document.getElementById('chrome-tile-2col');
@@ -1914,6 +1943,7 @@
     else if (win.type === 'positions') html = renderPositionsWindowBody(app.state, org);
     else if (win.type === 'policy') html = renderPolicyWindowBody(app.state, org);
     else if (win.type === 'archive') html = renderArchiveWindowBody(app.state, org);
+    else if (win.type === 'awards') html = GovSim.UIPanes.renderAwardsWindowBody(app.state, org);
     else if (win.type === 'help') html = renderHelpWindowBody();
     else if (win.type === 'staff_card') html = renderStaffCardWindowBody(app.state, org, win);
     else if (win.type === 'saveload') html = renderSaveLoadWindowBody(app);
