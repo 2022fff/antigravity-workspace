@@ -1126,7 +1126,16 @@
     bindEvents();
     await app.probeLocalDiskApi();
 
-    let loaded = app.loadFromStorage();
+    let loaded = null;
+    if (app.hasLocalDiskApi && UI.uiState.diskSaves.some((f) => f.name === 'autosave.json')) {
+      try {
+        const res = await fetch('/api/load?name=autosave.json', { cache: 'no-store' });
+        if (res.ok) loaded = migrateLoadedState(await res.json());
+      } catch (_) {}
+    }
+    if (!loaded) {
+      loaded = app.loadFromStorage();
+    }
     if (loaded) {
       app.state = loaded;
       Sim.computeInterGovEffects(app.state);
