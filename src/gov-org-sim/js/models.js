@@ -836,7 +836,7 @@
     const memo = String(params.memo || '').trim();
 
     const newUnit = {
-      id: nextId(state, 'u'),
+      id: params.plannedId || nextId(state, 'u'),
       name,
       parentId: parent.id,
       unitType,
@@ -1019,7 +1019,7 @@
 
     const metaB = Data.getUnitTypeMeta(unitTypeB);
     const unitB = {
-      id: nextId(state, 'u'),
+      id: params.plannedIdB || nextId(state, 'u'),
       name: nameB,
       parentId: placeUnderA ? unitA.id : unitA.parentId,
       unitType: unitTypeB,
@@ -1732,6 +1732,67 @@
     return count;
   }
 
+  // 予約済みの新設・分割部署を含めた「発令後プレビュー組織一覧」を返す（連鎖改編用）
+  function getProjectedUnits(org) {
+    const list = (org.units || []).slice();
+    const seen = {};
+    list.forEach((u) => {
+      seen[u.id] = true;
+    });
+    (org.pendingReorgs || []).forEach((p) => {
+      (p.createdUnits || []).forEach((cu) => {
+        if (!cu || !cu.id || seen[cu.id]) return;
+        seen[cu.id] = true;
+        list.push(
+          Object.assign({}, cu, {
+            isPlanned: true,
+            planId: p.id,
+            sourceOpType: p.opType,
+            agg: { directHeadcount: 0, headcount: 0, directQuota: cu.quota || 0, quota: cu.quota || 0, directSalaryCost: 0, totalSalaryCost: 0 },
+            lineage: [],
+            customDuties: []
+          })
+        );
+      });
+    });
+    return list;
+  }
+
+  function getProjectedUnitById(org, unitId) {
+    const existing = getUnitById(org, unitId);
+    if (existing) return existing;
+    const all = getProjectedUnits(org);
+    return all.find((u) => u.id === unitId) || null;
+  }
+
+  function getProjectedChildrenUnits(org, parentId) {
+    return getProjectedUnits(org).filter((u) => u.parentId === parentId);
+  }
+
+  function getProjectedUnitDepth(org, unitId) {
+    let depth = 0;
+    let cur = getProjectedUnitById(org, unitId);
+    while (cur && cur.parentId && depth < 12) {
+      depth++;
+      cur = getProjectedUnitById(org, cur.parentId);
+    }
+    return depth;
+  }
+
+  function getProjectedDescendantUnitIds(org, unitId) {
+    const res = [];
+    const stack = [unitId];
+    while (stack.length > 0) {
+      const cid = stack.pop();
+      const ch = getProjectedChildrenUnits(org, cid);
+      for (let i = 0; i < ch.length; i++) {
+        res.push(ch[i].id);
+        stack.push(ch[i].id);
+      }
+    }
+    return res;
+  }
+
   function calcReorgCost(org, opType, params) {
     params = params || {};
     if (opType === 'create') {
@@ -1771,18 +1832,32 @@
     let targetUnitId = null;
     let targetUnitName = '';
     let summary = '';
+    let createdUnits = [];
 
     if (opType === 'create') {
-      const parent = getUnitById(org, params.parentId);
+      const parent = getProjectedUnitById(org, params.parentId);
       if (!parent) return { ok: false, error: '上位部署が見つかりません。' };
       const name = String(params.name || '').trim();
       if (!name) return { ok: false, error: '新設する部署名を入力してください。' };
-      if (getUnitDepth(org, parent.id) >= 8) return { ok: false, error: '階層が深すぎます（最大8階層まで）。' };
+      if (getProjectedUnitDepth(org, parent.id) >= 8) return { ok: false, error: '階層が深すぎます（最大8階層まで）。' };
       const unitType = String(params.customUnitType || params.unitType || '係').trim() || '係';
-      const quota = clamp(parseInt(params.quota, 10) >= 0 ? parseInt(params.quota, 10) : 5, 0, 50);
+      const meta = Data.getUnitTypeMeta(unitType);
+      const domains = Array.isArray(params.domains) ? params.domains.slice() : [];
+      const quota = clamp(parseInt(params.quota, 10) >= 0 ? parseInt(params.quota, 10) : (domains.length > 0 ? 5 : 2), 0, 50);
+      const plannedId = nextId(state, 'u');
+      params.plannedId = plannedId;
+      createdUnits.push({
+        id: plannedId,
+        parentId: parent.id,
+        name,
+        unitType,
+        overheadTier: meta.overheadTier || 'small',
+        quota,
+        domains
+      });
       targetUnitId = parent.id;
       targetUnitName = parent.name;
-      summary = `➕ 新設：「${parent.name}」の下に「${name}」（${unitType}・定員${quota}名）`;
+      summary = `➕ 新設：「${parent.name}${parent.isPlanned ? '(予定)' : ''}」の下に「${name}」（${unitType}・定員${quota}名）`;
     } else if (opType === 'edit') {
       const unit = getUnitById(org, params.unitId);
       if (!unit) return { ok: false, error: '対象の部署が見つかりません。' };
@@ -1814,21 +1889,36 @@
       const nameA = String(params.nameA || '').trim() || `${unitA.name}第一`;
       const nameB = String(params.nameB || '').trim();
       if (!nameB) return { ok: false, error: '分割して新設する部署（B側）の名称を入力してください。' };
+      const unitTypeB = String(params.unitTypeB || unitA.unitType).trim();
+      const metaB = Data.getUnitTypeMeta(unitTypeB);
+      const domainsB = Array.isArray(params.domainsB) ? params.domainsB.slice() : [];
+      const quotaB = clamp(parseInt(params.quotaB, 10) >= 0 ? parseInt(params.quotaB, 10) : Math.max(2, Math.floor((unitA.quota || 5) / 2)), 0, 50);
+      const plannedIdB = nextId(state, 'u');
+      params.plannedIdB = plannedIdB;
+      createdUnits.push({
+        id: plannedIdB,
+        parentId: params.placeUnderA ? unitA.id : unitA.parentId,
+        name: nameB,
+        unitType: unitTypeB,
+        overheadTier: metaB.overheadTier || 'small',
+        quota: quotaB,
+        domains: domainsB
+      });
       targetUnitId = unitA.id;
       targetUnitName = unitA.name;
       summary = `✂️ 2分割：「${unitA.name}」→「${nameA}」＆「${nameB}」`;
     } else if (opType === 'move') {
       const unit = getUnitById(org, params.unitId);
-      const newParent = getUnitById(org, params.newParentId);
+      const newParent = getProjectedUnitById(org, params.newParentId);
       if (!unit || !newParent) return { ok: false, error: '移管元または移管先部署を選択してください。' };
       if (unit.parentId === null) return { ok: false, error: '最上位機関自体は移管できません。' };
-      if (unit.id === newParent.id || getDescendantUnitIds(org, unit.id).indexOf(newParent.id) !== -1) {
+      if (unit.id === newParent.id || getProjectedDescendantUnitIds(org, unit.id).indexOf(newParent.id) !== -1) {
         return { ok: false, error: '自身または自身の傘下部署へは移管できません。' };
       }
       if (unit.parentId === newParent.id) return { ok: false, error: 'すでにその上位部署の傘下にあります。' };
       targetUnitId = unit.id;
       targetUnitName = unit.name;
-      summary = `🔀 移管：「${unit.name}」を「${newParent.name}」傘下へ`;
+      summary = `🔀 移管：「${unit.name}」を「${newParent.name}${newParent.isPlanned ? '(予定)' : ''}」傘下へ`;
     } else if (opType === 'merge') {
       const keepU = getUnitById(org, params.keepUnitId);
       const absorbU = getUnitById(org, params.absorbUnitId);
@@ -1879,6 +1969,7 @@
       targetUnitId,
       targetUnitName,
       params,
+      createdUnits,
       summary,
       cost,
       createdDate: formatDateFull(state.date)
@@ -1892,8 +1983,41 @@
     const idx = org.pendingReorgs.findIndex((p) => p.id === planId);
     if (idx === -1) return { ok: false, error: '対象の改編案が見つかりません。' };
     const removed = org.pendingReorgs.splice(idx, 1)[0];
-    org.reorgPoints = clamp(org.reorgPoints + (removed.cost || 0), 0, org.reorgPointsCap || 120);
-    return { ok: true, removed };
+    let refunded = removed.cost || 0;
+    const deadUnitIds = {};
+    (removed.createdUnits || []).forEach((cu) => {
+      if (cu && cu.id) deadUnitIds[cu.id] = true;
+    });
+
+    // 削除された新設/分割予定部署に依存する後続の改編案も連動取消＆全額返還
+    let cascadedCount = 0;
+    let changed = Object.keys(deadUnitIds).length > 0;
+    while (changed) {
+      changed = false;
+      const keep = [];
+      for (let i = 0; i < org.pendingReorgs.length; i++) {
+        const p = org.pendingReorgs[i];
+        const pr = p.params || {};
+        const depends =
+          (pr.parentId && deadUnitIds[pr.parentId]) ||
+          (pr.newParentId && deadUnitIds[pr.newParentId]) ||
+          (pr.unitId && deadUnitIds[pr.unitId]);
+        if (depends) {
+          refunded += p.cost || 0;
+          cascadedCount++;
+          (p.createdUnits || []).forEach((cu) => {
+            if (cu && cu.id) deadUnitIds[cu.id] = true;
+          });
+          changed = true;
+        } else {
+          keep.push(p);
+        }
+      }
+      org.pendingReorgs = keep;
+    }
+
+    org.reorgPoints = clamp(org.reorgPoints + refunded, 0, org.reorgPointsCap || 120);
+    return { ok: true, removed, cascadedCount, refunded };
   }
 
   function clearPendingReorgsAction(state, org) {
@@ -2052,6 +2176,10 @@
     isScheduledReorgDay,
     getNextReorgDateInfo,
     estimateBulkAffectedCount,
+    getProjectedUnits,
+    getProjectedUnitById,
+    getProjectedChildrenUnits,
+    getProjectedUnitDepth,
     calcReorgCost,
     queueReorgPlanAction,
     cancelReorgPlanAction,

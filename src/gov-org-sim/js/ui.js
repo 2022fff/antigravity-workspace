@@ -7,6 +7,7 @@
   const Sim = GovSim.Sim;
   const Charts = GovSim.Charts;
   const Juris = GovSim.Juris;
+  const Parliament = GovSim.Parliament;
 
   function esc(str) {
     if (str === null || str === undefined) return '';
@@ -70,7 +71,11 @@
   }
 
   function ensureSelectedUnit(org) {
-    if (!uiState.selectedUnitId || !Models.getUnitById(org, uiState.selectedUnitId)) {
+    const exists =
+      uiState.selectedUnitId &&
+      (Models.getUnitById(org, uiState.selectedUnitId) ||
+        (Models.getProjectedUnitById && Models.getProjectedUnitById(org, uiState.selectedUnitId)));
+    if (!exists) {
       const firstChild = Models.getChildrenUnits(org, org.rootUnitId)[0];
       uiState.selectedUnitId = firstChild ? firstChild.id : org.rootUnitId;
     }
@@ -129,6 +134,7 @@
     reorg: { title: '🛠️ 部署改編・改革案', w: 600, h: 630, x: 640, y: 20 },
     bulk: { title: '🔄 一括組織改編', w: 600, h: 540, x: 460, y: 40 },
     juris: { title: '🗺️ 所掌・権限マップ', w: 980, h: 660, x: 160, y: 18 },
+    parliament: { title: '🏛️ 議会・予算・選挙', w: 880, h: 650, x: 210, y: 20 },
     demand: { title: '📊 需要・時事', w: 680, h: 560, x: 876, y: 8 },
     stats: { title: '📈 予算・統計', w: 700, h: 600, x: 836, y: 30 },
     hr: { title: '👥 人事・名簿', w: 920, h: 640, x: 320, y: 28 },
@@ -403,7 +409,7 @@
     }
 
     function walk(uId, depth, topAncestorId) {
-      const u = Models.getUnitById(org, uId);
+      const u = opts.includePlanned && Models.getProjectedUnitById ? Models.getProjectedUnitById(org, uId) : Models.getUnitById(org, uId);
       if (!u) return;
       if (u.parentId !== null && uiState.vtpDeptFilter !== 'all' && topAncestorId !== uiState.vtpDeptFilter) return;
 
@@ -445,6 +451,7 @@
                 <span style="color:#94a3b8;">${indent}</span>
                 <span class="lvl-tag" style="background:${meta.color}; color:#fff;">${esc(u.unitType)}</span>
                 <span>${esc(u.name)}</span>
+                ${u.isPlanned ? '<span class="planned-new-chip">🆕予定</span>' : ''}
                 ${domNames ? `<span style="color:#64748b; font-size:0.8rem; margin-left:4px;">[${esc(domNames)}]</span>` : ''}
               </div>
               <div style="display:flex; align-items:center; gap:6px; flex-shrink:0; font-size:0.84rem;">
@@ -456,7 +463,7 @@
         }
       }
 
-      const ch = Models.getChildrenUnits(org, u.id);
+      const ch = opts.includePlanned && Models.getProjectedChildrenUnits ? Models.getProjectedChildrenUnits(org, u.id) : Models.getChildrenUnits(org, u.id);
       for (let i = 0; i < ch.length; i++) {
         walk(ch[i].id, depth + 1, u.parentId === null ? ch[i].id : topAncestorId);
       }
@@ -484,7 +491,7 @@
     chromeEl.innerHTML = `
       <header class="top-header">
         <div class="brand-area">
-          <span class="brand-title">🏛️ 庁舎の系譜 v0.5</span>
+          <span class="brand-title">🏛️ 庁舎の系譜 v0.6</span>
           <span class="era-badge" id="chrome-era-badge"></span>
           <button class="speed-btn paused-active" id="chrome-ev-btn" data-action="open-win" data-win-type="demand" style="display:none;"></button>
         </div>
@@ -630,6 +637,8 @@
       const powerTip = `${tips.kpi_power || ''} 現在 ${curPower}（開始時 ${basePower}・歳入補正 ${powerPct >= 0 ? '+' : ''}${powerPct}%）`;
       const inboxCount = (state.juriInbox || []).length;
       const diffDef = Juris && Juris.DIFFICULTY_MAP[state.difficulty];
+      const parl = Parliament ? Parliament.ensureParliamentState(state, org) : null;
+      const parlAlert = Parliament ? Parliament.needsBudgetApprovalSoon(state, org) : false;
 
       kpiEl.innerHTML = `
         <div class="kpi-chip" data-tip="${esc(tips.kpi_headcount)}">
@@ -669,6 +678,7 @@
           <strong class="${(org.finance.personnelRatioPct || 18) > 25 ? 'val-bad' : 'val-good'}">${org.finance.personnelRatioPct || 17.5}%</strong>
         </div>
         ${diffDef ? `<div class="kpi-chip" data-tip="難易度：${esc(diffDef.label)}（${esc(diffDef.tip)}）"><span>${diffDef.icon}</span><span class="kpi-chip-sub">${esc(diffDef.label)}</span></div>` : ''}
+        ${parl && parlAlert ? `<button type="button" class="kpi-action-pill" style="background:rgba(220,38,38,0.35); border-color:#f87171;" data-action="open-win" data-win-type="parliament">🏛️ ${parl.provisionalMode ? '暫定予算中' : '予算要承認'}</button>` : ''}
         ${inboxCount > 0 ? `<button type="button" class="kpi-action-pill" style="background:rgba(245,158,11,0.3); border-color:#fbbf24;" data-action="open-win" data-win-type="juris">📨 協議 ${inboxCount}件</button>` : ''}
       `;
     }
@@ -678,6 +688,8 @@
       return uiState.windows.some((w) => w.type === type && !w.minimized);
     }
     const inboxBadge = (state.juriInbox || []).length;
+    const parlNeed = Parliament ? Parliament.needsBudgetApprovalSoon(state, org) : false;
+    const parlShort = Parliament ? Parliament.ensureParliamentState(state, org).shortName : '議会';
     const dockEl = document.getElementById('chrome-dock-launchers');
     if (dockEl) {
       dockEl.innerHTML = `
@@ -691,6 +703,9 @@
         <button type="button" class="dock-btn ${isWinOpen('bulk') ? 'open' : ''}" data-action="open-win" data-win-type="bulk">🔄 一括改編</button>
         <button type="button" class="dock-btn ${isWinOpen('demand') ? 'open' : ''}" data-action="open-win" data-win-type="demand">
           📊 需要・時事 ${shortageDomains > 0 ? `<span class="badge-count">${shortageDomains}</span>` : ''}
+        </button>
+        <button type="button" class="dock-btn ${isWinOpen('parliament') ? 'open' : ''}" data-action="open-win" data-win-type="parliament">
+          🏛️ ${esc(parlShort)}・予算 ${parlNeed ? '<span class="badge-count" style="background:#dc2626;">!</span>' : ''}
         </button>
         <button type="button" class="dock-btn ${isWinOpen('stats') ? 'open' : ''}" data-action="open-win" data-win-type="stats">📈 予算・統計</button>
         <button type="button" class="dock-btn ${isWinOpen('hr') ? 'open' : ''}" data-action="open-win" data-win-type="hr">👥 人事</button>
@@ -711,10 +726,13 @@
   function renderOrgWindowBody(state, org) {
     Models.ensureOrgReorgState(org);
     ensureSelectedUnit(org);
-    const sel = Models.getUnitById(org, uiState.selectedUnitId) || Models.getUnitById(org, org.rootUnitId);
-    const selAgg = Models.getUnitAggregate(org, sel.id);
+    const sel = Models.getProjectedUnitById(org, uiState.selectedUnitId) || Models.getUnitById(org, org.rootUnitId);
+    const isSelPlanned = Boolean(sel && sel.isPlanned);
+    const selAgg = isSelPlanned
+      ? { directHeadcount: 0, headcount: 0, quota: sel.quota || 0 }
+      : Models.getUnitAggregate(org, sel.id);
     const selDiag = sel.diagnostics || {};
-    const dutyInfo = Models.getUnitDutiesAndStatus(org, sel);
+    const dutyInfo = isSelPlanned ? { clauses: [], vibeColor: '#0ea5e9', vibeText: '次期定期機構改革で新設される予定の部署です。このまま傘下に課や係を続けて予約できます。' } : Models.getUnitDutiesAndStatus(org, sel);
     const filterTxt = (uiState.orgTreeFilter || '').trim().toLowerCase();
 
     const pendingUnitCountMap = {};
@@ -723,20 +741,25 @@
     });
 
     function renderNode(uId) {
-      const u = Models.getUnitById(org, uId);
+      const u = Models.getProjectedUnitById(org, uId);
       if (!u) return '';
-      const children = Models.getChildrenUnits(org, uId);
-      const agg = Models.getUnitAggregate(org, uId);
+      const children = Models.getProjectedChildrenUnits(org, uId);
+      const agg = u.isPlanned ? { headcount: 0, quota: u.quota || 0 } : Models.getUnitAggregate(org, uId);
       const meta = Data.getUnitTypeMeta(u.unitType);
       const isSel = uiState.selectedUnitId === u.id;
       const isCollapsed = Boolean(uiState.collapsedUnits[u.id]) && !filterTxt;
 
       if (filterTxt && u.parentId !== null) {
-        const subIds = [u.id].concat(Models.getDescendantUnitIds(org, u.id));
-        const anyMatch = subIds.some((id) => {
-          const node = Models.getUnitById(org, id);
-          return node && (node.name.toLowerCase().indexOf(filterTxt) !== -1 || node.unitType.toLowerCase().indexOf(filterTxt) !== -1);
-        });
+        const matchSelf = u.name.toLowerCase().indexOf(filterTxt) !== -1 || u.unitType.toLowerCase().indexOf(filterTxt) !== -1;
+        const anyChildMatch = children.some((c) => c.name.toLowerCase().indexOf(filterTxt) !== -1);
+        const subIds = u.isPlanned ? [u.id] : [u.id].concat(Models.getDescendantUnitIds(org, u.id));
+        const anyMatch =
+          matchSelf ||
+          anyChildMatch ||
+          subIds.some((id) => {
+            const node = Models.getProjectedUnitById(org, id);
+            return node && (node.name.toLowerCase().indexOf(filterTxt) !== -1 || node.unitType.toLowerCase().indexOf(filterTxt) !== -1);
+          });
         if (!anyMatch) return '';
       }
 
@@ -749,6 +772,9 @@
         })
         .join(' ');
 
+      const plannedChip = u.isPlanned
+        ? `<span class="planned-new-chip" title="発令予定の部署（クリックして傘下に課・係を新設できます）">🆕${u.sourceOpType === 'split' ? '分割新設予定' : '新設予定'}</span>`
+        : '';
       const pendingBadge = pendingUnitCountMap[u.id]
         ? `<span class="pending-reorg-chip" title="次期定期機構改革案に ${pendingUnitCountMap[u.id]}件登録済み">📝改編予定(${pendingUnitCountMap[u.id]})</span>`
         : '';
@@ -758,19 +784,20 @@
           ? `<button class="btn btn-sm" style="padding:0 4px; font-size:0.78rem;" data-action="toggle-collapse-unit" data-unit-id="${esc(u.id)}">${isCollapsed ? `▶(${children.length})` : '▼'}</button>`
           : '';
 
-      const qClass = agg.quota > 0 && agg.headcount === 0 ? 'empty' : agg.headcount < agg.quota * 0.85 ? 'under' : '';
+      const qClass = u.isPlanned ? '' : agg.quota > 0 && agg.headcount === 0 ? 'empty' : agg.headcount < agg.quota * 0.85 ? 'under' : '';
 
       return `
         <div>
-          <div class="unit-node-card ${isSel ? 'selected' : ''}" style="border-left-color:${meta.color};" data-action="select-unit" data-unit-id="${esc(u.id)}" data-ctx-unit="${esc(u.id)}">
+          <div class="unit-node-card ${u.isPlanned ? 'planned-unit' : ''} ${isSel ? 'selected' : ''}" style="border-left-color:${meta.color};" data-action="select-unit" data-unit-id="${esc(u.id)}" ${u.isPlanned ? '' : `data-ctx-unit="${esc(u.id)}"`}>
             <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
               ${collapseBtn}
               <span class="lvl-tag" style="background:${meta.color}; color:#fff;">${esc(u.unitType)}</span>
               <strong>${esc(u.name)}</strong>
+              ${plannedChip}
               ${pendingBadge}
               ${domChips}
             </div>
-            <span class="quota-pill ${qClass}">${agg.headcount}/${agg.quota}名</span>
+            <span class="quota-pill ${qClass}">${u.isPlanned ? `予定 定員${agg.quota}名` : `${agg.headcount}/${agg.quota}名`}</span>
           </div>
           ${
             children.length > 0 && !isCollapsed
@@ -886,11 +913,20 @@
             </div>
 
             <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:8px;">
-              <button class="btn btn-sm btn-primary" data-action="open-reorg-for" data-reorg-tab="edit">✏️ 編集・分掌追記</button>
-              <button class="btn btn-sm btn-primary" data-action="open-reorg-for" data-reorg-tab="create">➕ 傘下新設</button>
-              <button class="btn btn-sm btn-primary" data-action="open-reorg-for" data-reorg-tab="split" ${sel.parentId === null ? 'disabled' : ''}>✂️ 分割</button>
-              <button class="btn btn-sm" data-action="open-bulk-for" data-unit-id="${esc(sel.id)}">🔄 傘下一括改編</button>
-              <button class="btn btn-sm" data-action="open-hr-source" data-unit-id="${esc(sel.id)}">👥 異動発令</button>
+              ${
+                isSelPlanned
+                  ? `
+                    <button class="btn btn-sm btn-primary" data-action="select-planned-for-create" data-unit-id="${esc(sel.id)}">➕ この予定部署の傘下に課・係を新設</button>
+                    <button class="btn btn-sm btn-danger" data-action="cancel-reorg-plan" data-plan-id="${esc(sel.planId)}">✕ この新設予定を取消</button>
+                  `
+                  : `
+                    <button class="btn btn-sm btn-primary" data-action="open-reorg-for" data-reorg-tab="edit">✏️ 編集・分掌追記</button>
+                    <button class="btn btn-sm btn-primary" data-action="open-reorg-for" data-reorg-tab="create">➕ 傘下新設</button>
+                    <button class="btn btn-sm btn-primary" data-action="open-reorg-for" data-reorg-tab="split" ${sel.parentId === null ? 'disabled' : ''}>✂️ 分割</button>
+                    <button class="btn btn-sm" data-action="open-bulk-for" data-unit-id="${esc(sel.id)}">🔄 傘下一括改編</button>
+                    <button class="btn btn-sm" data-action="open-hr-source" data-unit-id="${esc(sel.id)}">👥 異動発令</button>
+                  `
+              }
             </div>
           </div>
 
@@ -945,7 +981,10 @@
                     <strong>#${idx + 1}</strong> ${esc(p.summary)}
                     <span class="lvl-tag" style="margin-left:0.3rem; background:#dbeafe; color:#1e40af;">-${p.cost}Pt確保済</span>
                   </div>
-                  <button type="button" class="btn btn-sm btn-danger" data-action="cancel-reorg-plan" data-plan-id="${esc(p.id)}" ${!canEdit ? 'disabled' : ''} title="取り消して行革ポイントを返還">✕ 取消</button>
+                  <div style="display:flex; gap:0.25rem; flex-shrink:0;">
+                    ${p.createdUnits && p.createdUnits.length > 0 ? `<button type="button" class="btn btn-sm btn-primary" data-action="select-planned-for-create" data-unit-id="${esc(p.createdUnits[0].id)}" ${!canEdit ? 'disabled' : ''} title="この新設/分割予定部署の下に課や係を続けて予約します">➕ 傘下に新設</button>` : ''}
+                    <button type="button" class="btn btn-sm btn-danger" data-action="cancel-reorg-plan" data-plan-id="${esc(p.id)}" ${!canEdit ? 'disabled' : ''} title="取り消して行革ポイントを返還">✕ 取消</button>
+                  </div>
                 </div>
               `
             )
@@ -992,9 +1031,11 @@
   function renderReorgWindowBody(state, org) {
     Models.ensureOrgReorgState(org);
     ensureSelectedUnit(org);
-    const unit = Models.getUnitById(org, uiState.selectedUnitId) || Models.getUnitById(org, org.rootUnitId);
+    const unit = Models.getProjectedUnitById(org, uiState.selectedUnitId) || Models.getUnitById(org, org.rootUnitId);
+    const isPlanned = Boolean(unit && unit.isPlanned);
     const isRoot = unit.parentId === null;
     const canEdit = !org.aiControlled;
+    if (isPlanned && uiState.reorgTab !== 'create') uiState.reorgTab = 'create';
 
     const unitTypeOptions = (selectedVal) =>
       Data.UNIT_TYPES.filter((t) => t.id !== 'root')
@@ -1165,7 +1206,7 @@
           uiState.pickedMoveParentId = unit.parentId;
         }
         formHtml = `
-          ${renderVisualUnitPicker(org, { pickedId: uiState.pickedMoveParentId, excludeIds: exclude, actionName: 'pick-move-parent', maxHeight: 220 })}
+          ${renderVisualUnitPicker(org, { pickedId: uiState.pickedMoveParentId, excludeIds: exclude, includePlanned: true, actionName: 'pick-move-parent', maxHeight: 220 })}
           <input type="text" class="form-input" id="reorg-move-memo" placeholder="移管理由メモ（任意）" style="margin:8px 0;">
           <button class="btn btn-primary" data-action="exec-move-unit" ${!canEdit ? 'disabled' : ''}>📋 移管案を登録（消費 8Pt）</button>
         `;
@@ -1205,16 +1246,17 @@
 
     return `
       ${renderPendingReorgsPanel(state, org)}
-      <div style="font-size:0.88rem; margin-bottom:7px; padding:5px 8px; background:#eff6ff; border-radius:5px; border:1px solid #bfdbfe;">
-        対象：<strong>[${esc(unit.unitType)}] ${esc(Models.getUnitPathNames(org, unit.id))}</strong>
+      <div style="font-size:0.88rem; margin-bottom:7px; padding:5px 8px; background:${isPlanned ? '#f0f9ff' : '#eff6ff'}; border-radius:5px; border:1px ${isPlanned ? 'dashed #0ea5e9' : 'solid #bfdbfe'};">
+        対象：${isPlanned ? '<span class="planned-new-chip" style="margin-right:4px;">🆕発令予定</span>' : ''}<strong>[${esc(unit.unitType)}] ${esc(isPlanned ? unit.name : Models.getUnitPathNames(org, unit.id))}</strong>
+        ${isPlanned ? '<div style="font-size:0.78rem; color:#0369a1; margin-top:2px;">この発令予定部署の直下に課や係を続けて予約できます（親案と一緒に4月発令されます）。</div>' : ''}
       </div>
       <div class="sub-tabs">
-        <button class="btn btn-sm ${tab === 'edit' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="edit">✏️ 編集・分掌 (5Pt)</button>
+        <button class="btn btn-sm ${tab === 'edit' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="edit" ${isPlanned ? 'disabled' : ''}>✏️ 編集 (5Pt)</button>
         <button class="btn btn-sm ${tab === 'create' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="create">➕ 傘下新設 (10〜20Pt)</button>
-        <button class="btn btn-sm ${tab === 'split' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="split">✂️ 2分割 (12Pt)</button>
-        <button class="btn btn-sm ${tab === 'move' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="move">🔀 移管 (8Pt)</button>
-        <button class="btn btn-sm ${tab === 'merge' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="merge">🔗 統合 (10Pt)</button>
-        <button class="btn btn-sm ${tab === 'abolish' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="abolish">🗑️ 廃止 (6Pt)</button>
+        <button class="btn btn-sm ${tab === 'split' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="split" ${isPlanned ? 'disabled' : ''}>✂️ 2分割 (12Pt)</button>
+        <button class="btn btn-sm ${tab === 'move' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="move" ${isPlanned ? 'disabled' : ''}>🔀 移管 (8Pt)</button>
+        <button class="btn btn-sm ${tab === 'merge' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="merge" ${isPlanned ? 'disabled' : ''}>🔗 統合 (10Pt)</button>
+        <button class="btn btn-sm ${tab === 'abolish' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="abolish" ${isPlanned ? 'disabled' : ''}>🗑️ 廃止 (6Pt)</button>
       </div>
       ${formHtml}
     `;
@@ -1559,7 +1601,140 @@
     `;
   }
 
-  // ====== [4] 需要・時事分析ウィンドウ（ゲーム風16タイル ＋ 所掌細目 ＋ 折りたたみ算出内訳） ======
+  // ====== [3.8] 議会・予算・選挙ウィンドウ（国会・県議会・市議会・理事会） ======
+  function renderParliamentWindowBody(state, org) {
+    if (!Parliament) return '<div>議会モジュールが読み込まれていません。</div>';
+    Models.ensureOrgReorgState(org);
+    const parl = Parliament.ensureParliamentState(state, org);
+    const ev = Parliament.evaluateBudgetBill(state, org, parl.draftBudget);
+    const bc = org.budgetConstraints || Parliament.computeBudgetConstraints(state, org);
+    const canEdit = !org.aiControlled;
+    const fy = state.date.month >= 1 && state.date.month <= 3 ? state.date.year : state.date.year;
+    const isApproved = !parl.provisionalMode && parl.budgetApprovedYear >= fy;
+
+    const statusBadge = parl.provisionalMode
+      ? '<span class="mini-pill danger">🚨 暫定予算中（事業費 −12%）</span>'
+      : isApproved
+      ? `<span class="mini-pill good">✅ ${fy}年度 予算承認済</span>`
+      : `<span class="mini-pill warn">📋 ${fy}年度 予算未承認（3月末期限）</span>`;
+
+    const draftRowsHtml = Parliament.BUDGET_GROUPS.map((bg) => {
+      const curVal = parl.draftBudget[bg.key] || bg.basePct;
+      const approvedVal = (org.budgetPolicy && org.budgetPolicy[bg.key]) || bg.basePct;
+      const g = bc.groups[bg.id];
+      const reqPct = g ? g.requiredPct : bg.basePct;
+      const ratio = Math.round(((curVal * bc.execMult) / Math.max(8, reqPct)) * 100);
+      const col = ratio < 96 ? '#dc2626' : ratio >= 100 ? '#059669' : '#d97706';
+      const fillW = Math.min(100, Math.round((curVal / Math.max(1, reqPct * 1.25)) * 100));
+      return `
+        <div style="border:1px solid ${ratio < 96 ? '#fca5a5' : '#e2e8f0'}; border-radius:0.42rem; padding:0.5rem 0.6rem; margin-bottom:0.48rem; background:#f8fafc;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem;">
+            <strong style="font-size:0.86rem;">${bg.icon} ${esc(bg.label)}</strong>
+            <div style="display:flex; align-items:center; gap:0.28rem;">
+              <button type="button" class="btn btn-sm" data-action="adj-draft-budget" data-key="${esc(bg.key)}" data-delta="-2" ${!canEdit ? 'disabled' : ''}>−2%</button>
+              <strong style="min-width:2.8rem; text-align:center; font-size:0.95rem; color:${col};">${curVal}%</strong>
+              <button type="button" class="btn btn-sm" data-action="adj-draft-budget" data-key="${esc(bg.key)}" data-delta="2" ${!canEdit ? 'disabled' : ''}>＋2%</button>
+            </div>
+          </div>
+          <div class="progress-track" style="height:0.36rem; margin:0.3rem 0;">
+            <div class="progress-fill" style="width:${fillW}%; background:${col};"></div>
+            <div style="position:absolute; top:0; bottom:0; left:80%; width:2px; background:#0f172a;"></div>
+          </div>
+          <div style="display:flex; justify-content:space-between; font-size:0.75rem; color:#64748b;">
+            <span>現行承認 ${approvedVal}% ／ 必要目安 ${reqPct}%</span>
+            <strong style="color:${col};">${ratio < 96 ? `💸予算不足(${ratio}%)` : `充足見込 ${ratio}%`}</strong>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const partyRowsHtml = ev.partyVotes
+      .map((pv) => {
+        const def = Parliament.PARTY_MAP[pv.id];
+        const reasonPills = pv.reasons
+          .map((r) => `<span class="mini-pill ${r.v > 0 ? 'good' : 'danger'}">${esc(r.label)} ${r.v > 0 ? '+' : ''}${r.v}</span>`)
+          .join(' ');
+        const canLobby = canEdit && pv.lobbyBonus < 32 && org.reorgPoints >= Parliament.LOBBY_COST;
+        return `
+          <div class="party-row" style="border-left-color:${pv.color};" data-tip="${esc(def ? def.focusDesc : '')}">
+            <div class="party-row-top">
+              <div>
+                <span>${pv.icon}</span>
+                <strong>${esc(pv.name)}</strong>
+                <span class="mini-pill">${pv.seats}${esc(parl.unitLabel)}</span>
+                <span class="mini-pill" style="background:#eef2ff; color:#3730a3;">${esc(pv.shortTag)}</span>
+              </div>
+              <div style="display:flex; align-items:center; gap:0.3rem;">
+                <span class="mini-pill ${pv.support ? 'good' : 'danger'}">${pv.support ? '⭕ 賛成' : '❌ 反対'} (${pv.score})</span>
+                <button type="button" class="btn btn-sm" data-action="lobby-party" data-party-id="${esc(pv.id)}" ${!canLobby ? 'disabled' : ''} title="行革${Parliament.LOBBY_COST}Ptで今会期の賛成傾向を+16します">🤝 根回し(${Parliament.LOBBY_COST}Pt)</button>
+              </div>
+            </div>
+            ${reasonPills ? `<div style="display:flex; flex-wrap:wrap; gap:0.22rem; margin-top:0.28rem;">${reasonPills}</div>` : ''}
+          </div>
+        `;
+      })
+      .join('');
+
+    const projBal = ev.projectedFin.balance || 0;
+    const projPR = ev.projectedFin.personnelRatioPct || 18;
+    const electionRows = (parl.electionHistory || [])
+      .map((h) => `<div style="font-size:0.8rem; padding:0.22rem 0; border-bottom:1px dashed #e2e8f0;"><strong>${h.year}年${h.month}月</strong>：${esc(h.summary)}</div>`)
+      .join('');
+
+    return `
+      <div class="parl-topbar">
+        <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+          <strong style="font-size:1rem;">🏛️ ${esc(org.name)} ${esc(parl.assemblyName)}</strong>
+          ${statusBadge}
+        </div>
+        <div style="display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap; font-size:0.82rem;">
+          <span class="mini-pill">定数 ${parl.totalSeats}${esc(parl.unitLabel)}（過半数 ${ev.majority}）</span>
+          <span class="mini-pill purple">🗳️ 次回改選 ${parl.nextElectionYear}年${parl.nextElectionMonth}月</span>
+        </div>
+      </div>
+
+      <div class="hint-text">各政党・会派は重視する予算が異なります。事業費を削ると「人はいるが金がない」予算制約がかかり、増やしすぎると赤字で財政規律派が反対します。毎年3月末までに過半数で予算を成立させてください。</div>
+
+      <div class="parl-layout">
+        <div class="parl-card">
+          <strong style="font-size:0.9rem; display:block; margin-bottom:0.45rem;">📝 予算案編成（歳入に対する事業費配分）</strong>
+          ${draftRowsHtml}
+
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.4rem; margin:0.55rem 0; font-size:0.8rem;">
+            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:0.35rem; padding:0.36rem 0.5rem;">
+              <div style="color:#64748b; font-size:0.74rem;">予算案の月次収支見込</div>
+              <strong style="color:${projBal >= 0 ? '#059669' : '#dc2626'};">${projBal >= 0 ? '+' : ''}${esc(Data.formatMoney(projBal))}/月</strong>
+            </div>
+            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:0.35rem; padding:0.36rem 0.5rem;">
+              <div style="color:#64748b; font-size:0.74rem;">人件費率 ／ 事業費計</div>
+              <strong style="color:${projPR > 22 ? '#dc2626' : '#0f172a'};">${projPR}% ／ 計${ev.totalProjPct}%</strong>
+            </div>
+          </div>
+
+          <button type="button" class="btn ${ev.passed ? 'btn-primary' : 'btn-danger'}" style="width:100%; padding:0.5rem;" data-action="submit-budget-vote" ${!canEdit ? 'disabled' : ''}>
+            🗳️ ${esc(parl.assemblyName)}で予算案を採決（賛成 ${ev.yesSeats} ／ 過半数 ${ev.majority}）
+          </button>
+        </div>
+
+        <div class="parl-card">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.25rem;">
+            <strong style="font-size:0.9rem;">🪑 議席構成 ＆ 賛否見込み</strong>
+            <span style="font-size:0.78rem; color:#64748b;">保有 ⚡${org.reorgPoints}Pt</span>
+          </div>
+          ${Parliament.renderParliamentArcSvg(parl, ev)}
+          <div class="parl-scroll" style="max-height:20rem; overflow-y:auto; margin-top:0.4rem;">
+            ${partyRowsHtml}
+          </div>
+          <details class="game-details">
+            <summary><span>🗳️ 選挙・改選履歴</span><span style="font-size:0.74rem; color:#64748b;">${(parl.electionHistory || []).length}件</span></summary>
+            <div class="game-details-body">${electionRows || '履歴なし'}</div>
+          </details>
+        </div>
+      </div>
+    `;
+  }
+
+  // ====== [4] 需要・時事分析ウィンドウ（ゲーム風17タイル ＋ 所掌細目 ＋ 予算制約 ＋ 折りたたみ内訳） ======
   function renderDemandBreakdownPanel(state, org, domainId) {
     if (!domainId) return '';
     const domDef = Data.DOMAIN_MAP[domainId];
@@ -1637,6 +1812,16 @@
         </div>
 
         <div class="sub-chip-row">${subsHtml}</div>
+        ${
+          cap.budgetConstrained
+            ? `
+              <div class="budget-constraint-alert">
+                <span>💸 <strong>予算不足による制約</strong>：職員力 ${cap.staffCapacity.toLocaleString()} → ${esc(cap.budgetGroupName)}上限 ${cap.budgetCap.toLocaleString()}（資金充足 ${Math.round(cap.fundingRatio * 100)}%）</span>
+                <button type="button" class="btn btn-sm btn-primary" data-action="open-win" data-win-type="parliament">🏛️ 議会で予算増額</button>
+              </div>
+            `
+            : ''
+        }
 
         <details class="game-details">
           <summary><span>📐 算出内訳（需要・処理力）</span><span style="font-size:0.76rem; color:#64748b;">クリックで展開</span></summary>
@@ -1665,6 +1850,7 @@
                   <span class="formula-pill">DX <strong>×${cap.dxOrgBonus.toFixed(2)}</strong></span>
                   <span class="formula-pill">福利 <strong>×${cap.welfareOutputMult.toFixed(2)}</strong></span>
                   ${cap.siloMult < 0.995 ? `<span class="formula-pill warn">縦割 <strong>×${cap.siloMult.toFixed(2)}</strong></span>` : ''}
+                  ${cap.affairsBottleneckMult && cap.affairsBottleneckMult < 0.995 ? `<span class="formula-pill warn">庶務滞り <strong>×${cap.affairsBottleneckMult.toFixed(2)}</strong></span>` : ''}
                 </div>
                 <div style="max-height:9rem; overflow-y:auto; padding-right:0.15rem;">${unitRowsHtml}</div>
               </div>
@@ -1735,6 +1921,7 @@
           <div class="domain-tile-meta">
             <span>${handling > 0 ? `${handling}係` : '<strong class="surface-bad">0係</strong>'}・所掌${ownedSubs}</span>
             <span>
+              ${st.budgetConstrained ? '<span class="mini-pill danger" title="人は足りているが事業予算不足で頭打ち">💸予算</span>' : ''}
               ${st.eventAddPct > 0 ? `<span class="mini-pill warn">+${st.eventAddPct}%${esc(st.eventTrend || '')}</span>` : ''}
               ${st.backlog >= 1 ? `<span class="mini-pill danger">残${Math.round(st.backlog)}</span>` : ''}
             </span>
@@ -1744,13 +1931,27 @@
     }).join('');
 
     return `
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:0.45rem; margin-bottom:0.5rem; flex-wrap:wrap;">
-        <div style="display:flex; gap:0.35rem; align-items:center;">
-          <button type="button" class="btn btn-sm btn-primary" data-action="open-win" data-win-type="juris">🗺️ 所掌・移管マップ</button>
-          <span class="hint-inline" style="font-size:0.8rem; color:#475569;">タイルをクリックで細目・内訳を表示</span>
-        </div>
-        <button type="button" class="btn btn-sm" data-action="force-random-event">🎲 テスト時事</button>
-      </div>
+      ${(() => {
+        const af = org.affairsSummary || { regime: 'centralized', bottleneckMult: 1 };
+        const regLabel =
+          af.regime === 'centralized'
+            ? '📎 庶務:集中型(+18%)'
+            : af.regime === 'decentralized'
+            ? `📎 庶務:分散型(${af.boostedDepts}部+7%)`
+            : af.regime === 'hybrid'
+            ? `📎 庶務:併用(集中+18%/現場+7%)`
+            : '⚠️ 庶務係なし';
+        const regCls = af.bottleneckMult < 0.98 ? 'danger' : 'good';
+        return `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; margin-bottom:0.5rem; flex-wrap:wrap;">
+            <div style="display:flex; gap:0.35rem; align-items:center; flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm btn-primary" data-action="open-win" data-win-type="juris">🗺️ 所掌・移管</button>
+              <span class="mini-pill ${regCls}" data-tip="庶務・契約・経理の配置方式。総務・官房等に集約すると効率+18%、事業部局に分散配置すると同部局の事業係が+7%されます。">${regLabel}</span>
+            </div>
+            <button type="button" class="btn btn-sm" data-action="force-random-event">🎲 テスト時事</button>
+          </div>
+        `;
+      })()}
       ${eventsHtml}
       <div class="domain-tile-grid">${tiles}</div>
       ${renderDemandBreakdownPanel(state, org, uiState.selectedDemandDomainId)}
@@ -2307,6 +2508,14 @@
           <li><strong>WQHDなど広画面向け表示</strong>：画面解像度に合わせて文字サイズが自動最適化されます。右上の<strong>「A- / 100% / A+」</strong>で好みの倍率へ微調整でき、ドック右の<strong>「📐 ワイド3列」</strong>で組織図・需要・予算統計を横3列フル高さに整頓できます。</li>
         </ul>
 
+        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">🏛️ 議会・選挙・予算制約 ＆ 庶務経理（v0.6）</h4>
+        <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
+          <li><strong>予算制約ジレンマ</strong>：公共事業・社会保障・産業DXの配分予算が不足すると、職員が足りていても処理力が予算上限で頭打ち（<code>💸予算</code>）になり、DX効率化も伸びません。</li>
+          <li><strong>議会と定期選挙</strong>：予算変更には国会・県議会・市議会・理事会の過半数承認が必要です（3月末までに未承認だと暫定予算 −12%）。4年ごと（公社は2年ごと）の選挙で、不足分野や財政状況に応じて5政党の議席が変動します。</li>
+          <li><strong>庶務・契約・経理（集中 vs 分散）</strong>：管理部門（総務・官房等）に集約すると庶務効率 <strong>+18%</strong>、事業部局へ分散配置するとその部局の事業係に <strong>+7%</strong> の支援効果が付きます。</li>
+          <li><strong>連鎖改編</strong>：新設・2分割の予定部署が組織図に <code>🆕新設予定</code> として表示され、そのまま傘下に課や係を連続予約できます。</li>
+        </ul>
+
         <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">🗺️ 所掌・権限マップと業務移管（v0.5）</h4>
         <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
           <li><strong>業務細目の役割分担</strong>：16分野それぞれに4つの業務細目があり、国・県・市・公社のいずれかが所掌しています。</li>
@@ -2504,18 +2713,29 @@
         (win.type === 'hr' && d !== 1) ||
         (win.type === 'policy' && d !== 1) ||
         (win.type === 'archive' && d !== 1) ||
-        (win.type === 'juris' && d !== 1)
+        (win.type === 'juris' && d !== 1) ||
+        (win.type === 'parliament' && d !== 1)
       ) {
         return;
       }
     }
 
-    // 組織図のスプリットペインは左右それぞれのスクロール位置を保持！
-    const prevBodyScroll = bodyEl.scrollTop;
-    const treeScrollEl = bodyEl.querySelector('.org-tree-scroll');
-    const dossierScrollEl = bodyEl.querySelector('.org-dossier-scroll');
-    const prevTreeScroll = treeScrollEl ? treeScrollEl.scrollTop : 0;
-    const prevDossierScroll = dossierScrollEl ? dossierScrollEl.scrollTop : 0;
+    // ウィンドウ本体および内部スクロール領域（所掌マップ・組織図・ピッカー・議会等）のスクロール位置を完全保持
+    const prevBodyTop = bodyEl.scrollTop;
+    const prevBodyLeft = bodyEl.scrollLeft;
+    const scrollSelectors = [
+      '.org-tree-scroll',
+      '.org-dossier-scroll',
+      '.juris-matrix-wrap',
+      '.vtp-list',
+      '.reorg-plan-list',
+      '.parl-scroll'
+    ];
+    const savedScrolls = {};
+    scrollSelectors.forEach((sel) => {
+      const el = bodyEl.querySelector(sel);
+      if (el) savedScrolls[sel] = { top: el.scrollTop, left: el.scrollLeft };
+    });
 
     const org = getActiveOrg(app.state);
     let html = '';
@@ -2523,6 +2743,7 @@
     else if (win.type === 'reorg') html = renderReorgWindowBody(app.state, org);
     else if (win.type === 'bulk') html = renderBulkWindowBody(app.state, org);
     else if (win.type === 'juris') html = renderJurisWindowBody(app.state, org);
+    else if (win.type === 'parliament') html = renderParliamentWindowBody(app.state, org);
     else if (win.type === 'demand') html = renderDemandWindowBody(app.state, org);
     else if (win.type === 'stats') html = renderStatsWindowBody(app.state, org);
     else if (win.type === 'hr') html = renderHrWindowBody(app.state, org);
@@ -2535,11 +2756,16 @@
     else if (win.type === 'newgame') html = renderNewGameWindowBody(app);
 
     bodyEl.innerHTML = html;
-    bodyEl.scrollTop = prevBodyScroll;
-    const newTreeScrollEl = bodyEl.querySelector('.org-tree-scroll');
-    const newDossierScrollEl = bodyEl.querySelector('.org-dossier-scroll');
-    if (newTreeScrollEl) newTreeScrollEl.scrollTop = prevTreeScroll;
-    if (newDossierScrollEl) newDossierScrollEl.scrollTop = prevDossierScroll;
+    bodyEl.scrollTop = prevBodyTop;
+    bodyEl.scrollLeft = prevBodyLeft;
+    scrollSelectors.forEach((sel) => {
+      if (!savedScrolls[sel]) return;
+      const el = bodyEl.querySelector(sel);
+      if (el) {
+        el.scrollTop = savedScrolls[sel].top;
+        el.scrollLeft = savedScrolls[sel].left;
+      }
+    });
   }
 
   function renderAll(app, isBackgroundTick) {

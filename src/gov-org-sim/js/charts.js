@@ -123,32 +123,45 @@
         </div>
       </div>
 
-      <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:0.45rem; padding:0.7rem 0.85rem;">
-        <strong style="font-size:0.92rem; display:block; margin-bottom:0.45rem;">🎛️ 政策事業予算の重点配分調整（配分を増やすと該当分野の行政出力が向上します）</strong>
-        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(10.5rem, 1fr)); gap:0.75rem; font-size:0.88rem;">
-          <div>
-            <div style="display:flex; justify-content:space-between;"><span>🏗️ 公共事業・防災費</span><strong>${bp.publicWorksPct}%</strong></div>
-            <div style="display:flex; gap:0.35rem; margin-top:0.3rem;">
-              <button class="btn btn-sm" data-action="adj-budget-pct" data-key="publicWorksPct" data-delta="-2" ${!canEdit ? 'disabled' : ''}>-2%</button>
-              <button class="btn btn-sm" data-action="adj-budget-pct" data-key="publicWorksPct" data-delta="2" ${!canEdit ? 'disabled' : ''}>+2%</button>
+      ${(() => {
+        const Parl = GovSim.Parliament;
+        const bc = org.budgetConstraints || (Parl ? Parl.computeBudgetConstraints(state, org) : null);
+        const parl = Parl ? Parl.ensureParliamentState(state, org) : null;
+        const groups = bc ? [bc.groups.public_works, bc.groups.welfare, bc.groups.industry_dx] : [];
+        const barsHtml = groups
+          .map((g) => {
+            const pctRatio = Math.round(g.fundingRatio * 100);
+            const col = g.constrained ? '#dc2626' : pctRatio >= 100 ? '#059669' : '#d97706';
+            const fillW = Math.min(100, Math.round((g.effectivePct / Math.max(1, g.requiredPct * 1.25)) * 100));
+            return `
+              <div style="background:#fff; border:1px solid ${g.constrained ? '#fca5a5' : '#e2e8f0'}; border-radius:0.38rem; padding:0.45rem 0.55rem;">
+                <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.84rem;">
+                  <span>${g.icon} <strong>${esc(g.label)}</strong></span>
+                  <strong style="color:${col};">${g.effectivePct}% / 必要${g.requiredPct}%</strong>
+                </div>
+                <div class="progress-track" style="height:0.38rem; margin:0.28rem 0;">
+                  <div class="progress-fill" style="width:${fillW}%; background:${col};"></div>
+                  <div style="position:absolute; top:0; bottom:0; left:80%; width:2px; background:#0f172a;"></div>
+                </div>
+                <div style="font-size:0.76rem; color:${g.constrained ? '#b91c1c' : '#64748b'}; font-weight:${g.constrained ? '700' : '400'};">
+                  ${g.constrained ? `💸 予算不足（充足上限 ${pctRatio}%）` : `充足率 ${pctRatio}%（予算制約なし）`}
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+        return `
+          <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:0.45rem; padding:0.65rem 0.8rem;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.45rem;">
+              <strong style="font-size:0.9rem;">💸 承認済み事業予算 vs 必要事業費${bc && bc.provisionalMode ? ' <span class="mini-pill danger">暫定予算 −12%</span>' : ''}${bc && bc.fundCrisis ? ' <span class="mini-pill danger">赤字緊縮 −15%</span>' : ''}</strong>
+              <button type="button" class="btn btn-sm btn-primary" data-action="open-win" data-win-type="parliament">🏛️ ${esc(parl ? parl.assemblyName : '議会')}で予算を編成・採決</button>
+            </div>
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(11rem, 1fr)); gap:0.55rem;">
+              ${barsHtml}
             </div>
           </div>
-          <div>
-            <div style="display:flex; justify-content:space-between;"><span>🏥 社会保障・医療費</span><strong>${bp.welfareMedPct}%</strong></div>
-            <div style="display:flex; gap:0.35rem; margin-top:0.3rem;">
-              <button class="btn btn-sm" data-action="adj-budget-pct" data-key="welfareMedPct" data-delta="-2" ${!canEdit ? 'disabled' : ''}>-2%</button>
-              <button class="btn btn-sm" data-action="adj-budget-pct" data-key="welfareMedPct" data-delta="2" ${!canEdit ? 'disabled' : ''}>+2%</button>
-            </div>
-          </div>
-          <div>
-            <div style="display:flex; justify-content:space-between;"><span>💻 産業・環境・DX費</span><strong>${bp.industryDxPct}%</strong></div>
-            <div style="display:flex; gap:0.35rem; margin-top:0.3rem;">
-              <button class="btn btn-sm" data-action="adj-budget-pct" data-key="industryDxPct" data-delta="-2" ${!canEdit ? 'disabled' : ''}>-2%</button>
-              <button class="btn btn-sm" data-action="adj-budget-pct" data-key="industryDxPct" data-delta="2" ${!canEdit ? 'disabled' : ''}>+2%</button>
-            </div>
-          </div>
-        </div>
-      </div>
+        `;
+      })()}
     `;
   }
 

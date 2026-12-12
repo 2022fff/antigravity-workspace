@@ -5,6 +5,7 @@
   const Data = GovSim.Data;
   const Models = GovSim.Models;
   const Juris = GovSim.Juris;
+  const Parliament = GovSim.Parliament;
 
   function getWelfareEffects(org, currentYear) {
     const eff = {
@@ -290,6 +291,29 @@
     const organicGrowth = 1 + Math.min(0.35, yearsElapsed * 0.008);
     const dScale = org.demandScale || 1.0;
 
+    // 各部署の直轄トップ部局IDを特定（庶務集中管理 vs 部課分散配置の判定用）
+    const topDeptOf = {};
+    const centralDeptSet = {};
+    function markTopDept(uId, topId) {
+      const ch = childrenMap[uId] || [];
+      for (let i = 0; i < ch.length; i++) {
+        const nextTop = uId === org.rootUnitId ? ch[i].id : topId;
+        topDeptOf[ch[i].id] = nextTop;
+        if (uId === org.rootUnitId && /官房|総務|管理|経営|契約|庶務/.test(ch[i].name)) {
+          centralDeptSet[ch[i].id] = true;
+        }
+        markTopDept(ch[i].id, nextTop);
+      }
+    }
+    markTopDept(org.rootUnitId, null);
+
+    const allOpUnitsCount = org.units.filter(
+      (u) => u.parentId !== null && ((u.domains && u.domains.length > 0) || (childrenMap[u.id] || []).length === 0)
+    ).length;
+    if (!org.initialOpUnitsCount) org.initialOpUnitsCount = Math.max(10, allOpUnitsCount);
+    // 実働係が増えるほど庶務・入札・経理の業務量も比例増加する
+    const affairsScaleMult = Models.clamp(0.85 + (allOpUnitsCount / org.initialOpUnitsCount) * 0.15, 0.85, 1.45);
+
     const demands = {};
     const targetDemands = {};
     const eventMetaByDomain = {};
@@ -337,7 +361,8 @@
       const spillover =
         org.tier !== 'municipality' && interGov.localSpillover[d.id] ? interGov.localSpillover[d.id] : 1.0;
 
-      const rawDemand = d.baseDemand * tierWeight * regionCalib * eraMult * eventMult * dScale * organicGrowth * spillover;
+      const affairsExtra = d.id === 'general_affairs' ? affairsScaleMult : 1.0;
+      const rawDemand = d.baseDemand * tierWeight * regionCalib * affairsExtra * eraMult * eventMult * dScale * organicGrowth * spillover;
       const target = Math.max(10, Math.round(rawDemand));
       targetDemands[d.id] = target;
 
@@ -397,14 +422,65 @@
 
     const prevDxFulfill =
       (org.domainStats && org.domainStats.digital_dx && org.domainStats.digital_dx.fulfillment) || 96;
-    const dxOrgBonus = Models.clamp(0.94 + Math.min(130, prevDxFulfill) * 0.0012, 0.92, 1.12);
+    // 予算制約（必要事業費 vs 議会承認済み配分）を算出
+    const budgetConstraints = Parliament ? Parliament.computeBudgetConstraints(state, org) : null;
+    org.budgetConstraints = budgetConstraints;
 
-    // 政策予算配分（公共事業費・社会保障費・産業DX費）による事業執行補正
+    let dxOrgBonus = Models.clamp(0.94 + Math.min(130, prevDxFulfill) * 0.0012, 0.92, 1.12);
+    // 産業・DX費の予算が不足していると、いくら人員がいても業務効率化（DXボーナス）が伸びない！
+    const dxFunding = budgetConstraints && budgetConstraints.groups.industry_dx ? budgetConstraints.groups.industry_dx.fundingRatio : 1.0;
+    if (dxFunding < 1.0) {
+      dxOrgBonus = Math.min(dxOrgBonus, Models.clamp(0.90 + dxFunding * 0.10, 0.90, 1.0));
+    }
+
+    // 庶務・契約・経理の体制判定（集中管理 vs 部課分散配置）＆ ボトルネック補正
+    let centralAffairsUnits = 0;
+    let localAffairsUnits = 0;
+    const localAffairsDeptSet = {};
+    opUnits.forEach((u) => {
+      if (!u.domains || u.domains.indexOf('general_affairs') === -1) return;
+      const topId = topDeptOf[u.id];
+      if (!topId || centralDeptSet[topId]) {
+        centralAffairsUnits++;
+      } else {
+        localAffairsUnits++;
+        localAffairsDeptSet[topId] = true;
+      }
+    });
+    const affairsRegime =
+      centralAffairsUnits > 0 && localAffairsUnits > 0
+        ? 'hybrid'
+        : centralAffairsUnits > 0
+        ? 'centralized'
+        : localAffairsUnits > 0
+        ? 'decentralized'
+        : 'none';
+    const prevGaFulfill =
+      (org.domainStats && org.domainStats.general_affairs && org.domainStats.general_affairs.fulfillment) || 96;
+    const affairsBottleneckMult =
+      prevGaFulfill < 92
+        ? Models.clamp(0.76 + (prevGaFulfill / 92) * 0.24, 0.76, 1.0)
+        : Models.clamp(1.0 + Math.min(0.04, (prevGaFulfill - 100) * 0.001), 1.0, 1.04);
+    org.affairsSummary = {
+      regime: affairsRegime,
+      centralUnits: centralAffairsUnits,
+      localUnits: localAffairsUnits,
+      boostedDepts: Object.keys(localAffairsDeptSet).length,
+      bottleneckMult: Math.round(affairsBottleneckMult * 100) / 100
+    };
+
+    // 政策予算配分（余剰予算は緩やかな効率増、不足は後段で厳格な予算上限キャップを適用）
     const bp = org.budgetPolicy || { publicWorksPct: 21, welfareMedPct: 29, industryDxPct: 19 };
+    const getGroupBonusMult = (groupId) => {
+      const g = budgetConstraints && budgetConstraints.groups[groupId];
+      if (!g) return 1.0;
+      if (g.fundingRatio >= 1.0) return Models.clamp(1.0 + (g.fundingRatio - 1.0) * 0.26, 1.0, 1.12);
+      return 1.0;
+    };
     const budgetGroupMult = {
-      public_works: Models.clamp(0.80 + (bp.publicWorksPct / 21) * 0.20, 0.72, 1.28),
-      welfare: Models.clamp(0.82 + (bp.welfareMedPct / 29) * 0.18, 0.75, 1.25),
-      industry_dx: Models.clamp(0.82 + (bp.industryDxPct / 19) * 0.18, 0.75, 1.26),
+      public_works: getGroupBonusMult('public_works'),
+      welfare: getGroupBonusMult('welfare'),
+      industry_dx: getGroupBonusMult('industry_dx'),
       admin: 1.0
     };
 
@@ -535,6 +611,18 @@
             domainOut += individual * famMult * moraleMult * fatigueMult;
           }
 
+          const unitTopDept = topDeptOf[u.id];
+          // 庶務集中管理（総務・官房等）なら庶務効率 +18%、事業部局内の分散庶務なら同部局の事業係へ +7%
+          const affairsPlaceMult =
+            dId === 'general_affairs'
+              ? !unitTopDept || centralDeptSet[unitTopDept]
+                ? 1.18
+                : 1.0
+              : unitTopDept && localAffairsDeptSet[unitTopDept]
+              ? 1.07
+              : 1.0;
+          const gaFlowMult = dId === 'general_affairs' ? 1.0 : affairsBottleneckMult;
+
           const effectiveOut =
             domainOut *
             share *
@@ -546,7 +634,9 @@
             siloMult *
             dxOrgBonus *
             welfareEff.outputMult *
-            interGovEffMult;
+            interGovEffMult *
+            affairsPlaceMult *
+            gaFlowMult;
 
           capacities[dId] += effectiveOut;
           unitTotalOutput += effectiveOut;
@@ -594,7 +684,23 @@
     Data.DOMAINS.forEach((d) => {
       const prev = org.domainStats[d.id] || { backlog: 0 };
       const dem = demands[d.id];
-      const cap = Math.round(capacities[d.id]);
+      const staffCap = Math.round(capacities[d.id]);
+      const bgKey = d.budgetGroup || 'admin';
+      const gConstraint = budgetConstraints && budgetConstraints.groups[bgKey];
+
+      // 予算上限キャップ：「人は足りているが金がなく取り組めない」ジレンマ
+      let cap = staffCap;
+      let budgetCap = null;
+      let budgetConstrained = false;
+      const fundingRatio = gConstraint ? gConstraint.fundingRatio : 1.0;
+      if (gConstraint && gConstraint.constrained && staffCap > 0) {
+        budgetCap = Math.max(8, Math.round(dem * Models.clamp(fundingRatio * 1.0, 0.3, 1.0) + staffCap * 0.12));
+        if (staffCap > budgetCap) {
+          cap = budgetCap;
+          budgetConstrained = true;
+        }
+      }
+
       const fulfillment = dem > 0 ? Math.round((cap / dem) * 100) : 100;
       const evMeta = eventMetaByDomain[d.id] || { eventAddPct: 0, eventTrend: '' };
       org.domainStats[d.id] = {
@@ -603,18 +709,25 @@
         eventAddPct: evMeta.eventAddPct,
         eventTrend: evMeta.eventTrend,
         capacity: cap,
+        staffCapacity: staffCap,
+        budgetCap,
+        budgetConstrained,
+        fundingRatio,
         fulfillment,
         backlog: prev.backlog || 0,
         assignedUnits: domainUnitCount[d.id] || 0
       };
 
-      const bgKey = d.budgetGroup || 'admin';
       const bgInfo = budgetGroupLabels[bgKey] || budgetGroupLabels.admin;
       const unitContribs = (capacityUnitContribs[d.id] || []).sort((a, b) => b.output - a.output);
       org.domainBreakdowns[d.id] = {
         demand: demandBreakdowns[d.id],
         capacity: {
           totalCapacity: cap,
+          staffCapacity: staffCap,
+          budgetCap,
+          budgetConstrained,
+          fundingRatio,
           budgetGroupName: bgInfo.name,
           budgetGroupPct: bgInfo.pct,
           budgetGroupMult: Math.round((budgetGroupMult[bgKey] || 1.0) * 100) / 100,
@@ -622,6 +735,8 @@
           dxOrgBonus: Math.round(dxOrgBonus * 100) / 100,
           welfareOutputMult: Math.round(welfareEff.outputMult * 100) / 100,
           interGovMult: Math.round(interGovEffMult * 100) / 100,
+          affairsBottleneckMult: d.id === 'general_affairs' ? 1.0 : Math.round(affairsBottleneckMult * 100) / 100,
+          affairsRegime,
           units: unitContribs
         }
       };
@@ -1181,14 +1296,62 @@
       });
 
       let deltaDissat =
-        weightedShortage > 0.4 ? (weightedShortage - 0.4) * 0.045 * prCushion : -(0.06 + (surplusCount / 16) * 0.07);
+        weightedShortage > 0.4 ? (weightedShortage - 0.4) * 0.045 * prCushion : -(0.06 + (surplusCount / Data.DOMAINS.length) * 0.07);
       if (org.finance.fund < 0) deltaDissat += 0.12;
 
       org.dissatisfaction = Models.clamp(org.dissatisfaction + deltaDissat, 0, 100);
       org.trustRating = Models.clamp(100 - org.dissatisfaction * 0.85 - Math.min(15, totalBacklog * 0.02), 5, 99);
     });
 
+    if (Parliament && state.date.month === 2 && state.date.day === 1) {
+      state.organizations.forEach((org) => {
+        if (!org.aiControlled && Parliament.needsBudgetApprovalSoon(state, org)) {
+          const parl = Parliament.ensureParliamentState(state, org);
+          notifications.push({
+            type: 'parliament',
+            title: `🏛️ ${org.name} ${parl.assemblyName}・予算審議の時期です`,
+            body: `3月末までに${state.date.year}年度予算案を可決しないと、4月から暫定予算（事業費−12%）になります。`,
+            autoPause: false
+          });
+        }
+      });
+    }
+
+    if (Parliament && state.date.month === 3 && state.date.day === 15) {
+      state.organizations.forEach((org) => {
+        if (org.aiControlled) Parliament.runAiBudgetApproval(state, org);
+      });
+    }
+
     if (state.date.month === 4 && state.date.day === 1) {
+      if (Parliament) {
+        state.organizations.forEach((org) => {
+          const parl = Parliament.ensureParliamentState(state, org);
+          if (parl.budgetApprovedYear < state.date.year) {
+            parl.provisionalMode = true;
+            if (!org.aiControlled) {
+              notifications.push({
+                type: 'parliament',
+                severity: 'warn',
+                title: `⚠️ ${org.name} 暫定予算で新年度入り（事業費−12%）`,
+                body: `${parl.assemblyName}での予算承認が間に合いませんでした。議会ウィンドウから予算案を成立させてください。`,
+                autoPause: false
+              });
+            }
+          }
+          if (state.date.year >= parl.nextElectionYear && state.date.month === parl.nextElectionMonth) {
+            const elRes = Parliament.holdElection(state, org);
+            if (!org.aiControlled) {
+              notifications.push({
+                type: 'election',
+                title: `🗳️ ${org.name} ${parl.assemblyName} 改選結果！`,
+                body: `${elRes.summary}（次回の予算審議から新議席が反映されます）`,
+                autoPause: false
+              });
+            }
+          }
+        });
+      }
       state.organizations.forEach((org) => processAnnualAprilFirst(state, org));
       notifications.push({
         type: 'annual',
@@ -1229,7 +1392,7 @@
     const era = Data.getEraForYear(startYear);
 
     const state = {
-      version: '0.5.0',
+      version: '0.6.0',
       difficulty: Juris && Juris.DIFFICULTY_MAP[config.difficulty] ? config.difficulty : 'normal',
       seq: 100,
       startYear,
@@ -1262,6 +1425,7 @@
     });
 
     if (Juris) Juris.ensureJurisdictionState(state);
+    if (Parliament) state.organizations.forEach((org) => Parliament.ensureParliamentState(state, org));
     computeInterGovEffects(state);
     state.organizations.forEach((org) => {
       recalculateOrg(state, org, { forceSnapDemand: true });

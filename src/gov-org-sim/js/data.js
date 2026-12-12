@@ -482,6 +482,24 @@
         '庁内ネットワーク基盤、業務用端末の整備及び生成AI・RPA利活用に関すること。',
         '情報セキュリティポリシーの運用、CSIRT監視及びサイバー攻撃対策に関すること。'
       ]
+    },
+    {
+      id: 'general_affairs',
+      name: '庶務・契約・経理',
+      shortName: '庶務経理',
+      category: '総務・財政',
+      budgetGroup: 'admin',
+      color: '#64748b',
+      baseDemand: 36,
+      jobTypes: ['admin', 'finance'],
+      quals: ['boki', 'gyosei'],
+      desc: '各部署の事業遂行に伴う庶務・物品調達・入札契約・出納経理。管理部門へ集中管理すれば効率化（+18%）、事業部局へ分散配置すれば現場出力を底上げ（+7%）。不足すると全庁の執行が滞る。',
+      dutyClauses: [
+        '各課・現場の庶務、旅費・消耗品調達、文書収受及び庁舎・車両の維持管理に関すること。',
+        '工事請負・業務委託・物品購入の入札執行、予定価格管理及び契約締結に関すること。',
+        '支出負担行為の確認、請求書審査、出納会計及び決算書類の作成に関すること。',
+        '全庁の庶務集中管理（シェアードサービス）又は部局内事務支援の連絡調整に関すること。'
+      ]
     }
   ];
 
@@ -871,12 +889,12 @@
         budget_fin: 1.40, legal_audit: 1.45, disaster: 1.30, health_infect: 1.25,
         medical_hosp: 1.20, digital_dx: 1.30, tax_rev: 1.15, hr_labor: 1.15,
         infra_urban: 1.10, elder_welfare: 1.05, child_edu: 1.0, industry_tour: 1.05,
-        env_sanitation: 0.95, agri_region: 0.95, pr_citizen: 0.90, civil_reg: 0.65
+        env_sanitation: 0.95, agri_region: 0.95, pr_citizen: 0.90, civil_reg: 0.65, general_affairs: 1.10
       },
       treeSpec: grpNode('総合内政省', '本省・本庁', [
         grpNode('大臣官房', '官房', [
           divSpec('秘書課', '課', '秘書', [
-            ['庶務栄典', 5, ['hr_labor']], ['任用服務', 6, ['hr_labor']], ['企画連絡', 5, ['pr_citizen']]
+            ['庶務栄典', 5, ['general_affairs']], ['任用服務', 6, ['hr_labor']], ['企画連絡', 5, ['pr_citizen']]
           ]),
           divSpec('人事課', '課', '人事', [
             ['任用考査', 6, ['hr_labor']], ['給与能率', 6, ['hr_labor']], ['研修育成', 5, ['hr_labor']], ['福利共済', 5, ['hr_labor']]
@@ -885,7 +903,7 @@
             ['総務国会', 5, ['legal_audit']], ['法令審査', 6, ['legal_audit']], ['文書情報公開', 6, ['legal_audit']], ['行政監察', 5, ['legal_audit']]
           ]),
           divSpec('会計予算課', '課', '予算', [
-            ['総括決算', 5, ['budget_fin']], ['歳出予算', 6, ['budget_fin']], ['監査契約', 6, ['budget_fin']], ['国有施設', 5, ['budget_fin']]
+            ['総括決算', 5, ['budget_fin']], ['歳出予算', 6, ['budget_fin']], ['監査契約', 6, ['general_affairs']], ['国有施設', 5, ['general_affairs']]
           ]),
           divSpec('広報情報統括室', '室', '広報情報', [
             ['報道広報', 5, ['pr_citizen']], ['国民広聴', 5, ['pr_citizen']], ['統計解析', 5, ['digital_dx']]
@@ -997,7 +1015,7 @@
         medical_hosp: 1.30, health_infect: 1.25, disaster: 1.25, infra_urban: 1.25,
         industry_tour: 1.25, agri_region: 1.25, env_sanitation: 1.10, tax_rev: 1.10,
         budget_fin: 1.05, hr_labor: 1.0, elder_welfare: 1.05, child_edu: 1.0,
-        digital_dx: 1.05, legal_audit: 1.0, pr_citizen: 0.95, civil_reg: 0.65
+        digital_dx: 1.05, legal_audit: 1.0, pr_citizen: 0.95, civil_reg: 0.65, general_affairs: 1.05
       },
       treeSpec: grpNode('あおば県庁', '本省・本庁', [
         grpNode('知事公室', '本部・公室', [
@@ -1016,7 +1034,7 @@
             ['予算編成', 6, ['budget_fin']], ['財政計画起債', 6, ['budget_fin']], ['市町村行財政', 5, ['budget_fin']]
           ]),
           divSpec('法務文書課', '課', '法務文書', [
-            ['条例法規審査', 5, ['legal_audit']], ['公文書情報公開', 5, ['legal_audit']], ['管財契約入札', 5, ['budget_fin']]
+            ['条例法規審査', 5, ['legal_audit']], ['公文書情報公開', 5, ['legal_audit']], ['管財契約入札', 5, ['general_affairs']], ['庁舎庶務経理', 5, ['general_affairs']]
           ]),
           divSpec('デジタル推進室', '室', '情報DX', [
             ['情報企画DX', 6, ['digital_dx']], ['基幹ネット運用', 5, ['digital_dx']], ['情報セキュリティ', 5, ['digital_dx']]
@@ -1103,7 +1121,7 @@
         civil_reg: 1.40, elder_welfare: 1.30, child_edu: 1.30, env_sanitation: 1.25,
         infra_urban: 1.15, health_infect: 1.15, tax_rev: 1.15, pr_citizen: 1.15,
         disaster: 1.10, medical_hosp: 1.0, digital_dx: 1.05, budget_fin: 1.0,
-        hr_labor: 1.0, industry_tour: 0.95, agri_region: 0.90, legal_audit: 0.90
+        hr_labor: 1.0, industry_tour: 0.95, agri_region: 0.90, legal_audit: 0.90, general_affairs: 1.05
       },
       treeSpec: grpNode('ひばりヶ丘市役所', '本省・本庁', [
         grpNode('市長公室', '本部・公室', [
@@ -1116,7 +1134,7 @@
         ]),
         grpNode('総務財政部', '部', [
           divSpec('総務法制課', '課', '総務法制', [
-            ['文書例規審査', 5, ['legal_audit']], ['情報公開監査', 4, ['legal_audit']], ['契約入札検査', 5, ['legal_audit']]
+            ['文書例規審査', 5, ['legal_audit']], ['情報公開監査', 4, ['legal_audit']], ['契約入札検査', 5, ['general_affairs']], ['庁舎庶務出納', 5, ['general_affairs']]
           ]),
           divSpec('人事厚生課', '課', '人事', [
             ['人事任用研修', 5, ['hr_labor']], ['給与厚生衛生', 5, ['hr_labor']], ['組織定数行革', 4, ['hr_labor']]
@@ -1206,12 +1224,12 @@
         medical_hosp: 1.55, health_infect: 1.35, infra_urban: 1.35, industry_tour: 1.30,
         digital_dx: 1.25, elder_welfare: 1.20, env_sanitation: 1.0, disaster: 0.95,
         budget_fin: 0.95, hr_labor: 0.95, pr_citizen: 0.85, legal_audit: 0.80,
-        child_edu: 0.75, agri_region: 0.80, tax_rev: 0.60, civil_reg: 0.50
+        child_edu: 0.75, agri_region: 0.80, tax_rev: 0.60, civil_reg: 0.50, general_affairs: 0.95
       },
       treeSpec: grpNode('地域医療・都市振興公社', '本省・本庁', [
         grpNode('法人管理本部', '本部・公室', [
           divSpec('総務人事課', '課', '総務人事', [
-            ['人事労務採用', 5, ['hr_labor']], ['法務内部監査', 4, ['legal_audit']], ['広報渉外連携', 4, ['pr_citizen']]
+            ['人事労務採用', 5, ['hr_labor']], ['法務内部監査', 4, ['legal_audit']], ['広報渉外連携', 4, ['pr_citizen']], ['庶務契約出納', 4, ['general_affairs']]
           ]),
           divSpec('財務経営課', '課', '財務', [
             ['予算決算管理', 5, ['budget_fin']], ['事業収益調達', 5, ['tax_rev']]

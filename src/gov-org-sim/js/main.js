@@ -7,6 +7,7 @@
   const Sim = GovSim.Sim;
   const UI = GovSim.UI;
   const Juris = GovSim.Juris;
+  const Parliament = GovSim.Parliament;
 
   const STORAGE_KEY = 'gov_org_sim_save_v3';
 
@@ -52,6 +53,13 @@
     });
     if (!parsed.difficulty) parsed.difficulty = 'legacy';
     Juris.ensureJurisdictionState(parsed);
+    parsed.organizations.forEach((o) => {
+      if (o.domainWeights && o.domainWeights.general_affairs === undefined) o.domainWeights.general_affairs = 1.05;
+      if (o.domainStats && !o.domainStats.general_affairs) {
+        o.domainStats.general_affairs = { demand: 40, capacity: 40, fulfillment: 100, backlog: 0, assignedUnits: 0 };
+      }
+      if (Parliament) Parliament.ensureParliamentState(parsed, o);
+    });
     return parsed;
   }
 
@@ -790,7 +798,8 @@
           const res = Models.cancelReorgPlanAction(app.state, org, planId);
           if (!res.ok) return UI.showToast('取消エラー', res.error, 'warn');
           UI.renderAll(app, false);
-          UI.showToast('改編案を取り消し', `${res.removed.summary} を取り消し、${res.removed.cost}Pt を返還しました。`, 'info');
+          const extraMsg = res.cascadedCount ? `（依存する子改編案 ${res.cascadedCount}件も連動取消）` : '';
+          UI.showToast('改編案を取り消し', `${res.removed.summary} を取り消し、計 ${res.refunded || res.removed.cost}Pt を返還しました。${extraMsg}`, 'info');
           break;
         }
         case 'clear-reorg-plans': {
@@ -870,6 +879,47 @@
             localStorage.setItem('gov_sim_show_hints', UI.uiState.showHints ? '1' : '0');
           } catch (_) {}
           UI.renderChrome(app);
+          break;
+        }
+        // ====== v0.6 連鎖改編（予定部署の傘下に新設）＆ 議会・予算採決 ======
+        case 'select-planned-for-create': {
+          const uId = target.getAttribute('data-unit-id');
+          if (uId) {
+            UI.uiState.selectedUnitId = uId;
+            UI.uiState.reorgTab = 'create';
+            UI.openWindow(app, 'reorg');
+            UI.renderAll(app, false);
+          }
+          break;
+        }
+        case 'adj-draft-budget': {
+          if (!Parliament) break;
+          const key = target.getAttribute('data-key');
+          const delta = parseInt(target.getAttribute('data-delta'), 10) || 0;
+          Parliament.adjustDraftBudget(app.state, org, key, delta);
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'parliament') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        }
+        case 'lobby-party': {
+          if (!Parliament) break;
+          const res = Parliament.lobbyPartyAction(app.state, org, target.getAttribute('data-party-id'));
+          if (!res.ok) return UI.showToast('根回しエラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('🤝 政策協定を締結', `${res.party.name}と合意形成しました（−${res.cost}Pt・今会期の賛成傾向+16）。`, 'info');
+          break;
+        }
+        case 'submit-budget-vote': {
+          if (!Parliament) break;
+          const res = Parliament.submitBudgetVoteAction(app.state, org);
+          UI.renderAll(app, false);
+          if (!res.ok) {
+            UI.showToast('🗳️ 予算案が否決されました', res.error, 'warn');
+          } else {
+            const parl = Parliament.ensureParliamentState(app.state, org);
+            UI.showToast(`🗳️ ${parl.assemblyName}で予算成立！`, `賛成 ${res.evalRes.yesSeats} ／ 反対 ${res.evalRes.noSeats} で可決し、新予算配分が発効しました。`, 'info');
+          }
           break;
         }
         case 'select-demand-domain': {
@@ -958,7 +1008,7 @@
           if (!res.ok) return UI.showToast('新設案登録エラー', res.error, 'warn');
           const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
           UI.renderAll(app, false);
-          UI.showToast('新設案を登録', `${res.plan.summary}（-${res.cost}Pt確保・${nextInfo.shortLabel}一斉発令）`, 'info');
+          UI.showToast('新設案を登録', `${res.plan.summary}（-${res.cost}Pt確保）。「➕ 傘下に新設」から下の課・係も続けて予約できます。`, 'info');
           break;
         }
         case 'exec-split-unit': {

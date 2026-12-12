@@ -29,7 +29,8 @@
     industry_tour: '🏭',
     agri_region: '🌾',
     pr_citizen: '📣',
-    digital_dx: '💻'
+    digital_dx: '💻',
+    general_affairs: '📎'
   };
 
   const M = 'ministry';
@@ -134,6 +135,12 @@
       ['dx_pref_net', '県域ネットワーク・市町村DX支援', P, [M, P, C], 0.5, 3],
       ['dx_online', '行政手続オンライン化', C, [P, C, A], 0.5, 2],
       ['dx_facility', '施設予約・公社DX', A, [C, A], 0.7, 1]
+    ]],
+    ['general_affairs', 0.65, [
+      ['ga_gov_procure', '政府調達・官庁営繕基準', M, [M, P], 0.45, 3],
+      ['ga_pref_bid', '県有契約・入札監視事務', P, [M, P, C], 0.4, 2],
+      ['ga_muni_shared', '庶務集中・庁舎契約出納', C, [P, C, A], 0.4, 2],
+      ['ga_agency_procure', '施設備品調達・出納受託', A, [C, A], 0.3, 1]
     ]]
   ];
 

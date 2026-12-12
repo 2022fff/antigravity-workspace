@@ -1540,3 +1540,90 @@ body.show-hints .hint-inline {
   grid-template-columns: repeat(3, 1fr);
   gap: 0.5rem;
 }
+
+/* ====== v0.6 連鎖改編（予定部署）・予算制約・議会＆選挙UI ====== */
+.unit-node-card.planned-unit {
+  border-style: dashed;
+  border-color: #60a5fa;
+  background: #f0f9ff;
+}
+.unit-node-card.planned-unit.selected {
+  background: #dbeafe;
+  border-color: #2563eb;
+}
+.planned-new-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.05rem 0.36rem;
+  border-radius: 99px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  background: #0ea5e9;
+  color: #ffffff;
+  white-space: nowrap;
+}
+
+.parl-topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding: 0.5rem 0.72rem;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.48rem;
+  margin-bottom: 0.6rem;
+}
+
+.parl-layout {
+  display: grid;
+  grid-template-columns: minmax(19rem, 1fr) minmax(20rem, 1.15fr);
+  gap: 0.75rem;
+  align-items: start;
+}
+@media (max-width: 960px) {
+  .parl-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.parl-card {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.48rem;
+  padding: 0.68rem 0.8rem;
+}
+
+.party-row {
+  border: 1px solid #e2e8f0;
+  border-left: 4px solid #64748b;
+  border-radius: 0.38rem;
+  padding: 0.42rem 0.56rem;
+  margin-bottom: 0.42rem;
+  background: #f8fafc;
+}
+
+.party-row-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+}
+
+.budget-constraint-alert {
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+  color: #991b1b;
+  border-radius: 0.38rem;
+  padding: 0.42rem 0.6rem;
+  margin-top: 0.45rem;
+  font-size: 0.8rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
