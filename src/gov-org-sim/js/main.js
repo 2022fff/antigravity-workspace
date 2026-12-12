@@ -6,6 +6,7 @@
   const Models = GovSim.Models;
   const Sim = GovSim.Sim;
   const UI = GovSim.UI;
+  const Juris = GovSim.Juris;
 
   const STORAGE_KEY = 'gov_org_sim_save_v3';
 
@@ -49,6 +50,8 @@
         if (!s.extension) s.extension = String(Models.randInt(2100, 8999));
       });
     });
+    if (!parsed.difficulty) parsed.difficulty = 'legacy';
+    Juris.ensureJurisdictionState(parsed);
     return parsed;
   }
 
@@ -603,6 +606,13 @@
         target.classList.add('selected');
         return;
       }
+      if (action === 'pick-ng-difficulty') {
+        const box = document.getElementById('newgame-form-box');
+        if (box) box.setAttribute('data-sel-difficulty', target.getAttribute('data-difficulty'));
+        document.querySelectorAll('#ng-diff-grid .choice-card').forEach((c) => c.classList.remove('selected'));
+        target.classList.add('selected');
+        return;
+      }
       if (action === 'pick-ng-year') {
         const box = document.getElementById('newgame-form-box');
         if (box) box.setAttribute('data-sel-year', target.getAttribute('data-year'));
@@ -618,6 +628,7 @@
           selectedTier: box ? box.getAttribute('data-sel-tier') : 'municipality',
           namingStyle: box ? box.getAttribute('data-sel-style') : 'functional',
           startYear: box ? parseInt(box.getAttribute('data-sel-year'), 10) : 2025,
+          difficulty: box ? box.getAttribute('data-sel-difficulty') || 'normal' : 'normal',
           customOrgName: customInput ? customInput.value : ''
         };
         app.setSpeed(0);
@@ -645,6 +656,7 @@
           app.state.activeOrgId = target.getAttribute('data-org-id');
           UI.uiState.selectedUnitId = null;
           UI.uiState.boardSelectedStaffIds = {};
+          UI.uiState.jurisTargetTier = null;
           UI.renderAll(app, false);
           break;
         case 'set-speed':
@@ -798,6 +810,66 @@
               : `定期発令日のため追加コスト0で ${res.executed}件の組織改編を一斉発令しました。`,
             'info'
           );
+          break;
+        }
+        // ====== v0.5 所掌・権限マップ（業務移管・権限移譲） ======
+        case 'open-juris-sub': {
+          UI.uiState.jurisSubId = target.getAttribute('data-sub-id') || null;
+          UI.uiState.jurisTargetTier = null;
+          UI.openWindow(app, 'juris');
+          break;
+        }
+        case 'select-juris-sub': {
+          UI.uiState.jurisSubId = target.getAttribute('data-sub-id') || null;
+          UI.uiState.jurisTargetTier = null;
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'juris') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        }
+        case 'set-juris-target': {
+          UI.uiState.jurisTargetTier = target.getAttribute('data-tier') || null;
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'juris') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        }
+        case 'toggle-juris-funded': {
+          UI.uiState.jurisFunded = !UI.uiState.jurisFunded;
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'juris') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        }
+        case 'propose-transfer': {
+          const res = Juris.proposeTransferAction(app.state, org, {
+            subId: UI.uiState.jurisSubId,
+            toTier: UI.uiState.jurisTargetTier,
+            funded: UI.uiState.jurisFunded,
+            force: target.getAttribute('data-force') === '1'
+          });
+          if (!res.ok) return UI.showToast(res.refused ? '協議不調' : '移管エラー', res.error, 'warn');
+          UI.uiState.jurisTargetTier = null;
+          const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
+          UI.renderAll(app, false);
+          UI.showToast('🤝 業務移管で合意', `${res.plan.summary}（−${res.cost}Pt）。${nextInfo.shortLabel}の定期機構改革で発令されます。`, 'info');
+          break;
+        }
+        case 'answer-juris-proposal': {
+          const accept = target.getAttribute('data-accept') === '1';
+          const res = Juris.respondProposalAction(app.state, org, target.getAttribute('data-proposal-id'), accept);
+          if (!res.ok) return UI.showToast('回答エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast(accept ? '協議依頼を受諾' : '協議依頼を拒否', accept ? `${res.plan.summary} を次期機構改革の改編案に登録しました（Pt不要）。` : '相手機関との関係が少し悪化しました。', accept ? 'info' : 'warn');
+          break;
+        }
+        case 'toggle-hints': {
+          UI.uiState.showHints = !UI.uiState.showHints;
+          document.body.classList.toggle('show-hints', UI.uiState.showHints);
+          try {
+            localStorage.setItem('gov_sim_show_hints', UI.uiState.showHints ? '1' : '0');
+          } catch (_) {}
+          UI.renderChrome(app);
           break;
         }
         case 'select-demand-domain': {
@@ -1254,6 +1326,10 @@
   }
 
   async function init() {
+    try {
+      UI.uiState.showHints = localStorage.getItem('gov_sim_show_hints') === '1';
+      document.body.classList.toggle('show-hints', UI.uiState.showHints);
+    } catch (_) {}
     applyUiScale(loadSavedUiScale(), false);
     bindEvents();
     bindViewportResize();

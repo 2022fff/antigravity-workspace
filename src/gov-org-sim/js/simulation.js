@@ -4,6 +4,7 @@
   const GovSim = (window.GovSim = window.GovSim || {});
   const Data = GovSim.Data;
   const Models = GovSim.Models;
+  const Juris = GovSim.Juris;
 
   function getWelfareEffects(org, currentYear) {
     const eff = {
@@ -299,7 +300,8 @@
     }));
 
     Data.DOMAINS.forEach((d) => {
-      const tierWeight = org.domainWeights[d.id] || 1.0;
+      const tierWeight = Juris ? Juris.getOrgDomainWeight(state, org, d.id) : org.domainWeights[d.id] || 1.0;
+      const regionCalib = (org.domainCalib && org.domainCalib[d.id]) || 1.0;
       const eraMult = getInterpolatedEraMultiplier(state.date, d.id);
       let eventAdd = 0;
       let dominantTrend = '';
@@ -335,7 +337,7 @@
       const spillover =
         org.tier !== 'municipality' && interGov.localSpillover[d.id] ? interGov.localSpillover[d.id] : 1.0;
 
-      const rawDemand = d.baseDemand * tierWeight * eraMult * eventMult * dScale * organicGrowth * spillover;
+      const rawDemand = d.baseDemand * tierWeight * regionCalib * eraMult * eventMult * dScale * organicGrowth * spillover;
       const target = Math.max(10, Math.round(rawDemand));
       targetDemands[d.id] = target;
 
@@ -368,6 +370,7 @@
       demandBreakdowns[d.id] = {
         baseDemand: d.baseDemand,
         tierWeight: Math.round(tierWeight * 100) / 100,
+        regionCalib: Math.round(regionCalib * 100) / 100,
         eraName: era.name,
         eraMult: Math.round(eraMult * 100) / 100,
         organicGrowth: Math.round(organicGrowth * 1000) / 1000,
@@ -527,7 +530,7 @@
 
             const famMult = 0.72 + (st.familiarity / 100) * 0.33;
             const moraleMult = 0.83 + (st.morale / 100) * 0.25;
-            const fatigueMult = st.fatigue > 70 ? Math.max(0.62, 1.0 - (st.fatigue - 70) * 0.012) : 1.0;
+            const fatigueMult = st.fatigue > 70 ? Math.max(0.78, 1.0 - (st.fatigue - 70) * 0.008) : 1.0;
 
             domainOut += individual * famMult * moraleMult * fatigueMult;
           }
@@ -636,7 +639,8 @@
     const interGov = state.interGovEffects || { nationalGrantMult: 1.0 };
 
     const taxF = (org.domainStats.tax_rev && org.domainStats.tax_rev.fulfillment) || 100;
-    const taxFactor = Models.clamp(0.84 + Math.min(120, taxF) * 0.0020, 0.80, 1.08);
+    // 税務分野の充足率による徴収効率（充足100%で1.06、不足すると滞納増で最低0.94）
+    const taxFactor = Models.clamp(1.06 + (Math.min(115, taxF) - 100) * 0.002, 0.94, 1.09);
 
     const budF = (org.domainStats.budget_fin && org.domainStats.budget_fin.fulfillment) || 100;
     const overheadSave = Models.clamp(1.16 - Math.min(125, budF) * 0.0022, 0.85, 1.16);
@@ -653,9 +657,13 @@
     const scaleGrowth = 1 + Math.min(0.35, yearsElapsed * 0.008) + (org.finance.economyGrowthBonus || 0);
 
     const baseMonthly = (org.annualBudgetManYen || 14400000) / 12;
-    const monthlyRevenue = Math.round(
-      baseMonthly * taxFactor * interGov.nationalGrantMult * eventGrantMod * scaleGrowth
+    const juris = Juris
+      ? Juris.computeJurisdictionFinance(state, org)
+      : { extraCost: 0, grantsIn: 0, grantsOut: 0, powerMult: 1, relationMult: 1 };
+    const taxRevenue = Math.round(
+      baseMonthly * taxFactor * interGov.nationalGrantMult * eventGrantMod * scaleGrowth * juris.powerMult * juris.relationMult
     );
+    const monthlyRevenue = taxRevenue + juris.grantsIn;
 
     // 1. 人件費・共済福利費（全体の約15〜22%前後）
     const rootU = Models.getUnitById(org, org.rootUnitId);
@@ -672,9 +680,11 @@
 
     // 2. 政策事業予算3本柱（公共事業費 ／ 社会保障・医療扶助費 ／ 産業・環境・DX推進費）
     const bp = org.budgetPolicy || { publicWorksPct: 21, welfareMedPct: 29, industryDxPct: 19 };
-    const publicWorksTotal = Math.round(monthlyRevenue * (bp.publicWorksPct / 100));
-    const socialWelfareTotal = Math.round(monthlyRevenue * (bp.welfareMedPct / 100));
-    const industryDxTotal = Math.round(monthlyRevenue * (bp.industryDxPct / 100));
+    const publicWorksTotal = Math.round(taxRevenue * (bp.publicWorksPct / 100));
+    const socialWelfareTotal = Math.round(taxRevenue * (bp.welfareMedPct / 100));
+    const industryDxTotal = Math.round(taxRevenue * (bp.industryDxPct / 100));
+    // 所掌業務の増減に伴う事業費差分 ＋ 他機関への交付金
+    const jurisdictionTotal = Math.round(juris.extraCost + juris.grantsOut);
 
     // 3. 公債費・庁舎部局維持費（約11%ベース＋部局数比例）
     let largeCount = 0;
@@ -688,7 +698,7 @@
     const overheadTotal = Math.round(baseMonthly * deptFactor * overheadSave);
 
     const totalExpense =
-      salaryTotal + welfareTotal + publicWorksTotal + socialWelfareTotal + industryDxTotal + overheadTotal;
+      salaryTotal + welfareTotal + publicWorksTotal + socialWelfareTotal + industryDxTotal + overheadTotal + jurisdictionTotal;
     const balance = monthlyRevenue - totalExpense;
     const personnelRatioPct =
       totalExpense > 0 ? Math.round(((salaryTotal + welfareTotal) / totalExpense) * 1000) / 10 : 17.5;
@@ -701,6 +711,12 @@
       socialWelfareTotal,
       industryDxTotal,
       overheadTotal,
+      jurisdictionTotal,
+      jurisdictionExtraCost: Math.round(juris.extraCost),
+      grantsIn: juris.grantsIn,
+      grantsOut: juris.grantsOut,
+      powerMult: juris.powerMult,
+      relationMult: juris.relationMult,
       totalExpense,
       balance,
       personnelRatioPct
@@ -712,7 +728,7 @@
     if (!org.aiControlled) return;
 
     let worstDomain = null;
-    let worstFulfill = 76;
+    let worstFulfill = 84;
     Data.DOMAINS.forEach((d) => {
       const st = org.domainStats[d.id];
       if (st && st.fulfillment < worstFulfill) {
@@ -743,7 +759,8 @@
         }
       }
       if (org.finance.fund > org.annualBudgetManYen * 0.05) {
-        Models.emergencyRecruitAction(state, org, worstDomain.jobTypes[0] || 'admin', 3, null);
+        const recruitN = Models.clamp(Math.round(org.staff.length * 0.008), 3, 8);
+        Models.emergencyRecruitAction(state, org, worstDomain.jobTypes[0] || 'admin', recruitN, null);
       }
     }
 
@@ -792,8 +809,9 @@
         workloadRatio = 0.4;
       }
 
-      if (workloadRatio > 1.08) {
-        const gain = (workloadRatio - 1.0) * 15 * welfareEff.fatigueGainMult;
+      if (workloadRatio > 1.1) {
+        // 慢性的な過負荷でも1か月あたりの疲労蓄積は最大+6に抑え、急激な崩壊スパイラルを防ぐ
+        const gain = Math.min(6, (workloadRatio - 1.1) * 12 + 0.5) * welfareEff.fatigueGainMult;
         st.fatigue = Models.clamp(Math.round(st.fatigue + gain), 0, 100);
       } else {
         const recov = (6.5 + (1.08 - workloadRatio) * 6) * welfareEff.fatigueRecoveryMult * hrCareBonus;
@@ -838,6 +856,10 @@
     org.finance.lastMonthlySocialWelfare = fin.socialWelfareTotal;
     org.finance.lastMonthlyIndustryDx = fin.industryDxTotal;
     org.finance.lastMonthlyOverhead = fin.overheadTotal;
+    org.finance.lastMonthlyJurisdiction = fin.jurisdictionTotal;
+    org.finance.lastMonthlyGrantsIn = fin.grantsIn;
+    org.finance.lastMonthlyGrantsOut = fin.grantsOut;
+    org.finance.lastPowerMult = fin.powerMult;
     org.finance.lastMonthlyBalance = fin.balance;
     org.finance.personnelRatioPct = fin.personnelRatioPct;
 
@@ -1149,7 +1171,7 @@
 
         if (gap > 0) {
           st.backlog = Math.min(9999, Math.round((st.backlog + (gap / dScale) * 0.14) * 10) / 10);
-          weightedShortage += (gap / Math.max(20, st.demand)) * attentionWeight;
+          weightedShortage += Math.max(0, gap / Math.max(20, st.demand) - 0.08) * attentionWeight;
         } else {
           const clearSpeed = Math.max(1.2, ((st.capacity - st.demand) / dScale) * 0.25);
           st.backlog = Math.max(0, Math.round((st.backlog - clearSpeed) * 10) / 10);
@@ -1158,7 +1180,8 @@
         totalBacklog += st.backlog;
       });
 
-      let deltaDissat = weightedShortage > 0.35 ? (weightedShortage - 0.25) * 0.11 * prCushion : -(0.07 + (surplusCount / 16) * 0.09);
+      let deltaDissat =
+        weightedShortage > 0.4 ? (weightedShortage - 0.4) * 0.045 * prCushion : -(0.06 + (surplusCount / 16) * 0.07);
       if (org.finance.fund < 0) deltaDissat += 0.12;
 
       org.dissatisfaction = Models.clamp(org.dissatisfaction + deltaDissat, 0, 100);
@@ -1176,6 +1199,17 @@
     }
 
     if (state.date.day === 1) {
+      if (Juris) {
+        Juris.monthlyRelationDrift(state);
+        Juris.maybeGenerateAiProposals(state).forEach((c) => {
+          notifications.push({
+            type: 'juris',
+            title: `📨 ${c.ai.name}から業務移管の協議依頼`,
+            body: `「${c.sub.name}」を引き取ってほしいとの依頼です${c.prop.funded ? '（財源付き）' : '（財源なし）'}。所掌・権限マップで回答してください。`,
+            autoPause: false
+          });
+        });
+      }
       state.organizations.forEach((org) => processMonthlyOrg(state, org));
       computeInterGovEffects(state);
       state.organizations.forEach((org) => recalculateOrg(state, org));
@@ -1195,7 +1229,8 @@
     const era = Data.getEraForYear(startYear);
 
     const state = {
-      version: '0.4.0',
+      version: '0.5.0',
+      difficulty: Juris && Juris.DIFFICULTY_MAP[config.difficulty] ? config.difficulty : 'normal',
       seq: 100,
       startYear,
       date: { year: startYear, month: 4, day: 1 },
@@ -1226,9 +1261,19 @@
       state.organizations.push(org);
     });
 
+    if (Juris) Juris.ensureJurisdictionState(state);
     computeInterGovEffects(state);
     state.organizations.forEach((org) => {
       recalculateOrg(state, org, { forceSnapDemand: true });
+      if (Juris) {
+        // 全庁DX補正などが前回充足率に依存するため、3回反復して目標充足率へ収束させる
+        const seedTargets = {};
+        for (let it = 0; it < 3; it++) {
+          Juris.calibrateDifficulty(state, org, state.difficulty, seedTargets);
+          recalculateOrg(state, org, { forceSnapDemand: true });
+        }
+        org.basePower = Juris.computePower(state, org);
+      }
       org.lastMonthlyReorgGain = computeMonthlyReorgPointGain(org);
       const fin = computeMonthlyFinance(state, org);
       org.finance.lastMonthlyRevenue = fin.monthlyRevenue;

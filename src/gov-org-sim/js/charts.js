@@ -68,6 +68,9 @@
       { label: '人件費（職員給与・共済・福利費）', value: (fin.salaryTotal + fin.welfareTotal) * 12, color: '#2563eb' },
       { label: '公債費・庁舎及び部局維持管理費', value: fin.overheadTotal * 12, color: '#ca8a04' }
     ];
+    if (fin.jurisdictionTotal && fin.jurisdictionTotal > 0) {
+      slices.push({ label: '移管事業費・他機関への交付金', value: fin.jurisdictionTotal * 12, color: '#7c3aed' });
+    }
     if (fin.balance > 0) {
       slices.push({ label: '財政調整基金積立（黒字余剰）', value: fin.balance * 12, color: '#059669' });
     }
@@ -109,6 +112,14 @@
             <span data-tip="${esc(Data.HELP_TOOLTIPS.personnel_ratio)}">${pRatioNote}</span>
           </div>
           ${legendRows}
+          ${(fin.grantsIn || fin.grantsOut || fin.jurisdictionExtraCost || (fin.powerMult && Math.abs(fin.powerMult - 1) >= 0.002)) ? `
+            <div style="display:flex; flex-wrap:wrap; gap:0.35rem; margin-top:0.45rem; font-size:0.78rem;">
+              ${fin.powerMult && Math.abs(fin.powerMult - 1) >= 0.002 ? `<span class="formula-pill highlight">👑 権限歳入 ${fin.powerMult >= 1 ? '+' : ''}${((fin.powerMult - 1) * 100).toFixed(1)}%</span>` : ''}
+              ${fin.grantsIn ? `<span class="formula-pill">📥 交付金受入 +${esc(Data.formatMoney(fin.grantsIn))}/月</span>` : ''}
+              ${fin.grantsOut ? `<span class="formula-pill warn">📤 交付金支払 −${esc(Data.formatMoney(fin.grantsOut))}/月</span>` : ''}
+              ${fin.jurisdictionExtraCost ? `<span class="formula-pill ${fin.jurisdictionExtraCost > 0 ? 'warn' : 'highlight'}">🗺️ 所掌事業費 ${fin.jurisdictionExtraCost > 0 ? '+' : ''}${esc(Data.formatMoney(fin.jurisdictionExtraCost))}/月</span>` : ''}
+            </div>
+          ` : ''}
         </div>
       </div>
 

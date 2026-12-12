@@ -1960,6 +1960,8 @@
           res = abolishUnitAction(state, org, p.params.unitId, p.params.memo);
         } else if (p.opType === 'bulk') {
           res = bulkReorgAction(state, org, p.params);
+        } else if (p.opType === 'transfer' && GovSim.Juris) {
+          res = GovSim.Juris.executeTransfer(state, p.params);
         }
       } catch (_) {
         res = { ok: false };

@@ -6,6 +6,7 @@
   const Models = GovSim.Models;
   const Sim = GovSim.Sim;
   const Charts = GovSim.Charts;
+  const Juris = GovSim.Juris;
 
   function esc(str) {
     if (str === null || str === undefined) return '';
@@ -47,6 +48,10 @@
     ledgerSort: 'grade',
     // 統計・アーカイブ・需要内訳状態
     selectedDemandDomainId: 'civil_reg',
+    jurisSubId: null,
+    jurisTargetTier: null,
+    jurisFunded: true,
+    showHints: false,
     statsSubTab: 'budget',
     archiveSubTab: 'timeline',
     timelineFilter: 'all',
@@ -120,18 +125,19 @@
 
   // ====== マルチウィンドウ管理 ======
   const WINDOW_DEFS = {
-    org: { title: '🗂️ 組織図 ＆ 部署実態・分掌パネル（右クリック対応）', w: 880, h: 660, x: 8, y: 8 },
-    reorg: { title: '🛠️ 部署改編・分割・新設エディタ', w: 600, h: 630, x: 640, y: 20 },
-    bulk: { title: '🔄 一括組織改編（係→班・一括改称・定数査定）', w: 600, h: 540, x: 460, y: 40 },
-    demand: { title: '📊 16分野 世間需要・時事分析', w: 660, h: 540, x: 876, y: 8 },
-    stats: { title: '📈 公会計予算配分・統計グラフ分析', w: 700, h: 600, x: 836, y: 30 },
-    hr: { title: '👥 人事異動ボード・全庁名簿', w: 920, h: 640, x: 320, y: 28 },
-    positions: { title: '🎖️ 10級職制・独自職名エディタ', w: 720, h: 590, x: 380, y: 40 },
-    policy: { title: '⚙️ 自動化設定・給与・福利厚生', w: 720, h: 610, x: 350, y: 35 },
-    archive: { title: '📜 組織改編史・過去比較アーカイブ', w: 860, h: 620, x: 290, y: 32 },
-    help: { title: '❓ 用語・パラメータ解説＆操作ガイド', w: 680, h: 600, x: 380, y: 40 },
-    saveload: { title: '💾 セーブ・ロード管理', w: 560, h: 480, x: 420, y: 70 },
-    newgame: { title: '🏛️ 新規運営スタート設定（命名法則・時代選択）', w: 920, h: 680, x: 240, y: 14 }
+    org: { title: '🗂️ 組織図・部署', w: 880, h: 660, x: 8, y: 8 },
+    reorg: { title: '🛠️ 部署改編・改革案', w: 600, h: 630, x: 640, y: 20 },
+    bulk: { title: '🔄 一括組織改編', w: 600, h: 540, x: 460, y: 40 },
+    juris: { title: '🗺️ 所掌・権限マップ', w: 980, h: 660, x: 160, y: 18 },
+    demand: { title: '📊 需要・時事', w: 680, h: 560, x: 876, y: 8 },
+    stats: { title: '📈 予算・統計', w: 700, h: 600, x: 836, y: 30 },
+    hr: { title: '👥 人事・名簿', w: 920, h: 640, x: 320, y: 28 },
+    positions: { title: '🎖️ 職制・職名', w: 720, h: 590, x: 380, y: 40 },
+    policy: { title: '⚙️ 政策・自動化', w: 720, h: 610, x: 350, y: 35 },
+    archive: { title: '📜 改編史', w: 860, h: 620, x: 290, y: 32 },
+    help: { title: '❓ ガイド', w: 680, h: 600, x: 380, y: 40 },
+    saveload: { title: '💾 保存・読込', w: 560, h: 480, x: 420, y: 70 },
+    newgame: { title: '🏛️ 新規スタート', w: 900, h: 660, x: 240, y: 14 }
   };
 
   function getViewportWindowScale(stageW) {
@@ -478,7 +484,7 @@
     chromeEl.innerHTML = `
       <header class="top-header">
         <div class="brand-area">
-          <span class="brand-title">🏛️ 庁舎の系譜 v0.4</span>
+          <span class="brand-title">🏛️ 庁舎の系譜 v0.5</span>
           <span class="era-badge" id="chrome-era-badge"></span>
           <button class="speed-btn paused-active" id="chrome-ev-btn" data-action="open-win" data-win-type="demand" style="display:none;"></button>
         </div>
@@ -501,9 +507,10 @@
           <label style="font-size:0.82rem; display:flex; align-items:center; gap:0.25rem; cursor:pointer; color:#cbd5e1; white-space:nowrap;">
             <input type="checkbox" id="chrome-pause-event-chk" data-action="toggle-pause-event">有事停止
           </label>
-          <button type="button" class="sys-btn" data-action="open-win" data-win-type="help">❓ 用語解説</button>
-          <button type="button" class="sys-btn" data-action="open-win" data-win-type="saveload">💾 保存・読込</button>
-          <button type="button" class="sys-btn" data-action="open-win" data-win-type="newgame">🆕 新規開始</button>
+          <button type="button" class="sys-btn" id="chrome-hints-btn" data-action="toggle-hints" title="画面内の説明文の表示/非表示を切替">💬 解説</button>
+          <button type="button" class="sys-btn" data-action="open-win" data-win-type="help" title="操作・ルール早見表">❓</button>
+          <button type="button" class="sys-btn" data-action="open-win" data-win-type="saveload">💾 保存</button>
+          <button type="button" class="sys-btn" data-action="open-win" data-win-type="newgame">🆕 新規</button>
         </div>
       </header>
 
@@ -589,6 +596,9 @@
     const pauseChk = document.getElementById('chrome-pause-event-chk');
     if (pauseChk) pauseChk.checked = Boolean(state.settings && state.settings.pauseOnEvent);
 
+    const hintsBtn = document.getElementById('chrome-hints-btn');
+    if (hintsBtn) hintsBtn.classList.toggle('active-toggle', Boolean(uiState.showHints));
+
     // 2段目：機関タブ ＆ AI委任切替
     const orgTabsEl = document.getElementById('chrome-org-tabs');
     if (orgTabsEl) {
@@ -606,73 +616,87 @@
     }
     const aiToggleEl = document.getElementById('chrome-ai-toggle');
     if (aiToggleEl) {
-      aiToggleEl.textContent = org.aiControlled
-        ? '🤖 AI自律運営中（クリックで直接指揮へ）'
-        : '👤 プレイヤー直接指揮中（クリックでAI委任へ）';
+      aiToggleEl.textContent = org.aiControlled ? '🤖 AI運営（切替）' : '👤 直接指揮（切替）';
     }
 
-    // 3段目：主要指標（KPI）＆ 行革ポイント・定期改編案
+    // 3段目：アイコン＋数値のゲーム風KPIチップ（詳細説明はホバーへ）
     const kpiEl = document.getElementById('chrome-kpi-row');
     if (kpiEl) {
       const reorgTip = `${tips.kpi_reorg_pts} 現在: ${org.reorgPoints}/${org.reorgPointsCap}Pt（毎月1日 +${gainInfo.total}Pt回復：基本${gainInfo.base || 5}＋世論${gainInfo.trustBonus || 0}＋総務${gainInfo.adminBonus || 0}${gainInfo.fiscalMod ? `＋財政${gainInfo.fiscalMod}` : ''}）`;
+      const curPower = Juris ? Juris.computePower(state, org) : 0;
+      const basePower = typeof org.basePower === 'number' ? org.basePower : curPower;
+      const powerDiff = curPower - basePower;
+      const powerPct = Math.round(((org.finance.lastPowerMult || 1) - 1) * 1000) / 10;
+      const powerTip = `${tips.kpi_power || ''} 現在 ${curPower}（開始時 ${basePower}・歳入補正 ${powerPct >= 0 ? '+' : ''}${powerPct}%）`;
+      const inboxCount = (state.juriInbox || []).length;
+      const diffDef = Juris && Juris.DIFFICULTY_MAP[state.difficulty];
+
       kpiEl.innerHTML = `
-        <div class="kpi-cell" data-tip="${esc(tips.kpi_headcount)}">
-          <span class="kpi-cell-label">現員／総定員:</span>
-          <strong>${org.staff.length.toLocaleString()} ／ ${rootAgg.quota.toLocaleString()}名</strong>
-          ${org.idleStaffCount > 0 ? `<span class="val-warn">(待機${org.idleStaffCount}名)</span>` : ''}
+        <div class="kpi-chip" data-tip="${esc(tips.kpi_headcount)}">
+          <span class="kpi-chip-icon">👥</span>
+          <strong>${org.staff.length.toLocaleString()}/${rootAgg.quota.toLocaleString()}</strong>
+          ${org.idleStaffCount > 0 ? `<span class="val-warn">待${org.idleStaffCount}</span>` : ''}
         </div>
-        <div class="kpi-cell" data-tip="${esc(tips.kpi_fulfillment)}">
-          <span class="kpi-cell-label">平均需要充足率:</span>
+        <div class="kpi-chip" data-tip="${esc(tips.kpi_fulfillment)}">
+          <span class="kpi-chip-icon">📊</span>
           <strong class="${avgFulfill >= 95 ? 'val-good' : avgFulfill >= 80 ? 'val-warn' : 'val-bad'}">${avgFulfill}%</strong>
+          ${shortageDomains > 0 ? `<span class="val-bad">不足${shortageDomains}</span>` : ''}
         </div>
-        <div class="kpi-cell" data-tip="${esc(tips.kpi_dissat)}">
-          <span class="kpi-cell-label">世間の不満度:</span>
+        <div class="kpi-chip" data-tip="${esc(tips.kpi_dissat)}">
+          <span class="kpi-chip-icon">😠</span>
           <strong class="${org.dissatisfaction < 22 ? 'val-good' : org.dissatisfaction < 48 ? 'val-warn' : 'val-bad'}">${org.dissatisfaction.toFixed(1)}%</strong>
         </div>
-        <div class="kpi-cell" data-tip="${esc(reorgTip)}">
-          <span class="kpi-cell-label">行革Pt:</span>
+        <div class="kpi-chip power-chip" data-tip="${esc(powerTip)}" style="cursor:pointer;" data-action="open-win" data-win-type="juris">
+          <span class="kpi-chip-icon">👑</span>
+          <strong style="color:#e9d5ff;">${curPower}</strong>
+          ${powerDiff !== 0 ? `<span class="${powerDiff > 0 ? 'val-good' : 'val-warn'}">(${powerDiff > 0 ? '+' : ''}${powerDiff})</span>` : ''}
+        </div>
+        <div class="kpi-chip" data-tip="${esc(reorgTip)}">
+          <span class="kpi-chip-icon">⚡</span>
           <strong class="${org.reorgPoints >= 20 ? 'val-good' : org.reorgPoints >= 10 ? 'val-warn' : 'val-bad'}">${org.reorgPoints}/${org.reorgPointsCap}</strong>
-          <span style="font-size:0.78rem; color:#94a3b8;">(+${gainInfo.total}/月)</span>
+          <span class="kpi-chip-sub">+${gainInfo.total}</span>
           <button type="button" class="kpi-action-pill" data-action="open-win" data-win-type="reorg" title="次期定期機構改革案を確認・発令">
-            📋 改編案 ${pendingCount}件（次期 ${esc(nextReorg.shortLabel)}）
+            📋 ${pendingCount}件(${esc(nextReorg.shortLabel)})
           </button>
         </div>
-        <div class="kpi-cell" data-tip="${esc(tips.kpi_budget)}">
-          <span class="kpi-cell-label">年間予算規模:</span>
-          <strong>${esc(Data.formatMoney(annualScale))}</strong>
-        </div>
-        <div class="kpi-cell" data-tip="${esc(tips.kpi_budget)}">
-          <span class="kpi-cell-label">財政調整基金:</span>
+        <div class="kpi-chip" data-tip="${esc(tips.kpi_budget)} 年間予算規模: ${esc(Data.formatMoney(annualScale))}">
+          <span class="kpi-chip-icon">💰</span>
           <strong>${esc(Data.formatMoney(org.finance.fund))}</strong>
-          <span class="${bal >= 0 ? 'val-good' : 'val-bad'}">(月次 ${bal >= 0 ? '+' : ''}${esc(Data.formatMoney(bal))})</span>
+          <span class="${bal >= 0 ? 'val-good' : 'val-bad'}">(${bal >= 0 ? '+' : ''}${esc(Data.formatMoney(bal))})</span>
         </div>
-        <div class="kpi-cell" data-tip="${esc(tips.personnel_ratio)}">
-          <span class="kpi-cell-label">人件費率:</span>
+        <div class="kpi-chip" data-tip="${esc(tips.personnel_ratio)}">
+          <span class="kpi-chip-icon">💼</span>
           <strong class="${(org.finance.personnelRatioPct || 18) > 25 ? 'val-bad' : 'val-good'}">${org.finance.personnelRatioPct || 17.5}%</strong>
         </div>
+        ${diffDef ? `<div class="kpi-chip" data-tip="難易度：${esc(diffDef.label)}（${esc(diffDef.tip)}）"><span>${diffDef.icon}</span><span class="kpi-chip-sub">${esc(diffDef.label)}</span></div>` : ''}
+        ${inboxCount > 0 ? `<button type="button" class="kpi-action-pill" style="background:rgba(245,158,11,0.3); border-color:#fbbf24;" data-action="open-win" data-win-type="juris">📨 協議 ${inboxCount}件</button>` : ''}
       `;
     }
 
-    // 4段目：ウィンドウランチャー＆整列ボタン
+    // 4段目：すっきりしたウィンドウランチャー＆整列ボタン
     function isWinOpen(type) {
       return uiState.windows.some((w) => w.type === type && !w.minimized);
     }
+    const inboxBadge = (state.juriInbox || []).length;
     const dockEl = document.getElementById('chrome-dock-launchers');
     if (dockEl) {
       dockEl.innerHTML = `
-        <button type="button" class="dock-btn ${isWinOpen('org') ? 'open' : ''}" data-action="open-win" data-win-type="org">🗂️ 組織図・部署実態</button>
-        <button type="button" class="dock-btn ${isWinOpen('reorg') ? 'open' : ''}" data-action="open-win" data-win-type="reorg">
-          🛠️ 部署改編・改革案 ${pendingCount > 0 ? `<span class="badge-count" style="background:#2563eb;">${pendingCount}</span>` : ''}
+        <button type="button" class="dock-btn ${isWinOpen('org') ? 'open' : ''}" data-action="open-win" data-win-type="org">🗂️ 組織図</button>
+        <button type="button" class="dock-btn ${isWinOpen('juris') ? 'open' : ''}" data-action="open-win" data-win-type="juris">
+          🗺️ 所掌・権限 ${inboxBadge > 0 ? `<span class="badge-count" style="background:#d97706;">${inboxBadge}</span>` : ''}
         </button>
-        <button type="button" class="dock-btn ${isWinOpen('bulk') ? 'open' : ''}" data-action="open-win" data-win-type="bulk">🔄 一括組織改編</button>
+        <button type="button" class="dock-btn ${isWinOpen('reorg') ? 'open' : ''}" data-action="open-win" data-win-type="reorg">
+          🛠️ 改編案 ${pendingCount > 0 ? `<span class="badge-count" style="background:#2563eb;">${pendingCount}</span>` : ''}
+        </button>
+        <button type="button" class="dock-btn ${isWinOpen('bulk') ? 'open' : ''}" data-action="open-win" data-win-type="bulk">🔄 一括改編</button>
         <button type="button" class="dock-btn ${isWinOpen('demand') ? 'open' : ''}" data-action="open-win" data-win-type="demand">
           📊 需要・時事 ${shortageDomains > 0 ? `<span class="badge-count">${shortageDomains}</span>` : ''}
         </button>
-        <button type="button" class="dock-btn ${isWinOpen('stats') ? 'open' : ''}" data-action="open-win" data-win-type="stats">📈 予算配分・統計</button>
-        <button type="button" class="dock-btn ${isWinOpen('hr') ? 'open' : ''}" data-action="open-win" data-win-type="hr">👥 人事ボード・名簿</button>
-        <button type="button" class="dock-btn ${isWinOpen('positions') ? 'open' : ''}" data-action="open-win" data-win-type="positions">🎖️ 職制・独自職名</button>
-        <button type="button" class="dock-btn ${isWinOpen('policy') ? 'open' : ''}" data-action="open-win" data-win-type="policy">⚙️ 自動化・給与・福利</button>
-        <button type="button" class="dock-btn ${isWinOpen('archive') ? 'open' : ''}" data-action="open-win" data-win-type="archive">📜 組織改編史</button>
+        <button type="button" class="dock-btn ${isWinOpen('stats') ? 'open' : ''}" data-action="open-win" data-win-type="stats">📈 予算・統計</button>
+        <button type="button" class="dock-btn ${isWinOpen('hr') ? 'open' : ''}" data-action="open-win" data-win-type="hr">👥 人事</button>
+        <button type="button" class="dock-btn ${isWinOpen('positions') ? 'open' : ''}" data-action="open-win" data-win-type="positions">🎖️ 職制</button>
+        <button type="button" class="dock-btn ${isWinOpen('policy') ? 'open' : ''}" data-action="open-win" data-win-type="policy">⚙️ 政策</button>
+        <button type="button" class="dock-btn ${isWinOpen('archive') ? 'open' : ''}" data-action="open-win" data-win-type="archive">📜 改編史</button>
       `;
     }
     const t2 = document.getElementById('chrome-tile-2col');
@@ -1042,7 +1066,7 @@
       `;
     } else if (tab === 'create') {
       formHtml = `
-        <p style="margin-top:0; font-size:0.88rem; color:#475569;">
+        <p class="hint-text">
           「<strong>${esc(unit.name)}（${esc(unit.unitType)}）</strong>」の直下に新部署を設置する案を登録します（消費：係・班 10Pt ／ 課・室 15Pt ／ 局・部 20Pt）。
         </p>
         <div style="display:grid; grid-template-columns:1fr 1fr 90px; gap:6px;">
@@ -1226,7 +1250,7 @@
     let bodyHtml = '';
     if (mode === 'convert_type') {
       bodyHtml = `
-        <p style="font-size:0.92rem; color:#475569; margin-top:0;">
+        <p class="hint-text">
           例：全庁または特定部局のすべての<strong>「係」を「班」や「グループ」に一括改組</strong>する案を登録します（消費：規模に応じ 14〜35Pt）。
         </p>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
@@ -1252,7 +1276,7 @@
       `;
     } else if (mode === 'rename_keyword') {
       bodyHtml = `
-        <p style="font-size:0.92rem; color:#475569; margin-top:0;">
+        <p class="hint-text">
           対象範囲内の部署名に含まれるキーワードを一括置換する案を登録します（例：「電算」→「デジタル」、「情報」→「DX」等／消費 14〜35Pt）。
         </p>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
@@ -1270,7 +1294,7 @@
       `;
     } else {
       bodyHtml = `
-        <p style="font-size:0.92rem; color:#475569; margin-top:0;">
+        <p class="hint-text">
           対象範囲内のすべての実働部署（係・班など）の定員枠を一律増減査定する案を登録します（下限2名〜上限15名／消費 14〜35Pt）。
         </p>
         <div class="form-group">
@@ -1302,8 +1326,241 @@
     `;
   }
 
-  // ====== [4] 需要・時事分析ウィンドウ（需要・処理力の算出内訳パネルつき） ======
-  function renderDemandBreakdownPanel(org, domainId) {
+  // ====== [3.5] 所掌・権限マップ（国・県・市・公社の業務分担 ＆ 業務移管・権限移譲） ======
+  function renderJurisWindowBody(state, org) {
+    if (!Juris) return '<div>所掌データが読み込まれていません。</div>';
+    Juris.ensureJurisdictionState(state);
+
+    const curPower = Juris.computePower(state, org);
+    const basePower = typeof org.basePower === 'number' ? org.basePower : curPower;
+    const powerDiff = curPower - basePower;
+    const jFin = Juris.computeJurisdictionFinance(state, org);
+    const powerPct = Math.round((jFin.powerMult - 1) * 1000) / 10;
+
+    // 他機関との関係チップ
+    const relPills = state.organizations
+      .filter((o) => o.id !== org.id)
+      .map((o) => {
+        const rel = Math.round(Juris.getRelation(state, org.id, o.id));
+        const cls = rel >= 70 ? 'good' : rel <= 45 ? 'bad' : '';
+        const meta = Juris.TIER_META[o.tier];
+        return `<span class="rel-pill ${cls}" data-tip="${esc(o.name)}との協力関係（0〜100）。高いほど業務移管に合意しやすく、上位機関との関係は歳入にも影響します。"><span class="tier-tag ${o.tier}">${meta.short}</span> ${esc(o.name)} <strong>🤝${rel}</strong></span>`;
+      })
+      .join('');
+
+    // AI機関からの協議依頼
+    const inbox = (state.juriInbox || []).filter((p) => p.toTier === org.tier);
+    const inboxHtml =
+      inbox.length > 0
+        ? `
+          <div class="inbox-box">
+            <strong style="color:#92400e; font-size:0.86rem;">📨 他機関からの業務移管 協議依頼（${inbox.length}件）</strong>
+            ${inbox
+              .map((prop) => {
+                const sub = Juris.SUB_MAP[prop.subId];
+                const fromOrg = Juris.getOrgByTier(state, prop.fromTier);
+                if (!sub || !fromOrg) return '';
+                const remDays = Math.max(0, prop.expiresAt - state.totalDays);
+                return `
+                  <div class="inbox-item">
+                    <div>
+                      <span class="tier-tag ${prop.fromTier}">${Juris.TIER_META[prop.fromTier].short}</span>
+                      <strong>${esc(fromOrg.name)}</strong> → <strong>「${esc(sub.name)}」</strong>
+                      <span class="mini-pill purple">👑+${sub.power}</span>
+                      ${prop.funded ? `<span class="mini-pill good">💰財源付 +${esc(Data.formatMoney(prop.grantAmount))}/月</span>` : '<span class="mini-pill danger">💸財源なし</span>'}
+                      <span style="font-size:0.76rem; color:#64748b;">(あと${remDays}日)</span>
+                    </div>
+                    <div style="display:flex; gap:0.35rem;">
+                      <button type="button" class="btn btn-sm btn-primary" data-action="answer-juris-proposal" data-proposal-id="${esc(prop.id)}" data-accept="1">✅ 受諾(0Pt)</button>
+                      <button type="button" class="btn btn-sm btn-danger" data-action="answer-juris-proposal" data-proposal-id="${esc(prop.id)}" data-accept="0">❌ 拒否</button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+        : '';
+
+    // 選択中の細目を確定
+    if (!uiState.jurisSubId || !Juris.SUB_MAP[uiState.jurisSubId]) {
+      const ownFirst = Juris.getOwnedSubs(state, org)[0];
+      uiState.jurisSubId = ownFirst ? ownFirst.id : Juris.SUB_ITEMS[0].id;
+    }
+
+    // 16分野 × 4機関マトリクス
+    const headerCols = Juris.TIERS.map((t) => {
+      const o = Juris.getOrgByTier(state, t);
+      const m = Juris.TIER_META[t];
+      const pw = o ? Juris.computePower(state, o) : 0;
+      const isAct = t === org.tier;
+      return `<th class="${isAct ? 'active-col' : ''}"><span class="tier-tag ${t}">${m.short}</span> ${esc(m.label)} <span style="color:#7c3aed; font-size:0.75rem;">👑${pw}</span></th>`;
+    }).join('');
+
+    const matrixRows = Data.DOMAINS.map((d) => {
+      const subs = Juris.SUBS_BY_DOMAIN[d.id] || [];
+      const icon = Juris.DOMAIN_ICONS[d.id] || '📌';
+      const cells = Juris.TIERS.map((t) => {
+        const list = subs.filter((sub) => Juris.getOwnerTier(state, sub.id) === t);
+        const chips = list
+          .map((sub) => {
+            const isSel = uiState.jurisSubId === sub.id;
+            const isMine = t === org.tier;
+            const pending = Juris.isSubPending(state, sub.id);
+            const allowStr = sub.allowed.map((x) => Juris.TIER_META[x].short).join('・');
+            return `
+              <button type="button" class="juris-chip ${isMine ? 'mine' : ''} ${isSel ? 'selected' : ''} ${pending ? 'pending' : ''}" data-action="select-juris-sub" data-sub-id="${esc(sub.id)}" data-tip="業務量 ${sub.w.toFixed(2)} ／ 権限 ★${sub.power} ／ 移管可能先: ${allowStr}">
+                <span>${esc(sub.name)}</span>
+                <span class="juris-stars">★${sub.power}</span>
+                ${pending ? '<span>📋</span>' : ''}
+              </button>
+            `;
+          })
+          .join('');
+        return `<td class="${t === org.tier ? 'active-col' : ''}">${chips || '<span style="color:#cbd5e1;">—</span>'}</td>`;
+      }).join('');
+      return `<tr><td class="juris-domain-cell">${icon} ${esc(d.shortName)}</td>${cells}</tr>`;
+    }).join('');
+
+    // 右ペイン：選択細目の移管協議パネル
+    const selSub = Juris.SUB_MAP[uiState.jurisSubId];
+    const ownerTier = selSub ? Juris.getOwnerTier(state, selSub.id) : null;
+    const ownerOrg = ownerTier ? Juris.getOrgByTier(state, ownerTier) : null;
+    const domDef = selSub ? Data.DOMAIN_MAP[selSub.domainId] : null;
+    const isPending = selSub ? Juris.isSubPending(state, selSub.id) : false;
+
+    // 選択可能な移管先（自機関が関わる移管のみ）
+    const candidateTiers = selSub
+      ? selSub.allowed.filter((t) => t !== ownerTier && (ownerTier === org.tier || t === org.tier))
+      : [];
+    if (uiState.jurisTargetTier && candidateTiers.indexOf(uiState.jurisTargetTier) === -1) {
+      uiState.jurisTargetTier = null;
+    }
+    if (!uiState.jurisTargetTier && candidateTiers.length > 0) {
+      uiState.jurisTargetTier = candidateTiers[0];
+    }
+
+    let detailHtml = '';
+    if (selSub && ownerOrg) {
+      const targetBtns =
+        candidateTiers.length > 0
+          ? candidateTiers
+              .map((t) => {
+                const toO = Juris.getOrgByTier(state, t);
+                const meta = Juris.TIER_META[t];
+                const act = uiState.jurisTargetTier === t ? 'btn-primary' : '';
+                const dir = ownerTier === org.tier ? 'へ移譲' : 'へ引き上げ';
+                return `<button type="button" class="btn btn-sm ${act}" data-action="set-juris-target" data-tier="${esc(t)}"><span class="tier-tag ${t}">${meta.short}</span> ${esc(toO ? toO.name : meta.label)}${dir}</button>`;
+              })
+              .join('')
+          : `<div style="font-size:0.8rem; color:#64748b;">※ 自機関（${esc(org.name)}）はこの業務の所掌範囲外です（可能先: ${selSub.allowed.map((x) => Juris.TIER_META[x].short).join('・')}）。</div>`;
+
+      let negoHtml = '';
+      if (isPending) {
+        negoHtml = `<div style="margin-top:0.55rem; padding:0.45rem 0.6rem; background:#dbeafe; border-radius:0.36rem; color:#1e40af; font-weight:700; font-size:0.82rem;">📋 この業務は次期定期機構改革の改編案に予約済みです。</div>`;
+      } else if (uiState.jurisTargetTier) {
+        const ev = Juris.evaluateTransfer(state, org, selSub.id, uiState.jurisTargetTier, uiState.jurisFunded);
+        if (ev.ok) {
+          const barColor = ev.score >= 50 ? '#059669' : ev.canForce ? '#d97706' : '#dc2626';
+          const factorsHtml = ev.factors
+            .map((f) => `<span class="mini-pill ${f.v > 0 ? 'good' : 'danger'}">${esc(f.label)} ${f.v > 0 ? '+' : ''}${f.v}</span>`)
+            .join(' ');
+          const myCostDelta = ev.giving ? -ev.fromCost + ev.grantAmount : ev.toCost - ev.grantAmount;
+          const nextInfo = Models.getNextReorgDateInfo(state.date, org);
+          const canAct = !org.aiControlled;
+
+          let actionBtn = '';
+          if (!canAct) {
+            actionBtn = `<button type="button" class="btn btn-sm" disabled>🤖 AI運営中のため操作不可</button>`;
+          } else if (ev.accepted) {
+            actionBtn = `<button type="button" class="btn btn-primary" style="width:100%;" data-action="propose-transfer" data-force="0">🤝 合意・改編案に登録（−${ev.cost}Pt ／ ${esc(nextInfo.shortLabel)}発令）</button>`;
+          } else if (ev.canForce) {
+            actionBtn = `<button type="button" class="btn btn-danger" style="width:100%;" data-action="propose-transfer" data-force="1">⚡ 法令で義務付け・強行（−${ev.forceCost}Pt ／ 関係−20）</button>`;
+          } else {
+            actionBtn = `<button type="button" class="btn" style="width:100%;" disabled>❌ 協議不調（スコア ${ev.score}/50・財源付与や関係改善が必要）</button>`;
+          }
+
+          negoHtml = `
+            <div style="margin-top:0.55rem; padding-top:0.5rem; border-top:1px dashed #cbd5e1;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; margin-bottom:0.45rem;">
+                <span style="font-weight:700; font-size:0.82rem;">財源（交付金）の扱い</span>
+                <button type="button" class="btn btn-sm ${uiState.jurisFunded ? 'btn-primary' : ''}" data-action="toggle-juris-funded">
+                  ${uiState.jurisFunded ? `💰 財源付き（${esc(Data.formatMoney(ev.grantAmount))}/月）` : '💸 財源なし（0円）'}
+                </button>
+              </div>
+
+              <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.82rem;">
+                <strong>🤝 相手の合意スコア</strong>
+                <strong style="color:${barColor}; font-size:0.95rem;">${ev.score} / 100 <span style="font-size:0.76rem; color:#64748b;">(合意ライン 50)</span></strong>
+              </div>
+              <div class="score-gauge-track">
+                <div class="score-gauge-fill" style="width:${ev.score}%; background:${barColor};"></div>
+                <div class="score-gauge-threshold"></div>
+              </div>
+              <div style="display:flex; flex-wrap:wrap; gap:0.25rem; margin:0.35rem 0 0.55rem 0;">${factorsHtml}</div>
+
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.35rem; margin-bottom:0.6rem; font-size:0.8rem;">
+                <div style="background:#fff; border:1px solid #e2e8f0; border-radius:0.32rem; padding:0.32rem 0.48rem;">
+                  <div style="color:#64748b; font-size:0.74rem;">自機関の権限変化</div>
+                  <strong style="color:${ev.powerDelta > 0 ? '#7c3aed' : '#b45309'};">👑 ${ev.powerDelta > 0 ? '+' : ''}${ev.powerDelta}</strong>
+                </div>
+                <div style="background:#fff; border:1px solid #e2e8f0; border-radius:0.32rem; padding:0.32rem 0.48rem;">
+                  <div style="color:#64748b; font-size:0.74rem;">自機関の月次収支変化</div>
+                  <strong style="color:${myCostDelta <= 0 ? '#059669' : '#dc2626'};">${myCostDelta <= 0 ? '+' : '−'}${esc(Data.formatMoney(Math.abs(myCostDelta)))}/月</strong>
+                </div>
+              </div>
+
+              ${actionBtn}
+            </div>
+          `;
+        }
+      }
+
+      detailHtml = `
+        <div class="juris-detail-card">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem;">
+            <span class="mini-pill">${Juris.DOMAIN_ICONS[selSub.domainId] || ''} ${esc(domDef ? domDef.shortName : '')}</span>
+            <span class="mini-pill purple">👑 権限 ★${selSub.power}</span>
+          </div>
+          <div style="font-size:1.02rem; font-weight:800; color:#0f172a; margin:0.32rem 0;">${esc(selSub.name)}</div>
+          <div style="display:flex; flex-wrap:wrap; gap:0.35rem; font-size:0.8rem; margin-bottom:0.55rem;">
+            <span class="mini-pill">現所掌: <span class="tier-tag ${ownerTier}" style="margin-left:0.2rem;">${Juris.TIER_META[ownerTier].short}</span> ${esc(ownerOrg.name)}</span>
+            <span class="mini-pill">業務量 ${selSub.w.toFixed(2)}</span>
+            <span class="mini-pill">事業費 ${esc(Data.formatMoney(Juris.subMonthlyCost(ownerOrg, selSub)))}/月</span>
+          </div>
+          <div style="font-weight:700; font-size:0.8rem; color:#334155; margin-bottom:0.3rem;">移管先を選択</div>
+          <div style="display:flex; flex-wrap:wrap; gap:0.35rem;">${targetBtns}</div>
+          ${negoHtml}
+        </div>
+      `;
+    }
+
+    return `
+      <div class="juris-topbar">
+        <div style="display:flex; align-items:center; gap:0.55rem; flex-wrap:wrap;">
+          <strong style="font-size:0.95rem;"><span class="tier-tag ${org.tier}">${Juris.TIER_META[org.tier].short}</span> ${esc(org.name)}</strong>
+          <span class="mini-pill purple" data-tip="${esc(Data.HELP_TOOLTIPS.kpi_power || '')}">👑 権限 ${curPower}（基準${basePower} / ${powerDiff >= 0 ? '+' : ''}${powerDiff}・歳入 ${powerPct >= 0 ? '+' : ''}${powerPct}%）</span>
+        </div>
+        <div class="rel-pill-row">${relPills}</div>
+      </div>
+      <div class="hint-text">業務細目をクリックして移管・引き上げを協議できます。財源付きなら合意しやすく、業務を抱え込むほど権限👑が増して歳入と影響力が強まります。</div>
+      ${inboxHtml}
+      <div class="juris-layout">
+        <div class="juris-matrix-wrap">
+          <table class="juris-matrix">
+            <thead>
+              <tr><th>分野</th>${headerCols}</tr>
+            </thead>
+            <tbody>${matrixRows}</tbody>
+          </table>
+        </div>
+        <div>${detailHtml}</div>
+      </div>
+    `;
+  }
+
+  // ====== [4] 需要・時事分析ウィンドウ（ゲーム風16タイル ＋ 所掌細目 ＋ 折りたたみ算出内訳） ======
+  function renderDemandBreakdownPanel(state, org, domainId) {
     if (!domainId) return '';
     const domDef = Data.DOMAIN_MAP[domainId];
     if (!domDef) return '';
@@ -1313,44 +1570,51 @@
 
     const dem = bd.demand;
     const cap = bd.capacity;
-    const jobNames = (domDef.jobTypes || [])
-      .map((jt) => (Data.JOB_TYPE_MAP[jt] ? Data.JOB_TYPE_MAP[jt].name : jt))
-      .join('・');
-    const qualNames = (domDef.quals || [])
-      .map((q) => (Data.QUAL_MAP[q] ? Data.QUAL_MAP[q].name : q))
-      .join('・');
+    const icon = (Juris && Juris.DOMAIN_ICONS[domainId]) || '📌';
+    const subs = (Juris && Juris.SUBS_BY_DOMAIN[domainId]) || [];
+
+    const subsHtml = subs
+      .map((sub) => {
+        const ownerT = Juris.getOwnerTier(state, sub.id);
+        const meta = Juris.TIER_META[ownerT];
+        const isMine = ownerT === org.tier;
+        const pending = Juris.isSubPending(state, sub.id);
+        return `
+          <button type="button" class="juris-chip ${isMine ? 'mine' : ''} ${pending ? 'pending' : ''}" data-action="open-juris-sub" data-sub-id="${esc(sub.id)}" data-tip="クリックで所掌・権限マップを開き移管を協議（業務量 ${sub.w.toFixed(2)}・権限 ★${sub.power}）">
+            <span class="tier-tag ${ownerT}">${meta.short}</span>
+            <span>${esc(sub.name)}</span>
+            <span class="juris-stars">★${sub.power}</span>
+            ${pending ? '<span>📋</span>' : ''}
+          </button>
+        `;
+      })
+      .join('');
 
     const evDetailHtml =
       dem.eventDetails && dem.eventDetails.length > 0
         ? dem.eventDetails
-            .map(
-              (ed) =>
-                `<div style="font-size:0.8rem; color:#b45309;">・${esc(ed.title)}（${esc(ed.phaseLabel)} ${ed.trendArrow}）：現在 <strong>+${ed.curPct}%</strong>（ピーク時 +${ed.peakPct}%）</div>`
-            )
-            .join('')
-        : '<div style="font-size:0.8rem; color:#64748b;">・現在この分野に影響している時事イベントはありません（×1.00）。</div>';
+            .map((ed) => `<span class="mini-pill warn">🚨 ${esc(ed.title)} ${esc(ed.phaseLabel)}${ed.trendArrow} +${ed.curPct}%</span>`)
+            .join(' ')
+        : '';
 
     const maxUnitOut = Math.max(1, ...(cap.units || []).map((u) => u.output));
     const unitRowsHtml =
       !cap.units || cap.units.length === 0
-        ? '<div style="color:#dc2626; font-weight:700; font-size:0.84rem; padding:0.35rem 0;">⚠️ 担当している係・班がありません！右クリックまたは改編エディタから担当係を新設してください。</div>'
+        ? '<div style="color:#dc2626; font-weight:700; font-size:0.82rem;">⚠️ 担当係なし</div>'
         : cap.units
             .map((u) => {
               const barW = Math.min(100, Math.round((u.output / maxUnitOut) * 100));
               const sharePctOfCap = cap.totalCapacity > 0 ? Math.round((u.output / cap.totalCapacity) * 100) : 0;
               return `
-                <div style="margin-bottom:0.42rem;">
-                  <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; font-size:0.8rem; flex-wrap:wrap;">
+                <div style="margin-bottom:0.35rem;">
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:0.35rem; font-size:0.79rem;">
                     <div>
-                      <button type="button" class="btn btn-sm" style="padding:0.08rem 0.38rem; font-size:0.78rem;" data-action="focus-unit-in-org" data-unit-id="${esc(u.unitId)}">[${esc(u.unitType)}] ${esc(u.unitName)}</button>
-                      <span style="color:#475569;">${u.staffCount}名（適性職種${u.matchedJobCount}名・資格${u.matchedQualCount}名）</span>
+                      <button type="button" class="btn btn-sm" style="padding:0.06rem 0.35rem; font-size:0.76rem;" data-action="focus-unit-in-org" data-unit-id="${esc(u.unitId)}">${esc(u.unitName)}</button>
+                      <span style="color:#64748b;">${u.staffCount}名</span>
                     </div>
-                    <strong style="font-variant-numeric:tabular-nums;">処理力 ${u.output.toLocaleString()} <span style="color:#64748b; font-weight:400;">(${sharePctOfCap}%)</span></strong>
+                    <strong style="font-variant-numeric:tabular-nums;">${u.output.toLocaleString()} <span style="color:#64748b; font-weight:400;">(${sharePctOfCap}%)</span></strong>
                   </div>
-                  <div style="font-size:0.75rem; color:#64748b; margin:0.12rem 0 0.18rem 0;">
-                    職員基礎力合計 ${u.rawStaffPower} × 配分${u.sharePct}% × ${esc(u.focusTag)} × ${u.hasLeader ? '係長あり(×1.04)' : '係長不在(×0.91)'} × 上位統率(×${u.commandMult.toFixed(2)})${u.spanMult < 1 ? ` × 過密ロス(×${u.spanMult.toFixed(2)})` : ''}
-                  </div>
-                  <div class="progress-track" style="height:0.38rem;">
+                  <div class="progress-track" style="height:0.32rem; margin-top:0.15rem;" data-tip="職員基礎${u.rawStaffPower} × 配分${u.sharePct}% × ${esc(u.focusTag)} × ${u.hasLeader ? '長×1.04' : '不在×0.91'} × 統率×${u.commandMult.toFixed(2)}${u.spanMult < 1 ? ` × 過密×${u.spanMult.toFixed(2)}` : ''}">
                     <div class="progress-fill" style="width:${barW}%; background:#2563eb;"></div>
                   </div>
                 </div>
@@ -1360,57 +1624,53 @@
 
     return `
       <div class="breakdown-panel">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
-          <div>
-            <strong style="font-size:0.96rem; color:#1e3a8a;">📐 「${esc(domDef.name)}」の需要 ＆ 処理力 算出内訳</strong>
-            <span style="font-size:0.82rem; color:#475569; margin-left:0.4rem;">現在：処理力 <strong>${st.capacity.toLocaleString()}</strong> ／ 需要 <strong>${st.demand.toLocaleString()}</strong>（充足率 <strong>${st.fulfillment}%</strong>）</span>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; flex-wrap:wrap;">
+          <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
+            <strong style="font-size:0.95rem; color:#0f172a;">${icon} ${esc(domDef.name)}</strong>
+            <span class="mini-pill ${st.fulfillment >= 98 ? 'good' : st.fulfillment >= 80 ? 'warn' : 'danger'}">充足 ${st.fulfillment}%</span>
+            <span class="mini-pill">処理 ${st.capacity.toLocaleString()} ／ 需要 ${st.demand.toLocaleString()}</span>
           </div>
-          <button type="button" class="btn btn-sm" data-action="select-demand-domain" data-domain-id="">✕ 閉じる</button>
-        </div>
-
-        <div class="breakdown-grid">
-          <div class="breakdown-card">
-            <strong style="color:#b45309; font-size:0.88rem;">📈 世間需要（${st.demand.toLocaleString()}）はどこから生まれているか</strong>
-            <div class="formula-pill-row">
-              <span class="formula-pill">基礎需要 <strong>${dem.baseDemand}</strong></span>
-              <span>×</span>
-              <span class="formula-pill">機関比重 <strong>×${dem.tierWeight.toFixed(2)}</strong></span>
-              <span>×</span>
-              <span class="formula-pill">時代(${esc(dem.eraName.slice(0, 6))}…) <strong>×${dem.eraMult.toFixed(2)}</strong></span>
-              <span>×</span>
-              <span class="formula-pill">組織規模 <strong>×${dem.demandScale.toFixed(2)}</strong></span>
-              <span>×</span>
-              <span class="formula-pill">経年成長 <strong>×${dem.organicGrowth.toFixed(2)}</strong></span>
-              ${dem.eventAddPct > 0 ? `<span>×</span><span class="formula-pill warn">時事補正 <strong>×${dem.eventMult.toFixed(2)} (+${dem.eventAddPct}%)</strong></span>` : ''}
-              ${dem.spillover > 1.005 ? `<span>×</span><span class="formula-pill warn">自治体波及 <strong>×${dem.spillover.toFixed(2)}</strong></span>` : ''}
-              <span>＝</span>
-              <span class="formula-pill highlight">目標 ${dem.targetDemand.toLocaleString()} → 現在 ${dem.currentDemand.toLocaleString()}</span>
-            </div>
-            <div style="font-size:0.8rem; color:#475569; line-height:1.5;">
-              <div>・<strong>基礎需要 × 機関比重 × 組織規模</strong>：省庁・県・市・公社の役割と管轄規模に応じた定常業務量です。</div>
-              <div>・<strong>時代係数 ＆ 経年成長</strong>：時代（${esc(dem.eraName)}）の社会変化と年数経過に伴い緩やかに推移します。</div>
-              ${evDetailHtml}
-              ${dem.targetDemand !== dem.currentDemand ? `<div style="color:#1d4ed8;">・<strong>滑らか追従中</strong>：急激なスパイクを防ぐため、現在需要(${dem.currentDemand})は目標需要(${dem.targetDemand})へ日次で少しずつ近づきます。</div>` : ''}
-            </div>
-          </div>
-
-          <div class="breakdown-card">
-            <strong style="color:#1d4ed8; font-size:0.88rem;">⚙️ 処理能力（${st.capacity.toLocaleString()}）はどう算出されているか</strong>
-            <div class="formula-pill-row">
-              <span class="formula-pill">${esc(cap.budgetGroupName)}${cap.budgetGroupPct !== null ? `(${cap.budgetGroupPct}%)` : ''} <strong>×${cap.budgetGroupMult.toFixed(2)}</strong></span>
-              <span class="formula-pill">全庁DX <strong>×${cap.dxOrgBonus.toFixed(2)}</strong></span>
-              <span class="formula-pill">福利厚生 <strong>×${cap.welfareOutputMult.toFixed(2)}</strong></span>
-              ${cap.siloMult < 0.995 ? `<span class="formula-pill warn">縦割りロス <strong>×${cap.siloMult.toFixed(2)}</strong></span>` : ''}
-              ${cap.interGovMult !== 1 ? `<span class="formula-pill">広域連携 <strong>×${cap.interGovMult.toFixed(2)}</strong></span>` : ''}
-            </div>
-            <div style="font-size:0.78rem; color:#475569; margin-bottom:0.45rem; background:#f8fafc; padding:0.35rem 0.5rem; border-radius:0.3rem;">
-              <strong>職員1名の基礎出力</strong>＝(事務35%＋専門32%＋企画18%＋統率15%) ÷ 5.45 に、<strong>適性職種［${esc(jobNames)}］(×1.24)</strong>・<strong>関連資格［${esc(qualNames)}］(×1.15)</strong>・得意分野(×1.13)・習熟度・士気・疲労を乗算して各係で合算します。
-            </div>
-            <div style="max-height:11rem; overflow-y:auto; padding-right:0.2rem;">
-              ${unitRowsHtml}
-            </div>
+          <div style="display:flex; gap:0.3rem;">
+            <button type="button" class="btn btn-sm" data-action="ctx-create-domain-unit" data-domain-id="${esc(domainId)}">➕ 係新設</button>
+            <button type="button" class="btn btn-sm" data-action="select-demand-domain" data-domain-id="">✕</button>
           </div>
         </div>
+
+        <div class="sub-chip-row">${subsHtml}</div>
+
+        <details class="game-details">
+          <summary><span>📐 算出内訳（需要・処理力）</span><span style="font-size:0.76rem; color:#64748b;">クリックで展開</span></summary>
+          <div class="game-details-body">
+            <div class="breakdown-grid">
+              <div class="breakdown-card">
+                <strong style="color:#b45309; font-size:0.84rem;">📈 需要 ${st.demand.toLocaleString()}</strong>
+                <div class="formula-pill-row">
+                  <span class="formula-pill">基礎 <strong>${dem.baseDemand}</strong></span>
+                  <span class="formula-pill">所掌量 <strong>×${dem.tierWeight.toFixed(2)}</strong></span>
+                  ${dem.regionCalib && Math.abs(dem.regionCalib - 1) >= 0.01 ? `<span class="formula-pill">地域特性 <strong>×${dem.regionCalib.toFixed(2)}</strong></span>` : ''}
+                  <span class="formula-pill">時代 <strong>×${dem.eraMult.toFixed(2)}</strong></span>
+                  <span class="formula-pill">規模 <strong>×${dem.demandScale.toFixed(2)}</strong></span>
+                  <span class="formula-pill">経年 <strong>×${dem.organicGrowth.toFixed(2)}</strong></span>
+                  ${dem.eventAddPct > 0 ? `<span class="formula-pill warn">時事 <strong>+${dem.eventAddPct}%</strong></span>` : ''}
+                  ${dem.spillover > 1.005 ? `<span class="formula-pill warn">波及 <strong>×${dem.spillover.toFixed(2)}</strong></span>` : ''}
+                  <span class="formula-pill highlight">→ ${dem.currentDemand.toLocaleString()}</span>
+                </div>
+                ${evDetailHtml ? `<div style="margin-top:0.25rem;">${evDetailHtml}</div>` : ''}
+              </div>
+
+              <div class="breakdown-card">
+                <strong style="color:#1d4ed8; font-size:0.84rem;">⚙️ 処理力 ${st.capacity.toLocaleString()}</strong>
+                <div class="formula-pill-row">
+                  <span class="formula-pill">${esc(cap.budgetGroupName)} <strong>×${cap.budgetGroupMult.toFixed(2)}</strong></span>
+                  <span class="formula-pill">DX <strong>×${cap.dxOrgBonus.toFixed(2)}</strong></span>
+                  <span class="formula-pill">福利 <strong>×${cap.welfareOutputMult.toFixed(2)}</strong></span>
+                  ${cap.siloMult < 0.995 ? `<span class="formula-pill warn">縦割 <strong>×${cap.siloMult.toFixed(2)}</strong></span>` : ''}
+                </div>
+                <div style="max-height:9rem; overflow-y:auto; padding-right:0.15rem;">${unitRowsHtml}</div>
+              </div>
+            </div>
+          </div>
+        </details>
       </div>
     `;
   }
@@ -1426,24 +1686,23 @@
             let peakMult = ev.multipliers[dId];
             if (peakMult > 1.75) peakMult = 1 + (peakMult - 1) * 0.55;
             const curPct = Math.round(Math.max(0, (peakMult - 1) * pInfo.intensity) * 100);
-            const peakPct = Math.round(Math.max(0, peakMult - 1) * 100);
-            return `<span class="domain-chip">${esc(dDef.shortName)} <strong>+${curPct}%</strong><small style="color:#64748b;">(最大+${peakPct}%)</small></span>`;
+            return `<span class="domain-chip">${esc(dDef.shortName)} <strong>+${curPct}%</strong></span>`;
           })
           .filter(Boolean)
           .join(' ');
 
         return `
-          <div class="event-card ${ev.severity === 'medium' ? 'medium' : ''}">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+          <div class="event-card ${ev.severity === 'medium' ? 'medium' : ''}" data-tip="${esc(ev.desc)} 💡${esc(ev.hint)}">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; flex-wrap:wrap;">
               <strong>🚨 ${esc(ev.title)}</strong>
-              <div style="display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap;">
-                <span class="event-phase-pill ${pInfo.phase}">${pInfo.trendArrow} ${esc(pInfo.phaseLabel)}（現在負荷 ${pInfo.intensityPct}%）</span>
-                <span style="font-size:0.8rem; color:#475569;">${esc(pInfo.curveLabel)}・残り ${ev.remainingDays}日</span>
+              <div style="display:flex; align-items:center; gap:0.35rem; flex-wrap:wrap;">
+                <span class="event-phase-pill ${pInfo.phase}">${pInfo.trendArrow} ${esc(pInfo.phaseLabel)} ${pInfo.intensityPct}%</span>
+                <span style="font-size:0.78rem; color:#475569;">残${ev.remainingDays}日</span>
               </div>
             </div>
-            <div style="color:#475569; margin-top:0.28rem;">${esc(ev.desc)} <strong>💡 ${esc(ev.hint)}</strong></div>
-            <div style="display:flex; gap:0.3rem; flex-wrap:wrap; margin-top:0.38rem;">${multItems}</div>
-            <div class="progress-track" style="height:0.38rem; margin-top:0.4rem;" title="イベント進行度 ${pInfo.progressPct}%">
+            <div class="hint-text" style="margin-top:0.2rem;">${esc(ev.desc)} 💡${esc(ev.hint)}</div>
+            <div style="display:flex; gap:0.28rem; flex-wrap:wrap; margin-top:0.3rem;">${multItems}</div>
+            <div class="progress-track" style="height:0.32rem; margin-top:0.32rem;">
               <div class="progress-fill" style="width:${pInfo.progressPct}%; background:${pInfo.phase === 'peak' ? '#dc2626' : pInfo.phase === 'rising' ? '#d97706' : '#059669'};"></div>
             </div>
           </div>
@@ -1451,64 +1710,50 @@
       })
       .join('');
 
-    const rows = Data.DOMAINS.map((d) => {
+    const tiles = Data.DOMAINS.map((d) => {
       const st = org.domainStats[d.id] || { demand: 0, capacity: 0, fulfillment: 100, backlog: 0, eventAddPct: 0, eventTrend: '' };
       const f = st.fulfillment;
-      const barColor = f >= 98 ? '#059669' : f >= 80 ? '#d97706' : '#dc2626';
+      const barColor = f >= 95 ? '#059669' : f >= 80 ? '#d97706' : '#dc2626';
+      const pctCls = f >= 95 ? 'surface-good' : f >= 80 ? 'surface-warn' : 'surface-bad';
+      const tileState = f < 75 ? 'critical' : f < 90 ? 'warn' : '';
       const barWidth = Math.min(100, Math.round((st.capacity / Math.max(1, st.demand * 1.25)) * 100));
-      const handling = org.units.filter((u) => u.domains && u.domains.indexOf(d.id) !== -1);
-      const unitBtns =
-        handling.length > 0
-          ? handling
-              .slice(0, 2)
-              .map(
-                (u) =>
-                  `<button type="button" class="btn btn-sm" style="padding:0.12rem 0.38rem; font-size:0.78rem;" data-action="focus-unit-in-org" data-unit-id="${esc(u.id)}">${esc(u.name)}</button>`
-              )
-              .join(' ') + (handling.length > 2 ? ` <small style="color:#64748b;">ほか${handling.length - 2}係</small>` : '')
-          : '<span class="surface-bad" style="font-weight:700;">⚠️ 担当0部署</span>';
-
-      const evBadge =
-        st.eventAddPct > 0
-          ? `<span class="demand-ev-tag ${st.eventAddPct >= 30 ? 'high' : ''}">時事+${st.eventAddPct}% ${esc(st.eventTrend || '')}</span>`
-          : '';
       const isSelected = uiState.selectedDemandDomainId === d.id;
+      const icon = (Juris && Juris.DOMAIN_ICONS[d.id]) || '📌';
+      const ownedSubs = Juris ? Juris.getOwnedSubs(state, org, d.id).length : 0;
+      const handling = org.units.filter((u) => u.domains && u.domains.indexOf(d.id) !== -1).length;
 
       return `
-        <tr class="demand-row-clickable ${isSelected ? 'demand-row-selected' : ''}" data-action="select-demand-domain" data-domain-id="${esc(d.id)}" data-ctx-domain="${esc(d.id)}" data-tip="${esc(d.desc)}（クリックで下の算出内訳パネルに表示）">
-          <td>
-            <strong>${isSelected ? '▶ ' : ''}${esc(d.name)}</strong>${evBadge}
-          </td>
-          <td>${unitBtns}</td>
-          <td style="min-width:10.5rem;">
-            <div style="display:flex; justify-content:space-between; font-size:0.8rem;">
-              <span>処理力 ${st.capacity.toLocaleString()}</span>
-              <span>需要 ${st.demand.toLocaleString()}</span>
-            </div>
-            <div class="progress-track">
-              <div class="progress-fill" style="width:${barWidth}%; background:${barColor};"></div>
-              <div style="position:absolute; top:0; bottom:0; left:80%; width:2px; background:#0f172a;"></div>
-            </div>
-          </td>
-          <td><strong class="${f >= 98 ? 'surface-good' : f >= 80 ? 'surface-warn' : 'surface-bad'}">${f}%</strong></td>
-          <td>${st.backlog > 0 ? `<strong class="surface-bad">${st.backlog.toFixed(0)}</strong>` : '0'}</td>
-        </tr>
+        <div class="domain-tile ${tileState} ${isSelected ? 'selected' : ''}" data-action="select-demand-domain" data-domain-id="${esc(d.id)}" data-ctx-domain="${esc(d.id)}" data-tip="${esc(d.name)}：${esc(d.desc)}（処理 ${st.capacity} ／ 需要 ${st.demand}）">
+          <div class="domain-tile-top">
+            <span class="domain-tile-name">${icon} ${esc(d.shortName)}</span>
+            <span class="domain-tile-pct ${pctCls}">${f}%</span>
+          </div>
+          <div class="domain-tile-bar">
+            <div class="domain-tile-fill" style="width:${barWidth}%; background:${barColor};"></div>
+            <div class="domain-tile-tick"></div>
+          </div>
+          <div class="domain-tile-meta">
+            <span>${handling > 0 ? `${handling}係` : '<strong class="surface-bad">0係</strong>'}・所掌${ownedSubs}</span>
+            <span>
+              ${st.eventAddPct > 0 ? `<span class="mini-pill warn">+${st.eventAddPct}%${esc(st.eventTrend || '')}</span>` : ''}
+              ${st.backlog >= 1 ? `<span class="mini-pill danger">残${Math.round(st.backlog)}</span>` : ''}
+            </span>
+          </div>
+        </div>
       `;
     }).join('');
 
     return `
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.6rem; flex-wrap:wrap;">
-        <span style="font-size:0.86rem; color:#475569;">各行を<strong>クリック</strong>すると需要・処理力の詳しい算出内訳を下部に表示します（右クリックで係新設）。</span>
-        <button type="button" class="btn btn-sm" data-action="force-random-event">🎲 テスト時事発生</button>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:0.45rem; margin-bottom:0.5rem; flex-wrap:wrap;">
+        <div style="display:flex; gap:0.35rem; align-items:center;">
+          <button type="button" class="btn btn-sm btn-primary" data-action="open-win" data-win-type="juris">🗺️ 所掌・移管マップ</button>
+          <span class="hint-inline" style="font-size:0.8rem; color:#475569;">タイルをクリックで細目・内訳を表示</span>
+        </div>
+        <button type="button" class="btn btn-sm" data-action="force-random-event">🎲 テスト時事</button>
       </div>
       ${eventsHtml}
-      <table class="data-table">
-        <thead>
-          <tr><th>行政分野（クリックで内訳）</th><th>主な担当係</th><th>処理能力 ／ 世間需要</th><th>充足率</th><th>残務</th></tr>
-        </thead>
-        <tbody>${rows}</tbody>
-      </table>
-      ${renderDemandBreakdownPanel(org, uiState.selectedDemandDomainId)}
+      <div class="domain-tile-grid">${tiles}</div>
+      ${renderDemandBreakdownPanel(state, org, uiState.selectedDemandDomainId)}
     `;
   }
 
@@ -2062,6 +2307,13 @@
           <li><strong>WQHDなど広画面向け表示</strong>：画面解像度に合わせて文字サイズが自動最適化されます。右上の<strong>「A- / 100% / A+」</strong>で好みの倍率へ微調整でき、ドック右の<strong>「📐 ワイド3列」</strong>で組織図・需要・予算統計を横3列フル高さに整頓できます。</li>
         </ul>
 
+        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">🗺️ 所掌・権限マップと業務移管（v0.5）</h4>
+        <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
+          <li><strong>業務細目の役割分担</strong>：16分野それぞれに4つの業務細目があり、国・県・市・公社のいずれかが所掌しています。</li>
+          <li><strong>業務移管・権限移譲</strong>：やりたくない／経費を抑えたい業務は下位機関へ移管でき、逆に他機関の業務を引き上げることもできます。<strong>財源（交付金）</strong>を付けると合意しやすく、財源なしの押し付けは関係が悪化します。上位機関なら追加Ptで「法令による義務付け（強行）」も可能です。</li>
+          <li><strong>権限👑のメリット</strong>：業務を抱え込むと経費と需要が増えますが、権限が増して歳入（補助金配分・許認可）と交渉影響力が強まります。</li>
+        </ul>
+
         <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">⚡ 行革ポイント（改編Pt）と 4月定期機構改革（一斉改編）</h4>
         <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
           <li><strong>行革ポイントの消費と回復</strong>：新設・改定・2分割・移管・統合・廃止・一括改編には行革ポイントが必要です。毎月1日に自動回復し、世間の不満度が低く総務部門（予算・人事・法務）が充実しているほど多く回復します。</li>
@@ -2140,67 +2392,79 @@
     const curTier = (app.state && app.state.playerTier) || 'municipality';
     const curMode = (app.state && app.state.gameMode) || 'single_ai';
     const curStyle = (app.state && app.state.namingStyle) || 'functional';
+    const curDiff = (app.state && app.state.difficulty && Juris && Juris.DIFFICULTY_MAP[app.state.difficulty]) ? app.state.difficulty : 'normal';
     const curYear = 2025;
 
     return `
-      <div id="newgame-form-box" data-sel-tier="${esc(curTier)}" data-sel-mode="${esc(curMode)}" data-sel-style="${esc(curStyle)}" data-sel-year="${curYear}">
+      <div id="newgame-form-box" data-sel-tier="${esc(curTier)}" data-sel-mode="${esc(curMode)}" data-sel-style="${esc(curStyle)}" data-sel-year="${curYear}" data-sel-difficulty="${esc(curDiff)}">
         <div class="form-group">
-          <label class="form-label">1. 管理モードを選択</label>
-          <div class="choice-grid">
-            <div class="choice-card ${curMode === 'single_ai' ? 'selected' : ''}" data-action="pick-ng-mode" data-mode="single_ai">
-              <strong>👤 単一組織専任 ＋ 他機関AI運営モード</strong>
-              <div style="font-size:0.84rem; color:#475569; margin-top:2px;">選んだ1機関に集中し、他の省庁・県・市・公社はAIが自動運営します。</div>
-            </div>
-            <div class="choice-card ${curMode === 'full_control' ? 'selected' : ''}" data-action="pick-ng-mode" data-mode="full_control">
-              <strong>🌐 国〜都道府県〜市町村〜団体 全体統括モード</strong>
-              <div style="font-size:0.84rem; color:#475569; margin-top:2px;">4機関すべての組織・予算・人事をプレイヤーが直接運営します。</div>
-            </div>
+          <label class="form-label">1. 難易度（開始時の需給バランス）</label>
+          <div class="diff-grid" id="ng-diff-grid">
+            ${(Juris ? Juris.DIFFICULTIES : []).map(
+              (df) => `
+                <div class="choice-card ${df.id === curDiff ? 'selected' : ''}" data-action="pick-ng-difficulty" data-difficulty="${esc(df.id)}" data-tip="${esc(df.tip)}">
+                  <strong>${df.icon} ${esc(df.label)}</strong>
+                  <div style="font-size:0.78rem; color:#475569; margin-top:2px;">${df.id === 'easy' ? '充足 100〜112%' : df.id === 'normal' ? '平均85〜95%・不足2〜4分野' : '充足 70〜86%・人手不足'}</div>
+                </div>
+              `
+            ).join('')}
           </div>
         </div>
 
         <div class="form-group">
-          <label class="form-label">2. 担当する機関を選択（1係4〜6名のリアル編成 ＆ 実規模予算）</label>
+          <label class="form-label">2. 担当機関</label>
           <div class="choice-grid" id="ng-org-grid">
             ${Data.ORG_TEMPLATES.map(
               (tpl) => `
-                <div class="choice-card ${tpl.tier === curTier ? 'selected' : ''}" data-action="pick-ng-org" data-tier="${esc(tpl.tier)}">
+                <div class="choice-card ${tpl.tier === curTier ? 'selected' : ''}" data-action="pick-ng-org" data-tier="${esc(tpl.tier)}" data-tip="${esc(tpl.desc)}">
                   <strong>${tpl.icon} ${esc(tpl.tierLabel)}：${esc(tpl.name)}</strong>
-                  <div style="font-size:0.8rem; color:#1d4ed8; font-weight:700;">${esc(tpl.subtitle)}</div>
-                  <div style="font-size:0.82rem; color:#475569; margin-top:2px;">${esc(tpl.desc)}</div>
+                  <div style="font-size:0.78rem; color:#1d4ed8; font-weight:700;">${esc(tpl.subtitle)}</div>
                 </div>
               `
             ).join('')}
           </div>
         </div>
 
-        <div class="form-group">
-          <label class="form-label">3. 初期組織の命名法則（ネーミングスタイル）を選択</label>
-          <div class="choice-grid" id="ng-style-grid">
-            ${Data.NAMING_STYLES.map(
-              (ns) => `
-                <div class="choice-card ${ns.id === curStyle ? 'selected' : ''}" data-action="pick-ng-style" data-style="${esc(ns.id)}">
-                  <div style="font-size:0.78rem; color:#047857; font-weight:700;">${esc(ns.badge)}</div>
-                  <strong>${esc(ns.title)}</strong>
-                  <div style="font-size:0.82rem; color:#475569; margin-top:2px;">${esc(ns.desc)}</div>
-                </div>
-              `
-            ).join('')}
+        <div style="display:grid; grid-template-columns:1fr 1.2fr; gap:10px;">
+          <div class="form-group">
+            <label class="form-label">3. 管理モード</label>
+            <div class="choice-grid">
+              <div class="choice-card ${curMode === 'single_ai' ? 'selected' : ''}" data-action="pick-ng-mode" data-mode="single_ai" data-tip="選んだ1機関に集中し、他機関はAIが運営します。">
+                <strong>👤 単一組織＋AI</strong>
+              </div>
+              <div class="choice-card ${curMode === 'full_control' ? 'selected' : ''}" data-action="pick-ng-mode" data-mode="full_control" data-tip="国・県・市・公社の4機関すべてを直接指揮します。">
+                <strong>🌐 4機関統括</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">4. 命名スタイル</label>
+            <div style="display:flex; gap:6px;" id="ng-style-grid">
+              ${Data.NAMING_STYLES.map(
+                (ns) => `
+                  <div class="choice-card ${ns.id === curStyle ? 'selected' : ''}" style="flex:1; padding:6px 8px;" data-action="pick-ng-style" data-style="${esc(ns.id)}" data-tip="${esc(ns.desc)}">
+                    <strong style="font-size:0.82rem;">${esc(ns.title)}</strong>
+                  </div>
+                `
+              ).join('')}
+            </div>
           </div>
         </div>
 
         <div style="display:grid; grid-template-columns:1fr 1.6fr; gap:10px; align-items:start;">
           <div class="form-group">
-            <label class="form-label">組織名の自由変更（空欄で標準名）</label>
-            <input type="text" class="form-input" id="ng-custom-name" placeholder="例: さくら市役所、内務環境省...">
+            <label class="form-label">組織名（任意）</label>
+            <input type="text" class="form-input" id="ng-custom-name" placeholder="空欄で標準名">
           </div>
           <div class="form-group">
-            <label class="form-label">4. 開始時代を選択</label>
+            <label class="form-label">5. 開始時代</label>
             <div style="display:flex; gap:6px;" id="ng-year-grid">
               ${Data.START_SCENARIOS.map(
                 (sc) => `
                   <div class="choice-card ${sc.year === curYear ? 'selected' : ''}" style="flex:1; padding:6px 8px;" data-action="pick-ng-year" data-year="${sc.year}">
-                    <strong style="font-size:0.86rem;">${sc.year}年開始</strong>
-                    <div style="font-size:0.78rem; color:#475569;">${esc(sc.badge)}</div>
+                    <strong style="font-size:0.84rem;">${sc.year}年</strong>
+                    <div style="font-size:0.76rem; color:#475569;">${esc(sc.badge)}</div>
                   </div>
                 `
               ).join('')}
@@ -2239,7 +2503,8 @@
         (win.type === 'stats' && d !== 1 && d % 5 !== 0) ||
         (win.type === 'hr' && d !== 1) ||
         (win.type === 'policy' && d !== 1) ||
-        (win.type === 'archive' && d !== 1)
+        (win.type === 'archive' && d !== 1) ||
+        (win.type === 'juris' && d !== 1)
       ) {
         return;
       }
@@ -2257,6 +2522,7 @@
     if (win.type === 'org') html = renderOrgWindowBody(app.state, org);
     else if (win.type === 'reorg') html = renderReorgWindowBody(app.state, org);
     else if (win.type === 'bulk') html = renderBulkWindowBody(app.state, org);
+    else if (win.type === 'juris') html = renderJurisWindowBody(app.state, org);
     else if (win.type === 'demand') html = renderDemandWindowBody(app.state, org);
     else if (win.type === 'stats') html = renderStatsWindowBody(app.state, org);
     else if (win.type === 'hr') html = renderHrWindowBody(app.state, org);

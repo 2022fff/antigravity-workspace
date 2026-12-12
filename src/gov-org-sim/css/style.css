@@ -1131,3 +1131,412 @@ button, input, select, textarea {
   font-weight: 700;
 }
 
+
+/* ====== v0.5 すっきりゲームUI・解説トグル・需要タイル・所掌マップ ====== */
+.hint-text {
+  display: none;
+  font-size: 0.82rem;
+  color: #475569;
+  line-height: 1.5;
+  margin: 0.2rem 0 0.45rem 0;
+}
+body.show-hints .hint-text {
+  display: block;
+}
+.hint-inline {
+  display: none;
+}
+body.show-hints .hint-inline {
+  display: inline;
+}
+
+.sys-btn.active-toggle {
+  background: rgba(59, 130, 246, 0.35);
+  border-color: #60a5fa;
+  color: #ffffff;
+}
+
+/* コンパクトKPIチップ */
+.kpi-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  padding: 0.14rem 0.52rem;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  font-size: 0.86rem;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.kpi-chip-icon {
+  font-size: 0.92rem;
+  line-height: 1;
+}
+.kpi-chip-sub {
+  font-size: 0.76rem;
+  color: #94a3b8;
+}
+.kpi-chip.power-chip {
+  border-color: rgba(192, 132, 252, 0.45);
+  background: rgba(88, 28, 135, 0.32);
+}
+
+/* 16分野ゲームタイルグリッド */
+.domain-tile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11.6rem, 1fr));
+  gap: 0.48rem;
+}
+
+.domain-tile {
+  background: #ffffff;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 0.5rem;
+  padding: 0.46rem 0.58rem;
+  cursor: pointer;
+  transition: transform 0.1s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 0.26rem;
+  position: relative;
+}
+.domain-tile:hover {
+  border-color: #60a5fa;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.12);
+  transform: translateY(-1px);
+}
+.domain-tile.selected {
+  border-color: #2563eb;
+  background: #eff6ff;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.18);
+}
+.domain-tile.warn {
+  border-left: 4px solid #d97706;
+}
+.domain-tile.critical {
+  border-left: 4px solid #dc2626;
+  background: #fef2f2;
+}
+.domain-tile.critical.selected {
+  background: #fee2e2;
+}
+
+.domain-tile-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.3rem;
+}
+.domain-tile-name {
+  font-weight: 700;
+  font-size: 0.85rem;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.domain-tile-pct {
+  font-size: 1.05rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.domain-tile-bar {
+  position: relative;
+  height: 0.42rem;
+  background: #e2e8f0;
+  border-radius: 99px;
+  overflow: hidden;
+}
+.domain-tile-fill {
+  height: 100%;
+  border-radius: 99px;
+}
+.domain-tile-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 80%;
+  width: 2px;
+  background: rgba(15, 23, 42, 0.6);
+}
+.domain-tile-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.74rem;
+  color: #64748b;
+  flex-wrap: wrap;
+}
+.mini-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.14rem;
+  padding: 0.04rem 0.34rem;
+  border-radius: 99px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: #f1f5f9;
+  color: #334155;
+  white-space: nowrap;
+}
+.mini-pill.danger {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+.mini-pill.warn {
+  background: #fef3c7;
+  color: #b45309;
+}
+.mini-pill.good {
+  background: #dcfce7;
+  color: #15803d;
+}
+.mini-pill.purple {
+  background: #f3e8ff;
+  color: #6b21a8;
+}
+
+/* 折りたたみ詳細パネル */
+.game-details {
+  margin-top: 0.5rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.42rem;
+  background: #ffffff;
+  overflow: hidden;
+}
+.game-details > summary {
+  cursor: pointer;
+  padding: 0.42rem 0.65rem;
+  font-weight: 700;
+  font-size: 0.84rem;
+  color: #1e3a8a;
+  background: #f8fafc;
+  user-select: none;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.game-details > summary::-webkit-details-marker {
+  display: none;
+}
+.game-details[open] > summary {
+  border-bottom: 1px solid #e2e8f0;
+}
+.game-details-body {
+  padding: 0.55rem 0.68rem;
+}
+
+/* 細目バッジ（需要詳細＆所掌マップ共通） */
+.sub-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.4rem;
+}
+.tier-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.3rem;
+  padding: 0.04rem 0.32rem;
+  border-radius: 0.25rem;
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 800;
+  line-height: 1.2;
+}
+.tier-tag.ministry { background: #7c3aed; }
+.tier-tag.prefecture { background: #2563eb; }
+.tier-tag.municipality { background: #059669; }
+.tier-tag.agency { background: #d97706; }
+
+/* 所掌・権限マップウィンドウ */
+.juris-topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.55rem;
+  padding: 0.48rem 0.68rem;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.48rem;
+}
+.rel-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+}
+.rel-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.16rem 0.48rem;
+  border-radius: 99px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+.rel-pill.good { border-color: #86efac; background: #f0fdf4; color: #166534; }
+.rel-pill.bad { border-color: #fca5a5; background: #fef2f2; color: #b91c1c; }
+
+.inbox-box {
+  background: #fffbeb;
+  border: 1.5px solid #f59e0b;
+  border-radius: 0.48rem;
+  padding: 0.5rem 0.68rem;
+  margin-bottom: 0.6rem;
+}
+.inbox-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding: 0.35rem 0;
+  border-top: 1px dashed #fcd34d;
+  font-size: 0.84rem;
+}
+.inbox-item:first-of-type {
+  border-top: none;
+}
+
+.juris-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(19rem, 1fr);
+  gap: 0.7rem;
+  align-items: start;
+}
+@media (max-width: 1020px) {
+  .juris-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.juris-matrix-wrap {
+  max-height: 36rem;
+  overflow: auto;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.46rem;
+  background: #ffffff;
+}
+.juris-matrix {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+.juris-matrix th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #f1f5f9;
+  color: #1e293b;
+  padding: 0.38rem 0.42rem;
+  border-bottom: 1.5px solid #cbd5e1;
+  text-align: left;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.juris-matrix th.active-col,
+.juris-matrix td.active-col {
+  background: rgba(37, 99, 235, 0.05);
+}
+.juris-matrix td {
+  padding: 0.32rem 0.36rem;
+  border-bottom: 1px solid #e2e8f0;
+  vertical-align: top;
+}
+.juris-domain-cell {
+  font-weight: 700;
+  white-space: nowrap;
+  color: #0f172a;
+  background: #f8fafc;
+}
+.juris-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.18rem 0.42rem;
+  margin: 0.1rem 0.12rem 0.1rem 0;
+  border-radius: 0.32rem;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 0.77rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  line-height: 1.25;
+}
+.juris-chip:hover {
+  border-color: #3b82f6;
+  background: #eff6ff;
+}
+.juris-chip.mine {
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+.juris-chip.selected {
+  border-color: #1d4ed8;
+  background: #1d4ed8;
+  color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.22);
+}
+.juris-chip.selected .juris-stars {
+  color: #fde047;
+}
+.juris-chip.pending {
+  border-style: dashed;
+  border-color: #f59e0b;
+}
+.juris-stars {
+  font-size: 0.72rem;
+  color: #d97706;
+  font-weight: 800;
+}
+
+.juris-detail-card {
+  background: #f8fafc;
+  border: 1.5px solid #93c5fd;
+  border-radius: 0.5rem;
+  padding: 0.72rem 0.85rem;
+  font-size: 0.86rem;
+  position: sticky;
+  top: 0;
+}
+.score-gauge-track {
+  position: relative;
+  height: 0.72rem;
+  background: #e2e8f0;
+  border-radius: 99px;
+  overflow: hidden;
+  margin: 0.35rem 0;
+}
+.score-gauge-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.15s ease;
+}
+.score-gauge-threshold {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  background: #0f172a;
+}
+
+/* 難易度カードグリッド */
+.diff-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.5rem;
+}
