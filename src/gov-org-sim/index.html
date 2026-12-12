@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>庁舎の系譜 ― 行政組織運営シミュレーション v0.7 ―</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <div id="chrome-root"></div>
+    <main id="desktop-stage" class="desktop-stage"></main>
+  </div>
+
+  <div id="context-menu-root"></div>
+  <div id="tooltip-root" class="floating-tooltip" style="display:none;"></div>
+  <div id="toast-root" class="toast-container"></div>
+  <input type="file" id="save-file-input" accept=".json,application/json" style="display:none;">
+
+  <script src="js/data.js"></script>
+  <script src="js/models.js"></script>
+  <script src="js/jurisdiction.js"></script>
+  <script src="js/parliament.js"></script>
+  <script src="js/simulation.js"></script>
+  <script src="js/charts.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
