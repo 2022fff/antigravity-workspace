@@ -175,15 +175,14 @@
   }
 
   function getTargetFiscalYear(date) {
-    // 1〜3月は翌年度（今年4月〜）の当初予算、4〜12月は当年度の補正または翌年度予算
-    return date.month >= 1 && date.month <= 3 ? date.year : date.year;
+    // 11〜12月は翌年度（来年4月〜）の先取り予算、1〜3月は今年4月〜の当初予算、4〜10月は当年度補正
+    return date.month >= 11 ? date.year + 1 : date.year;
   }
 
   function needsBudgetApprovalSoon(state, org) {
     const parl = ensureParliamentState(state, org);
     const d = state.date;
     if (parl.provisionalMode) return true;
-    // 1月〜3月に翌年度（d.year年度）の予算がまだ未承認なら要承認
     if (d.month >= 1 && d.month <= 3 && parl.budgetApprovedYear < d.year) return true;
     return false;
   }
@@ -197,7 +196,8 @@
     const fundMult = fundCrisis ? 0.85 : 1.0;
     const dScale = Math.max(0.5, org.demandScale || 1.0);
 
-    // グループごとに「現在の需要合計 / 基準需要合計」から必要予算率を算出
+    // グループごとに「現在の需要合計 / 時代反映済み基準需要合計」から必要予算率を算出（easy初日の誤発動を解消）
+    const era = Data.getEraForYear((state && state.date && state.date.year) || 2025);
     const groups = {};
     BUDGET_GROUPS.forEach((bg) => {
       let curDem = 0;
@@ -206,8 +206,16 @@
         if (d.budgetGroup !== bg.id) return;
         const st = org.domainStats && org.domainStats[d.id];
         const calib = (org.domainCalib && org.domainCalib[d.id]) || 1.0;
-        const baseW = (org.domainWeights && org.domainWeights[d.id]) || 1.0;
-        const baseline = d.baseDemand * baseW * calib * dScale;
+        let baseW = (org.domainWeights && org.domainWeights[d.id]) || 1.0;
+        if (GovSim.Juris && GovSim.Juris.SUBS_BY_DOMAIN) {
+          let iw = GovSim.Juris.INTERNAL_WEIGHT[d.id] || 0;
+          (GovSim.Juris.SUBS_BY_DOMAIN[d.id] || []).forEach((sub) => {
+            if (sub.owner === org.tier) iw += sub.w;
+          });
+          baseW = Math.max(0.05, iw);
+        }
+        const eraM = (era && era.multipliers && era.multipliers[d.id]) || 1.0;
+        const baseline = d.baseDemand * baseW * calib * eraM * dScale;
         refDem += baseline;
         curDem += st && st.demand > 0 ? st.demand : baseline;
       });
@@ -395,7 +403,7 @@
       welfareMedPct: parl.draftBudget.welfareMedPct,
       industryDxPct: parl.draftBudget.industryDxPct
     };
-    const approvedFY = state.date.month >= 1 && state.date.month <= 3 ? state.date.year : state.date.year;
+    const approvedFY = getTargetFiscalYear(state.date);
     parl.budgetApprovedYear = Math.max(parl.budgetApprovedYear || 0, approvedFY);
     parl.provisionalMode = false;
     parl.parties.forEach((p) => {
@@ -505,13 +513,23 @@
         industryDxPct: clamp(Math.round(dx / tot), 12, 32)
       };
     }
-    const ev = evaluateBudgetBill(state, org, parl.draftBudget);
-    if (ev.passed) {
-      submitBudgetVoteAction(state, org);
-    } else {
-      // 予算案が通らない場合は安全に承認年だけ更新して暫定落ちを回避
-      parl.provisionalMode = true;
+    const candidates = [
+      parl.draftBudget,
+      { publicWorksPct: 21, welfareMedPct: 29, industryDxPct: 19 },
+      { publicWorksPct: 20, welfareMedPct: 28, industryDxPct: 18 },
+      { publicWorksPct: 19, welfareMedPct: 27, industryDxPct: 17 }
+    ];
+    for (let i = 0; i < candidates.length; i++) {
+      parl.draftBudget = Object.assign({}, candidates[i]);
+      if (evaluateBudgetBill(state, org, parl.draftBudget).passed) {
+        submitBudgetVoteAction(state, org);
+        return;
+      }
     }
+    // どの均衡案も通らない極端な状況でもAIが暫定予算スパイラルで永久破綻しないよう緊縮修正可決
+    org.budgetPolicy = { publicWorksPct: 19, welfareMedPct: 27, industryDxPct: 17 };
+    parl.budgetApprovedYear = Math.max(parl.budgetApprovedYear || 0, getTargetFiscalYear(state.date));
+    parl.provisionalMode = false;
   }
 
   // ====== 半円議席アークSVG ======

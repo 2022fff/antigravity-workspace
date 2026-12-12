@@ -65,6 +65,26 @@
     return parsed;
   }
 
+  // セーブ容量削減：ロード時に完全再計算できる派生キャッシュ（domainBreakdowns / agg / diagnostics等）を除外
+  function serializeStateForSave(state) {
+    return JSON.stringify(state, (key, value) => {
+      if (
+        key === 'domainBreakdowns' ||
+        key === 'budgetConstraints' ||
+        key === 'affairsSummary' ||
+        key === 'agg' ||
+        key === 'diagnostics' ||
+        key === 'interGovEffects'
+      ) {
+        return undefined;
+      }
+      if (key === 'snapshots' && Array.isArray(value) && value.length > 25) {
+        return value.slice(-25);
+      }
+      return value;
+    });
+  }
+
   const app = {
     state: null,
     speed: 0,
@@ -121,10 +141,14 @@
     saveToStorage(silent) {
       if (!this.state) return;
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+        localStorage.setItem(STORAGE_KEY, serializeStateForSave(this.state));
+        this._storageWarned = false;
         if (!silent) UI.showToast('クイック保存完了', '現在の進行状態を保存しました。', 'info');
       } catch (_) {
-        if (!silent) UI.showToast('容量上限', 'JSONファイル出力またはローカル保存をご利用ください。', 'warn');
+        if (!silent || !this._storageWarned) {
+          this._storageWarned = true;
+          UI.showToast('⚠️ 保存容量上限エラー', 'ブラウザ保存の上限に達しました。JSONファイル出力またはEXE版ローカル保存をご利用ください。', 'critical');
+        }
       }
     },
 
@@ -172,7 +196,7 @@
         const res = await fetch(`/api/save?name=${encodeURIComponent(cleanSlot)}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(this.state)
+          body: serializeStateForSave(this.state)
         });
         if (res.ok) {
           await this.refreshDiskSaves();
@@ -207,7 +231,7 @@
 
     exportSaveFile() {
       if (!this.state) return;
-      const blob = new Blob([JSON.stringify(this.state)], { type: 'application/json' });
+      const blob = new Blob([serializeStateForSave(this.state)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       const d = this.state.date;
@@ -1207,18 +1231,6 @@
         }
 
         // 予算配分スライダー調整（Point 7）
-        case 'adj-budget-pct': {
-          const key = target.getAttribute('data-key');
-          const delta = parseInt(target.getAttribute('data-delta'), 10) || 0;
-          org.budgetPolicy[key] = Models.clamp((org.budgetPolicy[key] || 20) + delta, 8, 45);
-          Sim.recalculateOrg(app.state, org);
-          const fin = Sim.computeMonthlyFinance(app.state, org);
-          org.finance.lastMonthlyBalance = fin.balance;
-          org.finance.personnelRatioPct = fin.personnelRatioPct;
-          UI.renderAll(app, false);
-          break;
-        }
-
         case 'force-random-event':
           forceTriggerOneEvent();
           break;
@@ -1437,34 +1449,38 @@
       }
     });
 
-    document.addEventListener('input', (e) => {
-      if (!app.state || !e.target) return;
-      const pos = e.target.selectionStart;
-      if (e.target.id === 'org-tree-search') {
-        UI.uiState.orgTreeFilter = e.target.value;
+    // 日本語IME変換中の再描画による未確定文字列破壊を防止（compositionガード＋デバウンス）
+    let imeComposing = false;
+    let searchDebounceTimer = null;
+
+    function applySearchInput(targetEl) {
+      if (!app.state || !targetEl || imeComposing) return;
+      const pos = targetEl.selectionStart;
+      if (targetEl.id === 'org-tree-search') {
+        UI.uiState.orgTreeFilter = targetEl.value;
         UI.uiState.windows.forEach((w) => {
           if (w.type === 'org') UI.renderSingleWindow(app, w, false);
         });
         const el = document.getElementById('org-tree-search');
         if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} }
-      } else if (e.target.id === 'juris-search-input') {
-        UI.uiState.jurisSearch = e.target.value;
+      } else if (targetEl.id === 'juris-search-input') {
+        UI.uiState.jurisSearch = targetEl.value;
         UI.uiState.windows.forEach((w) => {
           if (w.type === 'juris') UI.renderSingleWindow(app, w, false);
         });
         const el = document.getElementById('juris-search-input');
         if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} }
-      } else if (e.target.id === 'ledger-search-input') {
-        UI.uiState.ledgerSearch = e.target.value;
+      } else if (targetEl.id === 'ledger-search-input') {
+        UI.uiState.ledgerSearch = targetEl.value;
         UI.uiState.ledgerPage = 1;
         UI.uiState.windows.forEach((w) => {
           if (w.type === 'hr') UI.renderSingleWindow(app, w, false);
         });
         const el = document.getElementById('ledger-search-input');
         if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} }
-      } else if (e.target.classList.contains('vtp-search-input')) {
-        UI.uiState.vtpSearch = e.target.value;
-        const winDom = e.target.closest('.slg-window');
+      } else if (targetEl.classList && targetEl.classList.contains('vtp-search-input')) {
+        UI.uiState.vtpSearch = targetEl.value;
+        const winDom = targetEl.closest('.slg-window');
         const wId = winDom ? winDom.getAttribute('data-win-id') : null;
         const win = UI.uiState.windows.find((w) => w.id === wId);
         if (win) {
@@ -1473,6 +1489,26 @@
           if (restored) { restored.focus(); try { restored.setSelectionRange(pos, pos); } catch (_) {} }
         }
       }
+    }
+
+    document.addEventListener('compositionstart', () => {
+      imeComposing = true;
+    });
+    document.addEventListener('compositionend', (e) => {
+      imeComposing = false;
+      if (e.target) applySearchInput(e.target);
+    });
+    document.addEventListener('input', (e) => {
+      if (!app.state || !e.target || imeComposing || e.isComposing) return;
+      const t = e.target;
+      const isSearch =
+        t.id === 'org-tree-search' ||
+        t.id === 'juris-search-input' ||
+        t.id === 'ledger-search-input' ||
+        (t.classList && t.classList.contains('vtp-search-input'));
+      if (!isSearch) return;
+      if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = setTimeout(() => applySearchInput(t), 160);
     });
 
     document.addEventListener('keydown', (e) => {

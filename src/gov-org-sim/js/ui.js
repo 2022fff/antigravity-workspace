@@ -496,7 +496,7 @@
     chromeEl.innerHTML = `
       <header class="top-header">
         <div class="brand-area">
-          <span class="brand-title">🏛️ 庁舎の系譜 v0.8</span>
+          <span class="brand-title">🏛️ 庁舎の系譜 v0.8.1</span>
           <span class="era-badge" id="chrome-era-badge"></span>
           <button class="speed-btn paused-active" id="chrome-ev-btn" data-action="open-win" data-win-type="demand" style="display:none;"></button>
         </div>
@@ -1397,7 +1397,7 @@
     if (mode === 'convert_type') {
       bodyHtml = `
         <p class="hint-text">
-          例：全庁または特定部局のすべての<strong>「係」を「班」や「グループ」に一括改組</strong>する案を登録します（消費：規模に応じ 14〜35Pt）。
+          例：全庁または特定部局のすべての<strong>「係」を「班」や「グループ」に一括改組</strong>する案を登録します（消費：規模に応じ 7〜18Pt）。
         </p>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
           <div class="form-group">
@@ -1418,12 +1418,12 @@
           部署名の末尾も一括置換する（例：「道路計画係」→「道路計画班」）
         </label>
         <input type="text" class="form-input" id="bulk-memo" placeholder="改革理由メモ（例：全庁フラット化・グループ制導入改革）" style="margin-bottom:10px;">
-        <button class="btn btn-primary" data-action="exec-bulk-reorg" ${!canEdit ? 'disabled' : ''}>📋 一括改組案を定期改編に登録（14〜35Pt）</button>
+        <button class="btn btn-primary" data-action="exec-bulk-reorg" ${!canEdit ? 'disabled' : ''}>📋 一括改組案を定期改編に登録（7〜18Pt）</button>
       `;
     } else if (mode === 'rename_keyword') {
       bodyHtml = `
         <p class="hint-text">
-          対象範囲内の部署名に含まれるキーワードを一括置換する案を登録します（例：「電算」→「デジタル」、「情報」→「DX」等／消費 14〜35Pt）。
+          対象範囲内の部署名に含まれるキーワードを一括置換する案を登録します（例：「電算」→「デジタル」、「情報」→「DX」等／消費 7〜18Pt）。
         </p>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
           <div class="form-group">
@@ -1436,12 +1436,12 @@
           </div>
         </div>
         <input type="text" class="form-input" id="bulk-memo" placeholder="改称理由メモ（任意）" style="margin-bottom:10px;">
-        <button class="btn btn-primary" data-action="exec-bulk-reorg" ${!canEdit ? 'disabled' : ''}>📋 一括改称案を定期改編に登録（14〜35Pt）</button>
+        <button class="btn btn-primary" data-action="exec-bulk-reorg" ${!canEdit ? 'disabled' : ''}>📋 一括改称案を定期改編に登録（7〜18Pt）</button>
       `;
     } else {
       bodyHtml = `
         <p class="hint-text">
-          対象範囲内のすべての実働部署（係・班など）の定員枠を一律増減査定する案を登録します（下限2名〜上限15名／消費 14〜35Pt）。
+          対象範囲内のすべての実働部署（係・班など）の定員枠を一律増減査定する案を登録します（下限2名〜上限15名／消費 7〜18Pt）。
         </p>
         <div class="form-group">
           <label class="form-label">実働1部署あたりの定員増減数</label>
@@ -1453,7 +1453,7 @@
           </select>
         </div>
         <input type="text" class="form-input" id="bulk-memo" placeholder="定数査定メモ（例：行革大綱に基づく一律定数見直し）" style="margin-bottom:10px;">
-        <button class="btn btn-primary" data-action="exec-bulk-reorg" ${!canEdit ? 'disabled' : ''}>📋 一括定数査定案を定期改編に登録（14〜35Pt）</button>
+        <button class="btn btn-primary" data-action="exec-bulk-reorg" ${!canEdit ? 'disabled' : ''}>📋 一括定数査定案を定期改編に登録（7〜18Pt）</button>
       `;
     }
 
@@ -1534,7 +1534,7 @@
       uiState.jurisSubId = ownFirst ? ownFirst.id : Juris.SUB_ITEMS[0].id;
     }
 
-    // 16分野 × 4機関マトリクス
+    // 17分野 × 4機関マトリクス
     const headerCols = Juris.TIERS.map((t) => {
       const o = Juris.getOrgByTier(state, t);
       const m = Juris.TIER_META[t];
@@ -1732,7 +1732,7 @@
     const ev = Parliament.evaluateBudgetBill(state, org, parl.draftBudget);
     const bc = org.budgetConstraints || Parliament.computeBudgetConstraints(state, org);
     const canEdit = !org.aiControlled;
-    const fy = state.date.month >= 1 && state.date.month <= 3 ? state.date.year : state.date.year;
+    const fy = Parliament.getTargetFiscalYear(state.date);
     const isApproved = !parl.provisionalMode && parl.budgetApprovedYear >= fy;
 
     const statusBadge = parl.provisionalMode
@@ -2723,7 +2723,7 @@
 
         <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">🗺️ 所掌・権限マップと業務移管（v0.5）</h4>
         <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
-          <li><strong>業務細目の役割分担</strong>：16分野それぞれに4つの業務細目があり、国・県・市・公社のいずれかが所掌しています。</li>
+          <li><strong>業務細目の役割分担</strong>：17分野それぞれに7〜8つの業務細目（計133細目）があり、国・県・市・公社のいずれかが所掌しています。</li>
           <li><strong>業務移管・権限移譲</strong>：やりたくない／経費を抑えたい業務は下位機関へ移管でき、逆に他機関の業務を引き上げることもできます。<strong>財源（交付金）</strong>を付けると合意しやすく、財源なしの押し付けは関係が悪化します。上位機関なら追加Ptで「法令による義務付け（強行）」も可能です。</li>
           <li><strong>権限👑のメリット</strong>：業務を抱え込むと経費と需要が増えますが、権限が増して歳入（補助金配分・許認可）と交渉影響力が強まります。</li>
         </ul>
@@ -2732,7 +2732,7 @@
         <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
           <li><strong>行革ポイントの消費と回復</strong>：新設・改定・2分割・移管・統合・廃止・一括改編には行革ポイントが必要です。毎月1日に自動回復し、世間の不満度が低く総務部門（予算・人事・法務）が充実しているほど多く回復します。</li>
           <li><strong>定期機構改革での一斉発令</strong>：作成した改編案は「次期定期機構改革案」に蓄積され、<strong>毎年4月1日</strong>（年2回設定時は4月・10月1日）にまとめて一斉発令されます。発令前なら何度でも取り消し（ポイント全額返還）が可能です。</li>
-          <li><strong>緊急時の臨時即時発令</strong>：災害・感染症などで4月まで待てない場合は、追加コスト（+50%）を支払って「⚡ 臨時即時一斉発令」することも可能です（定期発令日当日は追加コスト0）。</li>
+          <li><strong>緊急時の臨時即時発令</strong>：災害・感染症などで4月まで待てない場合は、追加コスト（+100%）を支払って「⚡ 臨時即時一斉発令」することも可能です（定期発令日当日は追加コスト0）。</li>
         </ul>
 
         <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">📊 需要・処理力の算出根拠と時事イベント</h4>

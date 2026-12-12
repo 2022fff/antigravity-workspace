@@ -688,33 +688,50 @@
       };
     });
 
-    // 第1号(パート65%)・第2号(フル90%)会計年度任用職員による分野別処理力の加算（定員外・過密ペナルティなし）
+    // 第1号(パート)・第2号(フル)会計年度任用職員による分野別処理力の加算（正規比率低下時のノウハウ劣化＋公営企業帰属反映）
     Models.ensureFiscalStaffState(org);
+    const regStaffByDomain = {};
+    opUnits.forEach((u) => {
+      const cnt = (staffByUnit[u.id] || []).length;
+      (u.domains || []).forEach((dId) => {
+        regStaffByDomain[dId] = (regStaffByDomain[dId] || 0) + cnt / Math.max(1, u.domains.length);
+      });
+    });
+    const orgFiscalRatio = org.staff.length > 0 ? (org.fiscalStaff || []).length / org.staff.length : 0;
+    const orgFiscalDrag = orgFiscalRatio > 0.18 ? Models.clamp(1.0 - (orgFiscalRatio - 0.18) * 0.9, 0.82, 1.0) : 1.0;
+
     const fiscalByDomain = {};
     (org.fiscalStaff || []).forEach((fs) => {
-      if (!fiscalByDomain[fs.domainId]) fiscalByDomain[fs.domainId] = { count: 0, partCount: 0, fullCount: 0, rawPower: 0 };
+      if (!fiscalByDomain[fs.domainId]) fiscalByDomain[fs.domainId] = { count: 0, partCount: 0, fullCount: 0, rawPower: 0, entRawPower: 0 };
       const bucket = fiscalByDomain[fs.domainId];
-      const ft = (Models.FISCAL_TYPES && Models.FISCAL_TYPES[fs.fiscalType]) || { outputMult: 0.65 };
+      const baseMult = fs.fiscalType === 'full_time' ? 0.82 : 0.56;
+      const pwr = 15.0 * baseMult;
       bucket.count++;
       if (fs.fiscalType === 'full_time') bucket.fullCount++;
       else bucket.partCount++;
-      bucket.rawPower += 16.4 * ft.outputMult;
+      bucket.rawPower += pwr;
+      if (unitEntMap[fs.unitId]) bucket.entRawPower += pwr;
     });
 
     org.domainBreakdowns = {};
     Data.DOMAINS.forEach((d) => {
       const prev = org.domainStats[d.id] || { backlog: 0 };
       const dem = demands[d.id];
-      const fBucket = fiscalByDomain[d.id] || { count: 0, partCount: 0, fullCount: 0, rawPower: 0 };
+      const fBucket = fiscalByDomain[d.id] || { count: 0, partCount: 0, fullCount: 0, rawPower: 0, entRawPower: 0 };
       const fiscalCount = fBucket.count;
       const gaFlow = d.id === 'general_affairs' ? 1.0 : affairsBottleneckMult;
       const bMult = budgetGroupMult[d.budgetGroup || 'admin'] || 1.0;
-      const fiscalOutput =
-        fiscalCount > 0
-          ? Math.round(fBucket.rawPower * bMult * dxOrgBonus * welfareEff.outputMult * interGovEffMult * gaFlow)
-          : 0;
+      const regInDom = regStaffByDomain[d.id] || 0;
+      // 正規職員に対して臨任が多すぎると指導・ノウハウ共有が追いつかず出力が漸減
+      const domFiscalEff =
+        fiscalCount > Math.max(2, regInDom * 0.35)
+          ? Models.clamp(1.0 - (fiscalCount - Math.max(2, regInDom * 0.35)) * 0.045, 0.72, 1.0)
+          : 1.0;
+      const commonMult = bMult * dxOrgBonus * welfareEff.outputMult * interGovEffMult * gaFlow * orgFiscalDrag * domFiscalEff;
+      const fiscalOutput = fiscalCount > 0 ? Math.round(fBucket.rawPower * commonMult) : 0;
+      const entFiscalOutput = fBucket.entRawPower > 0 ? Math.round(fBucket.entRawPower * commonMult) : 0;
       const staffCap = Math.round(capacities[d.id] + fiscalOutput);
-      const entCap = Math.round(enterpriseCapacities[d.id] || 0);
+      const entCap = Math.round((enterpriseCapacities[d.id] || 0) + entFiscalOutput);
       const bgKey = d.budgetGroup || 'admin';
       const gConstraint = budgetConstraints && budgetConstraints.groups[bgKey];
 
@@ -820,24 +837,50 @@
         }
       });
 
+      const entWelfareCost = Math.round(regSalary * 0.06 + entFiscalCost * 0.11);
       const facilityMaint = Math.round((regSalary + entFiscalCost) * 0.55);
-      const totalExpense = Math.max(100, regSalary + entFiscalCost + facilityMaint);
+      const totalExpense = Math.max(100, regSalary + entFiscalCost + entWelfareCost + facilityMaint);
       const feeIndex = cfg.feeIndex || 100;
       const feeFactor = feeIndex / 100;
-      // 担当分野の充足率が低いと利用離れで料金収入が減少
+
+      // 需要ベース収益モデル（利用者規模×料金×満足度）：過剰人員を増やしても売上は増えず赤字になる！
+      const totalUnitsByDom = {};
+      (org.units || []).forEach((u) => {
+        (u.domains || []).forEach((dId) => {
+          totalUnitsByDom[dId] = (totalUnitsByDom[dId] || 0) + 1;
+        });
+      });
+      const entUnitsByDom = {};
       let domFulfillSum = 0;
       let domCnt = 0;
       descIds.forEach((id) => {
         const u = Models.getUnitById(org, id);
         (u && u.domains ? u.domains : []).forEach((dId) => {
-          domFulfillSum += (org.domainStats && org.domainStats[dId] ? org.domainStats[dId].fulfillment : 100);
+          entUnitsByDom[dId] = (entUnitsByDom[dId] || 0) + 1;
+          domFulfillSum += org.domainStats && org.domainStats[dId] ? org.domainStats[dId].fulfillment : 100;
           domCnt++;
         });
       });
+      let entDemandShare = 0;
+      let totalOrgDemand = 0;
+      Data.DOMAINS.forEach((d) => {
+        const dem = (org.domainStats && org.domainStats[d.id] && org.domainStats[d.id].demand) || d.baseDemand;
+        totalOrgDemand += dem;
+        if (entUnitsByDom[d.id]) {
+          const share = entUnitsByDom[d.id] / Math.max(1, totalUnitsByDom[d.id] || 1);
+          entDemandShare += dem * share;
+        }
+      });
+      const demandFrac = totalOrgDemand > 0 ? entDemandShare / totalOrgDemand : 0;
+      const monthlyOrgBudget = (org.annualBudgetManYen || 14400000) / 12;
+      // 基準市場規模（需要シェア比例・人員数とは完全に独立）
+      const marketBase = monthlyOrgBudget * 0.275 * demandFrac;
       const avgF = domCnt > 0 ? domFulfillSum / domCnt : 100;
-      const serviceFactor = Models.clamp(0.84 + Math.min(115, avgF) * 0.0016, 0.84, 1.03);
+      const serviceFactor = Models.clamp(0.75 + Math.min(115, avgF) * 0.0025, 0.75, 1.04);
+      // 料金値上げによる需要弾力性（110%超から利用離れがじわり発生）
+      const elasticity = feeIndex > 110 ? Math.max(0.82, 1.0 - (feeIndex - 110) * 0.006) : 1.0;
 
-      const revenue = Math.round(totalExpense * (kindDef.baseMargin || 1.03) * feeFactor * serviceFactor);
+      const revenue = Math.round(marketBase * (kindDef.baseMargin || 1.03) * feeFactor * serviceFactor * elasticity);
       const balance = revenue - totalExpense;
       let transferToGeneral = 0;
       if (balance > 0) {
@@ -924,11 +967,15 @@
     salaryTotal = Math.max(0, salaryTotal - entFin.totalEntSalary);
 
     let allFiscalCost = 0;
+    let allFiscalWelfare = 0;
     (org.fiscalStaff || []).forEach((f) => {
-      allFiscalCost += Models.getFiscalStaffMonthlyWageFor(org, f.fiscalType);
+      const w = Models.getFiscalStaffMonthlyWageFor(org, f.fiscalType);
+      allFiscalCost += w;
+      allFiscalWelfare += Math.round(w * (f.fiscalType === 'full_time' ? 0.14 : 0.10));
     });
     const fiscalStaffCost = Math.max(0, allFiscalCost - entFin.totalEntFiscalCost);
-    const welfareTotal = Math.round(salaryTotal * (0.06 + welfareEff.welfarePctAdd));
+    const fiscalWelfareCost = Math.max(0, allFiscalWelfare - Math.round(entFin.totalEntFiscalCost * 0.11));
+    const welfareTotal = Math.round(salaryTotal * (0.06 + welfareEff.welfarePctAdd)) + fiscalWelfareCost;
 
     // 2. 政策事業予算3本柱（公共事業費 ／ 社会保障・医療扶助費 ／ 産業・環境・DX推進費）
     const bp = org.budgetPolicy || { publicWorksPct: 21, welfareMedPct: 29, industryDxPct: 19 };
@@ -1003,29 +1050,35 @@
       }
     });
 
-    if (worstDomain) {
-      // 親となる課を探して1係（定員5名）を増設！
+    if (!org.initialUnitsCount) org.initialUnitsCount = org.units.length;
+    const aiUnitCap = Math.min(200, org.initialUnitsCount + 12);
+    const aiFundHealthy = org.finance.fund > org.annualBudgetManYen * 0.08 && (org.finance.personnelRatioPct || 18) < 22.0;
+
+    if (worstDomain && aiFundHealthy) {
       const handlingSecs = org.units.filter((u) => u.domains && u.domains.indexOf(worstDomain.id) !== -1);
-      if (handlingSecs.length > 0 && org.units.length < 240) {
+      if (handlingSecs.length > 0 && org.units.length < aiUnitCap) {
         const sampleSec = handlingSecs[0];
         if (sampleSec.quota < 6) {
           Models.updateUnitAction(state, org, sampleSec.id, {
             quota: 6,
+            skipSnapshot: true,
             memo: `AI定員改定：「${worstDomain.name}」繁忙対応`
           });
-        } else {
+        } else if (org.reorgPoints >= 4) {
+          org.reorgPoints -= 4;
           Models.createUnitAction(state, org, {
             parentId: sampleSec.parentId || org.rootUnitId,
             name: Models.generateUniqueUnitName(org, worstDomain.id, sampleSec.unitType || '係'),
             unitType: sampleSec.unitType || '係',
             quota: 5,
             domains: [worstDomain.id],
+            skipSnapshot: true,
             memo: `AI自動増設：「${worstDomain.name}」需要急増への対応`
           });
         }
       }
-      if (org.finance.fund > org.annualBudgetManYen * 0.05) {
-        const recruitN = Models.clamp(Math.round(org.staff.length * 0.008), 3, 8);
+      if (org.finance.fund > org.annualBudgetManYen * 0.1 && (org.finance.personnelRatioPct || 18) < 21.5) {
+        const recruitN = Models.clamp(Math.round(org.staff.length * 0.006), 2, 5);
         Models.emergencyRecruitAction(state, org, worstDomain.jobTypes[0] || 'admin', recruitN, null);
       }
     }
@@ -1298,6 +1351,9 @@
 
     recalculateOrg(state, org);
     Models.captureSnapshot(state, org, `${year}年（${Data.toWareki(year)}）4月 当初体制`, 'annual');
+    if (org.aiControlled && org.snapshots && org.snapshots.length > 5) {
+      org.snapshots = org.snapshots.slice(-5);
+    }
   }
 
   function computeMonthlyReorgPointGain(org) {
@@ -1583,7 +1639,7 @@
     const era = Data.getEraForYear(startYear);
 
     const state = {
-      version: '0.8.0',
+      version: '0.8.1',
       difficulty: Juris && Juris.DIFFICULTY_MAP[config.difficulty] ? config.difficulty : 'normal',
       seq: 100,
       startYear,

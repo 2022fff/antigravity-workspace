@@ -504,7 +504,7 @@
     // 管理職配置用の直属ポスト定員（本庁2名、局・官房2名、部2名、課・室2名、末端係は4〜6名！）
     let quota;
     if (parentId === null) quota = 2;
-    else if (hasChildren) quota = meta.roleLevel === 'division' ? 2 : 2;
+    else if (hasChildren) quota = 2;
     else quota = clamp(node.quota || 5, 3, 7);
 
     const siblingCount = org.units.filter((u) => u.parentId === (parentId || null)).length;
@@ -900,8 +900,8 @@
       autoBalanceUnitStaff(state, org, newUnit.id);
     }
 
-    if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
-    captureSnapshot(state, org, `「${name}」新設`, 'reorg');
+    if (!params.skipRecalc && GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
+    if (!params.skipSnapshot) captureSnapshot(state, org, `「${name}」新設`, 'reorg');
     return { ok: true, unit: newUnit };
   }
 
@@ -982,12 +982,13 @@
       autoBalanceUnitStaff(state, org, unit.id);
     }
 
-    if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
-    captureSnapshot(state, org, `「${unit.name}」改編`, 'reorg');
+    if (!params.skipRecalc && GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
+    if (!params.skipSnapshot) captureSnapshot(state, org, `「${unit.name}」改編`, 'reorg');
     return { ok: true, unit };
   }
 
-  function moveUnitAction(state, org, unitId, newParentId, memo) {
+  function moveUnitAction(state, org, unitId, newParentId, memo, opts) {
+    opts = opts || {};
     const unit = getUnitById(org, unitId);
     const newParent = getUnitById(org, newParentId);
     if (!unit || !newParent) return { ok: false, error: '移動元または移動先部署が見つかりません。' };
@@ -1020,8 +1021,8 @@
       memo: cleanMemo
     });
 
-    if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
-    captureSnapshot(state, org, `「${unit.name}」移管`, 'reorg');
+    if (!opts.skipRecalc && GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
+    if (!opts.skipSnapshot) captureSnapshot(state, org, `「${unit.name}」移管`, 'reorg');
     return { ok: true, unit };
   }
 
@@ -1128,12 +1129,13 @@
       autoBalanceUnitStaff(state, org, unitB.id);
     }
 
-    if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
-    captureSnapshot(state, org, `「${nameA}・${nameB}」分割`, 'reorg');
+    if (!params.skipRecalc && GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
+    if (!params.skipSnapshot) captureSnapshot(state, org, `「${nameA}・${nameB}」分割`, 'reorg');
     return { ok: true, unitA, unitB };
   }
 
-  function mergeUnitsAction(state, org, primaryUnitId, secondaryUnitId, newName, newUnitType, memo) {
+  function mergeUnitsAction(state, org, primaryUnitId, secondaryUnitId, newName, newUnitType, memo, opts) {
+    opts = opts || {};
     if (primaryUnitId === secondaryUnitId) return { ok: false, error: '同じ部署同士は統合できません。' };
     const unitA = getUnitById(org, primaryUnitId);
     const unitB = getUnitById(org, secondaryUnitId);
@@ -1161,7 +1163,11 @@
     unitA.unitType = finalType;
     unitA.overheadTier = Data.getUnitTypeMeta(finalType).overheadTier || unitA.overheadTier;
     unitA.domains = mergedDomains;
-    unitA.quota = clamp((unitA.quota || 0) + (unitB.quota || 0), 0, 50);
+    unitA.quota = opts.targetQuota ? clamp(opts.targetQuota, 2, 12) : clamp((unitA.quota || 0) + (unitB.quota || 0), 0, 50);
+    // 吸収部署にいた会計年度任用職員を統合先へ異動（孤児化防止）
+    (org.fiscalStaff || []).forEach((f) => {
+      if (f.unitId === unitB.id) f.unitId = unitA.id;
+    });
 
     const childrenB = getChildrenUnits(org, unitB.id);
     childrenB.forEach((child) => {
@@ -1202,12 +1208,13 @@
       memo: cleanMemo
     });
 
-    if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
-    captureSnapshot(state, org, `「${finalName}」統合`, 'reorg');
+    if (!opts.skipRecalc && GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
+    if (!opts.skipSnapshot) captureSnapshot(state, org, `「${finalName}」統合`, 'reorg');
     return { ok: true, unit: unitA };
   }
 
-  function abolishUnitAction(state, org, unitId, memo) {
+  function abolishUnitAction(state, org, unitId, memo, opts) {
+    opts = opts || {};
     const unit = getUnitById(org, unitId);
     if (!unit || unit.parentId === null) return { ok: false, error: '最上位機関自体は廃止できません。' };
     const targetIds = [unit.id].concat(getDescendantUnitIds(org, unit.id));
@@ -1246,6 +1253,17 @@
     });
 
     org.units = remainingUnits;
+    // 廃止部署群にいた会計年度任用職員を他部署へ再配属（孤児化防止）
+    const removedMap = {};
+    targetIds.forEach((id) => {
+      removedMap[id] = true;
+    });
+    (org.fiscalStaff || []).forEach((f) => {
+      if (removedMap[f.unitId]) {
+        const dest = pickTargetUnitForFiscal(org, f.domainId, null);
+        f.unitId = dest ? dest.id : org.rootUnitId;
+      }
+    });
 
     addHistory(state, org, {
       category: 'reorg',
@@ -1259,8 +1277,8 @@
       autoAssignStaffAction(state, org, true, true);
     }
 
-    if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
-    captureSnapshot(state, org, `「${unit.name}」廃止`, 'reorg');
+    if (!opts.skipRecalc && GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
+    if (!opts.skipSnapshot) captureSnapshot(state, org, `「${unit.name}」廃止`, 'reorg');
     return { ok: true, releasedStaff };
   }
 
@@ -1379,8 +1397,8 @@
       }
     }
 
-    if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
-    captureSnapshot(state, org, `一括機構改革（${changedCount}部署）`, 'reorg');
+    if (!params.skipRecalc && GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
+    if (!params.skipSnapshot) captureSnapshot(state, org, `一括機構改革（${changedCount}部署）`, 'reorg');
     return { ok: true, changedCount };
   }
 
@@ -2063,8 +2081,11 @@
         const pr = p.params || {};
         const depends =
           (pr.parentId && deadUnitIds[pr.parentId]) ||
+          (pr.parentIdB && deadUnitIds[pr.parentIdB]) ||
           (pr.newParentId && deadUnitIds[pr.newParentId]) ||
-          (pr.unitId && deadUnitIds[pr.unitId]);
+          (pr.unitId && deadUnitIds[pr.unitId]) ||
+          (pr.keepUnitId && deadUnitIds[pr.keepUnitId]) ||
+          (pr.absorbUnitId && deadUnitIds[pr.absorbUnitId]);
         if (depends) {
           refunded += p.cost || 0;
           cascadedCount++;
@@ -2079,7 +2100,7 @@
       org.pendingReorgs = keep;
     }
 
-    org.reorgPoints = clamp(org.reorgPoints + refunded, 0, org.reorgPointsCap || 120);
+    org.reorgPoints = clamp(org.reorgPoints + refunded, 0, org.reorgPointsCap || 150);
     return { ok: true, removed, cascadedCount, refunded };
   }
 
@@ -2091,7 +2112,7 @@
     });
     const count = org.pendingReorgs.length;
     org.pendingReorgs = [];
-    org.reorgPoints = clamp(org.reorgPoints + refunded, 0, org.reorgPointsCap || 120);
+    org.reorgPoints = clamp(org.reorgPoints + refunded, 0, org.reorgPointsCap || 150);
     return { ok: true, count, refunded };
   }
 
@@ -2125,14 +2146,15 @@
       const p = plans[i];
       let res = { ok: false };
       try {
+        const batchOpts = { skipRecalc: true, skipSnapshot: true };
         if (p.opType === 'create') {
-          res = createUnitAction(state, org, p.params);
+          res = createUnitAction(state, org, Object.assign({}, p.params, batchOpts));
         } else if (p.opType === 'edit') {
-          res = updateUnitAction(state, org, p.params.unitId, p.params);
+          res = updateUnitAction(state, org, p.params.unitId, Object.assign({}, p.params, batchOpts));
         } else if (p.opType === 'split') {
-          res = splitUnitAction(state, org, p.params.unitId, p.params);
+          res = splitUnitAction(state, org, p.params.unitId, Object.assign({}, p.params, batchOpts));
         } else if (p.opType === 'move') {
-          res = moveUnitAction(state, org, p.params.unitId, p.params.newParentId, p.params.memo);
+          res = moveUnitAction(state, org, p.params.unitId, p.params.newParentId, p.params.memo, batchOpts);
         } else if (p.opType === 'merge') {
           res = mergeUnitsAction(
             state,
@@ -2141,12 +2163,13 @@
             p.params.absorbUnitId,
             p.params.newName,
             p.params.newUnitType,
-            p.params.memo
+            p.params.memo,
+            Object.assign({ targetQuota: p.params.targetQuota }, batchOpts)
           );
         } else if (p.opType === 'abolish') {
-          res = abolishUnitAction(state, org, p.params.unitId, p.params.memo);
+          res = abolishUnitAction(state, org, p.params.unitId, p.params.memo, batchOpts);
         } else if (p.opType === 'bulk') {
-          res = bulkReorgAction(state, org, p.params);
+          res = bulkReorgAction(state, org, Object.assign({}, p.params, batchOpts));
         } else if (p.opType === 'transfer' && GovSim.Juris) {
           res = GovSim.Juris.executeTransfer(state, p.params);
         }
@@ -2164,7 +2187,7 @@
     }
 
     if (refunded > 0) {
-      org.reorgPoints = clamp(org.reorgPoints + refunded, 0, org.reorgPointsCap || 120);
+      org.reorgPoints = clamp(org.reorgPoints + refunded, 0, org.reorgPointsCap || 150);
     }
 
     if (executed > 0) {
@@ -2311,18 +2334,50 @@
     return null;
   }
 
+  const ENTERPRISE_ELIGIBLE_DOMAINS = {
+    infra_urban: true,
+    env_sanitation: true,
+    medical_hosp: true,
+    industry_tour: true,
+    agri_region: true,
+    elder_welfare: true
+  };
+
   function toggleEnterpriseAction(state, org, unitId, kind) {
+    ensureOrgReorgState(org);
     const u = getUnitById(org, unitId);
     if (!u || u.parentId !== org.rootUnitId) {
       return { ok: false, error: '地方公営企業化（独立採算化）は本庁直轄の局・部に対して行えます。' };
     }
     if (u.isEnterprise) {
+      if (org.reorgPoints < 6) return { ok: false, error: '一般会計への直営化には行革ポイント 6Pt が必要です。' };
+      org.reorgPoints -= 6;
       u.isEnterprise = false;
       u.enterpriseConfig = null;
       if (u.unitType === '公営企業局') u.unitType = '局';
       u.lineage.push({ dateStr: formatYearMonth(state.date), type: 'edit', text: '地方公営企業（特別会計）から一般会計直営へ移行' });
-      addHistory(state, org, { category: 'reorg', subType: 'enterprise', title: `【直営化】「${u.name}」を一般会計へ編入`, detail: '独立採算制を終了し一般会計予算へ統合' });
+      addHistory(state, org, { category: 'reorg', subType: 'enterprise', title: `【直営化】「${u.name}」を一般会計へ編入`, detail: '独立採算制を終了し一般会計予算へ統合（-6Pt）' });
     } else {
+      if (org.tier === 'ministry') {
+        return { ok: false, error: '中央省庁は地方公営企業法の対象外です（県庁・市役所・公社で設置できます）。' };
+      }
+      const desc = [u.id].concat(getDescendantUnitIds(org, u.id)).map((id) => getUnitById(org, id)).filter(Boolean);
+      const doms = [];
+      desc.forEach((x) => (x.domains || []).forEach((d) => doms.push(d)));
+      const eligibleCnt = doms.filter((d) => ENTERPRISE_ELIGIBLE_DOMAINS[d]).length;
+      if (/官房|公室|総務|財政|税務|委員会|監査|防災/.test(u.name) || doms.length === 0 || eligibleCnt / doms.length < 0.5) {
+        return { ok: false, error: '公営企業化できるのは水道・土木・環境・医療・産業・福祉施設等の料金事業系部局のみです（総務・税務・法務等は不可）。' };
+      }
+      if (org.reorgPoints < 12) {
+        return { ok: false, error: '地方公営企業への移行には条例制定のため行革ポイント 12Pt が必要です。' };
+      }
+      if (GovSim.Parliament && GovSim.Parliament.evaluateBudgetBill) {
+        const ev = GovSim.Parliament.evaluateBudgetBill(state, org, org.budgetPolicy);
+        if (!ev.passed) {
+          return { ok: false, error: `公営企業化条例には${org.parliament ? org.parliament.assemblyName : '議会'}の過半数支持が必要です（現在 賛成 ${ev.yesSeats}/${ev.majority}）。` };
+        }
+      }
+      org.reorgPoints -= 12;
       u.isEnterprise = true;
       const inferredKind =
         kind ||
@@ -2498,6 +2553,9 @@
     const actual = Math.min(n, avail);
     const wage = getFiscalStaffMonthlyWageFor(org, fiscalType);
     const hireFee = Math.round(wage * 0.35 * actual);
+    if (org.finance && org.finance.fund < hireFee) {
+      return { ok: false, error: `財政調整基金が不足しているため任用できません（必要初期費: ${Data.formatMoney(hireFee)}）。` };
+    }
     const endYear = state.date.month >= 4 ? state.date.year + 1 : state.date.year;
     const hiredPeople = [];
 
@@ -2787,7 +2845,8 @@
       const top = severeShort[0];
       const parDiv = findBestParentForDomain(top.d.id);
       const parDept = parDiv && parDiv.parentId && parDiv.parentId !== org.rootUnitId ? getUnitById(org, parDiv.parentId) : parDiv;
-      const isFieldDom = ['infra_urban', 'disaster', 'agri_region', 'health_infect', 'civil_reg'].indexOf(top.d.id) !== -1;
+      const isFieldDom =
+        org.tier !== 'ministry' && ['infra_urban', 'disaster', 'agri_region', 'health_infect'].indexOf(top.d.id) !== -1;
       const newDivType = isFieldDom ? '所・支所・事務所' : '課';
       const newDivName = isFieldDom ? `${top.d.shortName}事務所` : `${top.d.shortName}推進課`;
       const existingSame = getProjectedUnits(org).some((u) => u.name === newDivName);
@@ -2946,7 +3005,8 @@
       if (sameDomSecs.length >= 2 && (sameDomSecs[0].quota || 5) + (sameDomSecs[1].quota || 5) <= 10) {
         const keepU = sameDomSecs[0];
         const absU = sameDomSecs[1];
-        const params = { keepUnitId: keepU.id, absorbUnitId: absU.id, newName: keepU.name, newUnitType: keepU.unitType, memo: '提案採用：余剰係の統廃合' };
+        const targetQuota = clamp(Math.ceil(((keepU.quota || 5) + (absU.quota || 5)) * 0.65), 4, 7);
+        const params = { keepUnitId: keepU.id, absorbUnitId: absU.id, newName: keepU.name, newUnitType: keepU.unitType, targetQuota, memo: '提案採用：余剰係の統廃合（定数適正化）' };
         pushProp({
           key: `merge_${keepU.id}`,
           priority: 'tip',
