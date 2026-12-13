@@ -622,9 +622,23 @@
             let individual = rawStat / 5.45;
 
             if (pos && pos.roleType === 'specialist') individual *= 1.14;
-            if (domDef.jobTypes.indexOf(st.jobType) !== -1) {
-              individual *= 1.24;
+            const jobMatch = Models.getJobDomainMatchLevel
+              ? Models.getJobDomainMatchLevel(org, st.jobType, dId)
+              : domDef.jobTypes.indexOf(st.jobType) !== -1
+              ? 'exact'
+              : st.jobType === 'admin'
+              ? 'admin_support'
+              : 'mismatch';
+            if (jobMatch === 'exact') {
+              individual *= 1.28;
               matchedJobCount++;
+            } else if (jobMatch === 'group' || jobMatch === 'admin_fit') {
+              individual *= 1.22;
+              matchedJobCount++;
+            } else if (jobMatch === 'admin_support') {
+              individual *= 1.05;
+            } else {
+              individual *= 0.85;
             }
             if (st.specialties.indexOf(dId) !== -1) individual *= 1.13;
             for (let q = 0; q < st.qualifications.length; q++) {
@@ -1019,7 +1033,9 @@
       else if (u.overheadTier === 'medium') mediumCount++;
     });
     const deptFactor = 0.082 + largeCount * 0.0022 + mediumCount * 0.0007;
-    const overheadTotal = Math.round(baseMonthly * deptFactor * overheadSave);
+    const prLvl = (org.recruitPlan && org.recruitPlan.prLevel) || 0;
+    const recruitPrCost = prLvl === 2 ? Math.round(unitScale * 2.2) : prLvl === 1 ? Math.round(unitScale * 0.9) : 0;
+    const overheadTotal = Math.round(baseMonthly * deptFactor * overheadSave) + recruitPrCost;
 
     const enterpriseSubsidyOut = entFin.netGeneralTransfer < 0 ? -entFin.netGeneralTransfer : 0;
     const enterpriseProfitIn = entFin.netGeneralTransfer > 0 ? entFin.netGeneralTransfer : 0;
@@ -1350,8 +1366,9 @@
     }
     org.staff = survivors;
 
-    // 3. 新卒採用数の自動算定：現場係（4級以下）の欠員と全庁欠員を100%確実に補充！
-    let plannedRecruits = org.hrPolicy.annualRecruitCount;
+    // 3. 新規採用計画の執行：自動算定時は現場欠員に合わせて枠を自動編成し、競争倍率・人気度・他機関競合で入庁者を確定！
+    if (Models.ensureRecruitPlan) Models.ensureRecruitPlan(state, org);
+    let plannedRecruits = Models.getRecruitPlanTotal ? Models.getRecruitPlanTotal(org) : org.hrPolicy.annualRecruitCount;
     if (org.aiControlled || (org.automation && org.automation.autoAnnualRecruit)) {
       let curSectionStaff = 0;
       org.staff.forEach((st) => {
@@ -1367,33 +1384,35 @@
         2,
         Math.max(24, Math.round(rootAgg.quota * 0.12))
       );
-      org.hrPolicy.annualRecruitCount = plannedRecruits;
+      if (Models.syncRecruitPlanWithAuto) {
+        Models.syncRecruitPlanWithAuto(state, org, plannedRecruits);
+      } else {
+        org.hrPolicy.annualRecruitCount = plannedRecruits;
+      }
     }
 
     const salaryQ = ((org.hrPolicy.salaryIndex || 100) - 100) * 0.5;
     const recruitQuality = Math.round(salaryQ + welfareEff.recruitQualityBonus + (era.recruitmentEase - 1) * 14);
-    const focusJob = org.hrPolicy.recruitFocusJob || 'auto';
+    let actualHiredCount = 0;
+    let recruitDetailExtra = '';
 
-    let lowestDomain = Data.DOMAINS[0];
-    let lowestVal = 999;
-    Data.DOMAINS.forEach((d) => {
-      const f = (org.domainStats[d.id] && org.domainStats[d.id].fulfillment) || 100;
-      if (f < lowestVal) {
-        lowestVal = f;
-        lowestDomain = d;
+    if (Models.executeAnnualRecruitment) {
+      const recRes = Models.executeAnnualRecruitment(state, org, recruitQuality);
+      actualHiredCount = recRes.report.totalHired;
+      const rep = recRes.report;
+      recruitDetailExtra = `（募集${rep.totalRequested}名・応募${rep.totalApplicants}名・平均倍率${rep.avgRatio.toFixed(1)}倍${rep.totalShortfall > 0 ? `・⚠️採用定員割れ${rep.totalShortfall}名` : ''}）`;
+    } else {
+      for (let i = 0; i < plannedRecruits; i++) {
+        org.staff.push(
+          Models.generateStaff(state, org, {
+            jobType: 'admin',
+            isNewGrad: true,
+            qualityBonus: recruitQuality,
+            unitId: null
+          })
+        );
       }
-    });
-
-    for (let i = 0; i < plannedRecruits; i++) {
-      const jt = focusJob !== 'auto' ? focusJob : i % 3 === 0 ? lowestDomain.jobTypes[0] : Models.pick(Data.JOB_TYPES).id;
-      org.staff.push(
-        Models.generateStaff(state, org, {
-          jobType: jt,
-          isNewGrad: true,
-          qualityBonus: recruitQuality,
-          unitId: null
-        })
-      );
+      actualHiredCount = plannedRecruits;
     }
 
     if (org.aiControlled || (org.automation && org.automation.autoStaffAssign)) {
@@ -1403,8 +1422,8 @@
     Models.addHistory(state, org, {
       category: 'hr',
       subType: 'annual',
-      title: `【${Data.toWareki(year)}度 定期人事】新卒 ${plannedRecruits}名入庁 ／ 定年退職 ${retiredCount}名・離職 ${quitCount}名・昇任 ${promotedCount}名`,
-      detail: `年度当初の総職員数：${org.staff.length.toLocaleString()}名`
+      title: `【${Data.toWareki(year)}度 定期人事】新規 ${actualHiredCount}名入庁 ／ 定年退職 ${retiredCount}名・離職 ${quitCount}名・昇任 ${promotedCount}名`,
+      detail: `年度当初の総職員数：${org.staff.length.toLocaleString()}名 ${recruitDetailExtra}`
     });
 
     recalculateOrg(state, org);
@@ -1697,10 +1716,18 @@
         });
       }
       state.organizations.forEach((org) => processAnnualAprilFirst(state, org));
+      const activeOrgNow = state.organizations.find((o) => o.id === state.activeOrgId) || state.organizations[0];
+      const repNow = activeOrgNow && activeOrgNow.lastRecruitReport;
+      const recMsg = repNow
+        ? repNow.totalShortfall > 0
+          ? `【採用試験】募集${repNow.totalRequested}名→入庁${repNow.totalHired}名（平均${repNow.avgRatio.toFixed(1)}倍・⚠️定員割れ${repNow.totalShortfall}名！他機関・民間との競合に注意）`
+          : `【採用試験】募集${repNow.totalRequested}名→全員確保（応募${repNow.totalApplicants}名・平均倍率${repNow.avgRatio.toFixed(1)}倍）`
+        : '定期採用・定年退職・昇任発令および年次スナップショット記録が完了しました。';
       notifications.push({
         type: 'annual',
+        severity: repNow && repNow.totalShortfall > 0 ? 'warn' : 'info',
         title: `${state.date.year}年（${Data.toWareki(state.date.year)}）4月1日 ― 新年度発足`,
-        body: '定期採用・定年退職・昇任発令および年次スナップショット記録が完了しました。',
+        body: recMsg,
         autoPause: false
       });
     }
@@ -1752,7 +1779,7 @@
     const era = Data.getEraForYear(startYear);
 
     const state = {
-      version: '1.2.0',
+      version: '1.3.0',
       difficulty: Juris && Juris.DIFFICULTY_MAP[config.difficulty] ? config.difficulty : 'normal',
       seq: 100,
       startYear,

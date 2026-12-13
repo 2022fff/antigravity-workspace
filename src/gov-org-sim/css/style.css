@@ -1921,5 +1921,44 @@ body.is-org-dragging * {
 .cmp-tag-split { background: #7c3aed; color: #fff; }
 .cmp-tag-edit { background: #d97706; color: #fff; }
 
+/* ====== v1.3 シームレス対照連続新設バー ＆ 採用市場・試験倍率カード ====== */
+.quick-create-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  background: #f0fdfa;
+  border: 1px solid #5eead4;
+  border-radius: 6px;
+  padding: 5px 8px;
+  margin-bottom: 6px;
+  font-size: 0.82rem;
+}
+.org-cmp-row.is-quick-parent {
+  box-shadow: 0 0 0 2px #0d9488;
+  background: #f0fdfa;
+}
+.recruit-market-box {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  padding: 9px 11px;
+  margin-bottom: 10px;
+}
+.ratio-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.45rem;
+  border-radius: 99px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.ratio-pill.hot { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+.ratio-pill.healthy { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
+.ratio-pill.tight { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+.ratio-pill.shortage { background: #fee2e2; color: #991b1b; border: 1px solid #f87171; }
+
+
 
 

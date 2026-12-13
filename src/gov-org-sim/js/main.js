@@ -703,7 +703,9 @@
       }
 
       const org = UI.getActiveOrg(app.state);
-      const desc = Models.getDescendantUnitIds(org, activeDrag.srcId);
+      const desc = Models.getProjectedDescendantUnitIds
+        ? Models.getProjectedDescendantUnitIds(org, activeDrag.srcId)
+        : Models.getDescendantUnitIds(org, activeDrag.srcId);
       if (desc.indexOf(targetId) !== -1) {
         clearDropClasses();
         if (actionEl) actionEl.textContent = '⚠️ 自分の傘下部署へは移管できません';
@@ -714,7 +716,13 @@
       const targetName = row.getAttribute('data-dnd-unit-name') || '対象部署';
       const isTargetPlanned = row.getAttribute('data-dnd-is-planned') === '1';
       let mode = 'inside';
-      if (!isTargetPlanned && activeDrag.srcParentId && targetParentId && activeDrag.srcParentId === targetParentId) {
+      if (
+        !activeDrag.srcIsPlanned &&
+        !isTargetPlanned &&
+        activeDrag.srcParentId &&
+        targetParentId &&
+        activeDrag.srcParentId === targetParentId
+      ) {
         const rect = row.getBoundingClientRect();
         const relY = rect.height > 0 ? (clientY - rect.top) / rect.height : 0.5;
         if (relY < 0.28) mode = 'before';
@@ -734,15 +742,21 @@
           actionEl.textContent = `⬆️ 「${targetName}」の上へ建制順変更（0Pt）`;
         } else if (mode === 'after') {
           actionEl.textContent = `⬇️ 「${targetName}」の下へ建制順変更（0Pt）`;
+        } else if (activeDrag.srcIsPlanned) {
+          actionEl.textContent = `📦 新設予定の設置先を「${targetName}」傘下へ変更（0Pt）`;
         } else {
           actionEl.textContent = `📦 「${targetName}」の傘下へ所属移管（3Pt）`;
         }
       }
     }
 
+    function getActiveScrollWrap() {
+      return document.getElementById('org-editor-compare-right') || document.getElementById('org-editor-tree-wrap');
+    }
+
     function autoScrollLoop() {
       if (!activeDrag || !activeDrag.started) return;
-      const wrap = document.getElementById('org-editor-tree-wrap');
+      const wrap = getActiveScrollWrap();
       if (wrap) {
         const rect = wrap.getBoundingClientRect();
         const edge = 72;
@@ -778,6 +792,7 @@
         srcParentId: row.getAttribute('data-dnd-parent-id') || null,
         srcName: row.getAttribute('data-dnd-unit-name') || '',
         srcType: row.getAttribute('data-dnd-unit-type') || '',
+        srcIsPlanned: row.getAttribute('data-dnd-is-planned') === '1',
         srcRow: row,
         startX: e.clientX,
         startY: e.clientY,
@@ -816,12 +831,12 @@
       updateDropTarget(e.clientX, e.clientY);
     });
 
-    // ドラッグ中でもマウスホイールでツリーを自由にスクロール可能！
+    // ドラッグ中でもマウスホイールでツリー（対照右ペイン含む）を自由にスクロール可能！
     document.addEventListener(
       'wheel',
       (e) => {
         if (!activeDrag || !activeDrag.started) return;
-        const wrap = document.getElementById('org-editor-tree-wrap');
+        const wrap = getActiveScrollWrap();
         if (!wrap) return;
         e.preventDefault();
         wrap.scrollTop += e.deltaY;
@@ -844,6 +859,7 @@
       }
 
       const srcId = activeDrag.srcId;
+      const srcIsPlanned = activeDrag.srcIsPlanned;
       const targetId = activeDrag.lastDropRow.getAttribute('data-dnd-unit-id');
       const mode = activeDrag.lastDropMode || 'inside';
       cleanupDrag();
@@ -851,6 +867,16 @@
       if (!targetId || targetId === srcId) return;
       const org = UI.getActiveOrg(app.state);
       if (org.aiControlled) return;
+
+      if (srcIsPlanned && Models.reparentPlannedUnitAction) {
+        const rep = Models.reparentPlannedUnitAction(app.state, org, srcId, targetId);
+        if (!rep.ok) return UI.showToast('設置先変更エラー', rep.error, 'warn');
+        if (!rep.unchanged) {
+          UI.renderAll(app, false);
+          UI.showToast('📦 新設予定の設置先を変更', `${rep.plan.summary}（追加0Pt）`, 'info');
+        }
+        return;
+      }
 
       if (mode === 'before' || mode === 'after') {
         const r = Models.reorderUnitToPositionAction(app.state, org, srcId, targetId, mode);
@@ -863,7 +889,7 @@
         const res = Models.queueReorgPlanAction(app.state, org, 'move', {
           unitId: srcId,
           newParentId: targetId,
-          memo: '組織構造エディタからドラッグ移管'
+          memo: '対照D&D構造エディタからドラッグ移管'
         });
         if (!res.ok) return UI.showToast('所属移管エラー', res.error, 'warn');
         const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
@@ -1577,19 +1603,22 @@
         }
         case 'exec-create-unit': {
           const parentId = UI.uiState.selectedUnitId || org.rootUnitId;
+          const uType = document.getElementById('reorg-create-type').value;
+          const qVal = parseInt(document.getElementById('reorg-create-quota').value, 10);
+          UI.uiState.lastCreateUnitType = uType;
+          if (!isNaN(qVal)) UI.uiState.lastCreateQuota = qVal;
           const res = Models.queueReorgPlanAction(app.state, org, 'create', {
             parentId,
-            unitType: document.getElementById('reorg-create-type').value,
+            unitType: uType,
             customUnitType: document.getElementById('reorg-create-custom-type').value,
             name: document.getElementById('reorg-create-name').value,
-            quota: parseInt(document.getElementById('reorg-create-quota').value, 10),
+            quota: qVal,
             domains: getCheckedValues('reorg-create-domain'),
             memo: document.getElementById('reorg-create-memo').value
           });
           if (!res.ok) return UI.showToast('新設案登録エラー', res.error, 'warn');
-          const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
           UI.renderAll(app, false);
-          UI.showToast('新設案を登録', `${res.plan.summary}（-${res.cost}Pt確保）。「➕ 傘下に新設」から下の課・係も続けて予約できます。`, 'info');
+          UI.showToast('新設案を登録', `${res.plan.summary}（-${res.cost}Pt確保）。選んだ区分「${uType}」のまま続けて登録できます。`, 'info');
           break;
         }
         case 'exec-split-unit': {
@@ -1837,8 +1866,172 @@
           UI.renderAll(app, false);
           break;
         }
+        case 'editor-pick-quick-parent': {
+          const uId = target.getAttribute('data-unit-id');
+          if (uId) {
+            UI.uiState.quickCreateParentId = uId;
+            UI.uiState.windows.forEach((w) => {
+              if (w.type === 'org_editor') UI.renderSingleWindow(app, w, false);
+            });
+            const inp = document.getElementById('editor-quick-name');
+            if (inp) inp.focus();
+          }
+          break;
+        }
+        case 'editor-quick-create': {
+          const parentId = UI.uiState.quickCreateParentId || UI.uiState.selectedUnitId || org.rootUnitId;
+          const typeEl = document.getElementById('editor-quick-type');
+          const quotaEl = document.getElementById('editor-quick-quota');
+          const nameEl = document.getElementById('editor-quick-name');
+          const uType = typeEl ? typeEl.value : UI.uiState.lastCreateUnitType || '課';
+          const qVal = quotaEl ? parseInt(quotaEl.value, 10) : 3;
+          const uName = nameEl ? nameEl.value.trim() : '';
+          if (!uName) {
+            UI.showToast('入力確認', '新設する部署名を入力してください。', 'warn');
+            if (nameEl) nameEl.focus();
+            break;
+          }
+          UI.uiState.lastCreateUnitType = uType;
+          if (!isNaN(qVal)) UI.uiState.lastCreateQuota = qVal;
+          const res = Models.queueReorgPlanAction(app.state, org, 'create', {
+            parentId,
+            unitType: uType,
+            name: uName,
+            quota: isNaN(qVal) ? 3 : qVal,
+            domains: [],
+            memo: '対照D&D構造エディタから連続新設'
+          });
+          if (!res.ok) return UI.showToast('新設案登録エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('⚡ 連続新設案を登録', `${res.plan.summary}（-${res.cost}Pt・区分「${uType}」を保持）`, 'info');
+          const nextInp = document.getElementById('editor-quick-name');
+          if (nextInp) nextInp.focus();
+          break;
+        }
+        case 'editor-quick-abolish': {
+          const uId = target.getAttribute('data-unit-id');
+          if (!uId) break;
+          const res = Models.queueReorgPlanAction(app.state, org, 'abolish', {
+            unitId: uId,
+            memo: '対照D&D構造エディタから廃止予約'
+          });
+          if (!res.ok) return UI.showToast('廃止案登録エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('🗑️ 廃止案を登録', `${res.plan.summary}（-${res.cost}Pt確保）`, 'info');
+          break;
+        }
+        case 'adj-recruit-slot': {
+          if (!Models.updateRecruitSlotAction) break;
+          const res = Models.updateRecruitSlotAction(app.state, org, target.getAttribute('data-slot-id'), {
+            delta: parseInt(target.getAttribute('data-delta'), 10) || 0
+          });
+          if (!res.ok) return UI.showToast('採用枠エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          break;
+        }
+        case 'remove-recruit-slot': {
+          if (!Models.removeRecruitSlotAction) break;
+          Models.removeRecruitSlotAction(app.state, org, target.getAttribute('data-slot-id'));
+          UI.renderAll(app, false);
+          break;
+        }
+        case 'add-recruit-slot': {
+          if (!Models.addRecruitSlotAction) break;
+          const jobEl = document.getElementById('new-rslot-job');
+          const examEl = document.getElementById('new-rslot-exam');
+          const gradeEl = document.getElementById('new-rslot-grade');
+          const cntEl = document.getElementById('new-rslot-count');
+          const res = Models.addRecruitSlotAction(app.state, org, {
+            jobType: jobEl ? jobEl.value : 'admin',
+            examCategory: examEl ? examEl.value : 'upper',
+            targetGrade: gradeEl ? parseInt(gradeEl.value, 10) : 2,
+            count: cntEl ? parseInt(cntEl.value, 10) : 2
+          });
+          if (!res.ok) return UI.showToast('採用枠追加エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('🌸 募集枠を追加', '来春の採用試験募集計画を更新しました。', 'info');
+          break;
+        }
+        case 'set-recruit-pr': {
+          if (!Models.setRecruitPrLevelAction) break;
+          Models.setRecruitPrLevelAction(app.state, org, parseInt(target.getAttribute('data-pr'), 10) || 0);
+          Sim.recalculateOrg(app.state, org);
+          UI.renderAll(app, false);
+          break;
+        }
+        case 'apply-recommended-recruit': {
+          if (!Models.applyRecommendedRecruitPlanAction) break;
+          const res = Models.applyRecommendedRecruitPlanAction(app.state, org);
+          UI.renderAll(app, false);
+          UI.showToast('✨ 推奨募集枠を編成', `不足分野と一般行政職バランスに基づき計 ${res.total}名分を配分しました。`, 'info');
+          break;
+        }
+        case 'open-job-config':
+          UI.uiState.posSubTab = 'jobs';
+          UI.openWindow(app, 'positions');
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'positions') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        case 'set-pos-sub':
+          UI.uiState.posSubTab = target.getAttribute('data-sub') || 'positions';
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'positions') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        case 'toggle-org-job': {
+          if (!Models.toggleOrgJobTypeAction) break;
+          const res = Models.toggleOrgJobTypeAction(app.state, org, target.getAttribute('data-job-id'));
+          if (!res.ok) return UI.showToast('専門職設定エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('🧪 専門職区分を更新', `「${res.job.name}」を${res.enabledNow ? '設置（採用対象化）' : '廃止（一般行政等へ統合）'}しました。`, 'info');
+          break;
+        }
+        case 'set-job-family-mode': {
+          if (!Models.setOrgJobFamilyModeAction) break;
+          const res = Models.setOrgJobFamilyModeAction(
+            app.state,
+            org,
+            target.getAttribute('data-family-id'),
+            target.getAttribute('data-mode')
+          );
+          if (!res.ok) return UI.showToast('専門職体系エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('🧪 専門職体系を切替', `${res.family.label}の構成を更新しました。`, 'info');
+          break;
+        }
+        case 'add-custom-job': {
+          if (!Models.addCustomJobTypeAction) break;
+          const nameEl = document.getElementById('new-cjob-name');
+          const grpEl = document.getElementById('new-cjob-group');
+          const domEl = document.getElementById('new-cjob-domain');
+          const res = Models.addCustomJobTypeAction(app.state, org, {
+            name: nameEl ? nameEl.value : '',
+            baseGroup: grpEl ? grpEl.value : 'civil',
+            domains: domEl ? [domEl.value] : []
+          });
+          if (!res.ok) return UI.showToast('独自専門職エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('✨ 独自専門職を新設', `「${res.job.name}」をこの機関の募集職種に追加しました。`, 'info');
+          break;
+        }
+        case 'delete-custom-job': {
+          if (!Models.deleteCustomJobTypeAction) break;
+          const res = Models.deleteCustomJobTypeAction(app.state, org, target.getAttribute('data-job-id'));
+          if (!res.ok) return UI.showToast('削除エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          break;
+        }
         default:
           break;
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.target && e.target.id === 'editor-quick-name' && !e.isComposing) {
+        e.preventDefault();
+        const btn = document.querySelector('[data-action="editor-quick-create"]');
+        if (btn) btn.click();
       }
     });
 
@@ -1852,6 +2045,16 @@
         return;
       }
       const actionChange = e.target.getAttribute ? e.target.getAttribute('data-action-change') : null;
+      if (actionChange === 'remember-create-type') {
+        const chosen = e.target.value || '課';
+        UI.uiState.lastCreateUnitType = chosen;
+        const meta = Data.getUnitTypeMeta(chosen);
+        const suggestedQuota = meta.roleLevel === 'section' ? 5 : 3;
+        UI.uiState.lastCreateQuota = suggestedQuota;
+        const qInp = e.target.id === 'editor-quick-type' ? document.getElementById('editor-quick-quota') : document.getElementById('reorg-create-quota');
+        if (qInp) qInp.value = String(suggestedQuota);
+        return;
+      }
       if (actionChange === 'vtp-set-div') {
         captureReorgFormDraft();
         UI.uiState.vtpDivFilter = e.target.value || 'all';
@@ -1868,7 +2071,13 @@
         return;
       }
       const id = e.target.id;
-      if (id === 'bulk-scope-select') {
+      if (id === 'new-rslot-exam') {
+        const gEl = document.getElementById('new-rslot-grade');
+        if (gEl) {
+          const map = { upper: '2', middle: '1', lower: '1', experienced: '3' };
+          gEl.value = map[e.target.value] || '2';
+        }
+      } else if (id === 'bulk-scope-select') {
         UI.uiState.bulkScopeId = e.target.value;
       } else if (id === 'ledger-job-select') {
         UI.uiState.ledgerJob = e.target.value;

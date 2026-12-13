@@ -387,20 +387,20 @@
     },
     {
       id: 'elder_welfare',
-      name: '高齢者・障害福祉',
-      shortName: '高齢福祉',
+      name: '社会福祉・生活支援',
+      shortName: '社会福祉',
       category: '市民・福祉',
       budgetGroup: 'welfare',
       color: '#ec4899',
       baseDemand: 45,
       jobTypes: ['welfare', 'medical'],
       quals: ['shakai_fukushi', 'care_mgr'],
-      desc: '介護保険・障害者支援・生活保護・地域包括ケア。社会保障予算の手厚さと専門職配置が鍵。',
+      desc: '生活保護・母子/生活困窮支援・障害者福祉・介護保険・地域包括ケア。社会保障予算の手厚さとケースワーカー・専門職配置が鍵。',
       dutyClauses: [
-        '介護保険の要介護認定審査、介護給付及び地域包括支援センターの運営に関すること。',
-        '特別養護老人ホーム等の介護基盤整備及び認知症高齢者見守り支援に関すること。',
+        '生活保護の相談・決定・ケースワーク、母子/父子家庭援護及び生活困窮者自立支援に関すること。',
         '身体・知的・精神障害者手帳の交付及び障害福祉サービスの支給決定に関すること。',
-        '生活保護の相談・決定・ケースワーク及び生活困窮者自立支援に関すること。'
+        '介護保険の要介護認定審査、介護給付及び地域包括支援センターの運営に関すること。',
+        '特別養護老人ホーム等の福祉基盤整備及び地域見守りネットワークに関すること。'
       ]
     },
     {
@@ -577,20 +577,71 @@
     { year: 1965, title: '1965年（昭和40年）高度成長〜通史スタート', badge: '大河モード・昭和〜令和', desc: '公共事業ラッシュと公害問題からバブル、行革、少子高齢化まで半世紀超の組織史を築きます。' }
   ];
 
-  // 専門職種（わかりやすい正式ラベル付き：Point 8対応）
+  // 基本6系統職種（後方互換用ベースグループ）
   const JOB_TYPES = [
-    { id: 'admin', name: '一般行政職', clearLabel: '職種:一般行政', color: '#2563eb' },
-    { id: 'finance', name: '財務・法務専門職', clearLabel: '職種:財務法務', color: '#ca8a04' },
-    { id: 'civil', name: '土木・建築技術職', clearLabel: '職種:土木建築', color: '#ea580c' },
-    { id: 'medical', name: '保健・医療技術職', clearLabel: '職種:保健医療', color: '#0d9488' },
-    { id: 'welfare', name: '社会福祉・心理職', clearLabel: '職種:福祉心理', color: '#db2777' },
-    { id: 'it', name: '情報・デジタル職', clearLabel: '職種:情報DX', color: '#4f46e5' }
+    { id: 'admin', name: '一般行政職', clearLabel: '職種:一般行政', color: '#2563eb', baseGroup: 'admin', isGranular: false, marketScarcity: 1.0, domains: ['civil_reg', 'hr_labor', 'pr_citizen', 'general_affairs', 'industry_tour', 'tax_rev', 'budget_fin', 'legal_audit', 'disaster', 'child_edu', 'agri_region'], desc: '企画・総務・窓口・予算・調整など行政全般の基幹を担う一般事務職。' },
+    { id: 'finance', name: '財務・法務専門職', clearLabel: '職種:財務法務', color: '#ca8a04', baseGroup: 'finance', isGranular: false, marketScarcity: 1.25, domains: ['tax_rev', 'budget_fin', 'legal_audit', 'general_affairs', 'industry_tour'], desc: '税務・会計・法制・監査を横断担当する統合専門職。' },
+    { id: 'civil', name: '土木・建築技術職', clearLabel: '職種:土木建築', color: '#ea580c', baseGroup: 'civil', isGranular: false, marketScarcity: 1.48, domains: ['infra_urban', 'disaster', 'env_sanitation', 'agri_region'], desc: 'インフラ整備・建築・防災・農村整備を担う総合技術職。' },
+    { id: 'medical', name: '保健・医療技術職', clearLabel: '職種:保健医療', color: '#0d9488', baseGroup: 'medical', isGranular: false, marketScarcity: 1.52, domains: ['health_infect', 'medical_hosp', 'env_sanitation'], desc: '公衆衛生・感染症・地域医療を担う保健医療系統合職。' },
+    { id: 'welfare', name: '社会福祉・心理職', clearLabel: '職種:福祉心理', color: '#db2777', baseGroup: 'welfare', isGranular: false, marketScarcity: 1.32, domains: ['elder_welfare', 'child_edu', 'health_infect'], desc: '生活保護・障害・介護・児童福祉を担う福祉系統合職。' },
+    { id: 'it', name: '情報・デジタル職', clearLabel: '職種:情報DX', color: '#4f46e5', baseGroup: 'it', isGranular: true, marketScarcity: 1.85, domains: ['digital_dx', 'pr_citizen'], desc: 'システム標準化・セキュリティ・DX推進を担うIT専門職（民間との獲得競争が最も激しい）。' }
   ];
 
+  // v1.3 細分化専門職カタログ（省庁・県・市・公社ごとに細分化や設置有無を自由に選択可能！）
+  const SPECIALIST_JOB_CATALOG = [
+    { id: 'tax_spec', name: '税務・財務専門官', clearLabel: '職種:税務財務', color: '#b45309', baseGroup: 'finance', isGranular: true, marketScarcity: 1.28, domains: ['tax_rev', 'budget_fin', 'general_affairs'], desc: '国税・地方税調査、予算査定、公会計監査に特化した財務専門官。' },
+    { id: 'legal_spec', name: '法務・法制専門職', clearLabel: '職種:法務法制', color: '#6366f1', baseGroup: 'finance', isGranular: true, marketScarcity: 1.42, domains: ['legal_audit', 'hr_labor'], desc: '法令・条例審査、争訟、行政監察に特化した法制専門職。' },
+    { id: 'civil_eng', name: '土木職（土木技師）', clearLabel: '職種:土木技師', color: '#ea580c', baseGroup: 'civil', isGranular: true, marketScarcity: 1.58, domains: ['infra_urban', 'disaster'], desc: '道路・橋梁・河川・上下水道・災害復旧を担う土木技術職。' },
+    { id: 'arch_eng', name: '建築職（建築技師）', clearLabel: '職種:建築技師', color: '#d97706', baseGroup: 'civil', isGranular: true, marketScarcity: 1.62, domains: ['infra_urban'], desc: '建築確認審査・公共施設営繕・都市計画を担う建築技術職。' },
+    { id: 'agri_eng', name: '農林水産技術職', clearLabel: '職種:農林水産', color: '#65a30d', baseGroup: 'civil', isGranular: true, marketScarcity: 1.30, domains: ['agri_region', 'env_sanitation'], desc: '農業土木・林業普及・水産振興を担う農林水産系技術職。' },
+    { id: 'env_eng', name: '環境・化学技術職', clearLabel: '職種:環境化学', color: '#059669', baseGroup: 'civil', isGranular: true, marketScarcity: 1.38, domains: ['env_sanitation', 'health_infect'], desc: '公害検査・水質大気分析・廃棄物・脱炭素を担う理化学技術職。' },
+    { id: 'health_nurse', name: '保健師・看護師', clearLabel: '職種:保健師等', color: '#0d9488', baseGroup: 'medical', isGranular: true, marketScarcity: 1.48, domains: ['health_infect', 'medical_hosp', 'elder_welfare'], desc: '保健所・母子保健・感染症疫学・地域看護の最前線を担う専門職。' },
+    { id: 'doctor_vet', name: '医師・獣医師・薬剤師', clearLabel: '職種:医系技官', color: '#0891b2', baseGroup: 'medical', isGranular: true, marketScarcity: 1.95, domains: ['medical_hosp', 'health_infect', 'env_sanitation'], desc: '公衆衛生医・食品衛生監視（獣医師）・薬事監視を担う高度医系専門職。' },
+    { id: 'social_worker', name: '社会福祉職（CW）', clearLabel: '職種:社会福祉', color: '#db2777', baseGroup: 'welfare', isGranular: true, marketScarcity: 1.34, domains: ['elder_welfare', 'child_edu'], desc: '生活保護ケースワーク・障害福祉・母子自立支援を担う社会福祉専門職。' },
+    { id: 'childcare_psych', name: '保育士・児童心理職', clearLabel: '職種:保育心理', color: '#f43f5e', baseGroup: 'welfare', isGranular: true, marketScarcity: 1.44, domains: ['child_edu', 'elder_welfare'], desc: '公立保育・児童相談・発達心理支援を担う児童専門職。' }
+  ];
+
+  const ALL_JOB_TYPES = JOB_TYPES.concat(SPECIALIST_JOB_CATALOG);
+
+  // 系統ごとの「統合型 vs 細分化型」定義（省庁・自治体ごとに切替可能）
+  const JOB_TYPE_FAMILIES = [
+    { id: 'finance', label: '財務・法務系', combinedId: 'finance', granularIds: ['tax_spec', 'legal_spec'], note: '設置なしの場合は一般行政職が担当します' },
+    { id: 'civil', label: '土木・建築・農林・環境系', combinedId: 'civil', granularIds: ['civil_eng', 'arch_eng', 'agri_eng', 'env_eng'], note: '市町村等では統合型または土木・建築のみ設置が一般的です' },
+    { id: 'medical', label: '保健・医療系', combinedId: 'medical', granularIds: ['health_nurse', 'doctor_vet'], note: '保健所を持たない組織では医師・獣医師を置かない構成も可能です' },
+    { id: 'welfare', label: '社会福祉・保育心理系', combinedId: 'welfare', granularIds: ['social_worker', 'childcare_psych'], note: '福祉事務所・児相の体制に応じて細分化できます' },
+    { id: 'it', label: '情報・デジタル系', combinedId: 'it', granularIds: ['it'], note: 'DX専門枠の設置有無を切り替えられます' }
+  ];
+
+  // 機関階層ごとの初期専門職プリセット（リアリティある細分化・有無の差異！）
+  const DEFAULT_ORG_JOB_PRESETS = {
+    ministry: ['admin', 'tax_spec', 'legal_spec', 'civil_eng', 'arch_eng', 'agri_eng', 'env_eng', 'doctor_vet', 'social_worker', 'it'],
+    prefecture: ['admin', 'finance', 'civil_eng', 'arch_eng', 'agri_eng', 'env_eng', 'health_nurse', 'doctor_vet', 'social_worker', 'it'],
+    municipality: ['admin', 'civil_eng', 'arch_eng', 'health_nurse', 'social_worker', 'childcare_psych', 'it'],
+    agency: ['admin', 'finance', 'civil', 'health_nurse', 'it']
+  };
+
   const JOB_TYPE_MAP = {};
-  JOB_TYPES.forEach((j) => {
+  ALL_JOB_TYPES.forEach((j) => {
     JOB_TYPE_MAP[j.id] = j;
   });
+
+  function getJobBaseGroup(jobId, org) {
+    if (JOB_TYPE_MAP[jobId]) return JOB_TYPE_MAP[jobId].baseGroup || jobId;
+    if (org && Array.isArray(org.customJobTypes)) {
+      const custom = org.customJobTypes.find((c) => c.id === jobId);
+      if (custom) return custom.baseGroup || 'admin';
+    }
+    return 'admin';
+  }
+
+  function getJobTypeInfo(jobId, org) {
+    if (JOB_TYPE_MAP[jobId]) return JOB_TYPE_MAP[jobId];
+    if (org && Array.isArray(org.customJobTypes)) {
+      const custom = org.customJobTypes.find((c) => c.id === jobId);
+      if (custom) return custom;
+    }
+    return JOB_TYPE_MAP.admin;
+  }
 
   const QUALIFICATIONS = [
     { id: 'gyosei', name: '行政書士資格', jobTypes: ['admin', 'finance'] },
@@ -1635,7 +1686,13 @@
     getEraForYear,
     START_SCENARIOS,
     JOB_TYPES,
+    SPECIALIST_JOB_CATALOG,
+    ALL_JOB_TYPES,
+    JOB_TYPE_FAMILIES,
+    DEFAULT_ORG_JOB_PRESETS,
     JOB_TYPE_MAP,
+    getJobBaseGroup,
+    getJobTypeInfo,
     QUALIFICATIONS,
     QUAL_MAP,
     SCHOOLS_BY_EXAM,

@@ -159,14 +159,24 @@
         <button class="btn btn-primary" data-action="exec-edit-unit" ${!canEdit ? 'disabled' : ''}>📋 改編案に登録（定例 2Pt ／ 分掌のみ 1Pt）</button>
       `;
     } else if (tab === 'create') {
+      const parentRole = Models.getUnitRoleLevel ? Models.getUnitRoleLevel(org, unit) : unit.parentId === null ? 'top' : 'division';
+      const smartDefaultType = parentRole === 'top' ? '部' : parentRole === 'bureau' || parentRole === 'dept' ? '課' : '係';
+      const chosenType = uiState.lastCreateUnitType || smartDefaultType;
+      const chosenMeta = Data.getUnitTypeMeta(chosenType);
+      const defaultQuotaVal =
+        uiState.lastCreateQuota !== null && uiState.lastCreateQuota !== undefined
+          ? uiState.lastCreateQuota
+          : chosenMeta.roleLevel === 'section'
+          ? 5
+          : 3;
       formHtml = `
         <p class="hint-text">
-          「<strong>${esc(unit.name)}（${esc(unit.unitType)}）</strong>」の直下に新部署を設置する案を登録します（定例消費：係・班 4Pt ／ 課・室 7Pt ／ 局・部 10Pt）。
+          「<strong>${esc(unit.name)}（${esc(unit.unitType)}）</strong>」の直下に新部署を設置する案を登録します（定例消費：係・班 4Pt ／ 課・室 7Pt ／ 局・部 10Pt）。連続登録時は選んだ区分（例：課）がそのまま保持されます。
         </p>
         <div style="display:grid; grid-template-columns:1fr 1fr 90px; gap:6px;">
           <div class="form-group">
-            <label class="form-label">新設区分</label>
-            <select class="form-select" id="reorg-create-type">${unitTypeOptions('係')}</select>
+            <label class="form-label">新設区分（連続保持）</label>
+            <select class="form-select" id="reorg-create-type" data-action-change="remember-create-type">${unitTypeOptions(chosenType)}</select>
           </div>
           <div class="form-group">
             <label class="form-label">独自区分名（任意）</label>
@@ -174,7 +184,7 @@
           </div>
           <div class="form-group">
             <label class="form-label">定員(名)</label>
-            <input type="number" class="form-input" id="reorg-create-quota" value="5" min="0" max="30">
+            <input type="number" class="form-input" id="reorg-create-quota" value="${esc(defaultQuotaVal)}" min="0" max="30">
           </div>
         </div>
         <div class="form-group">

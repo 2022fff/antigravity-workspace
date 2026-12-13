@@ -448,6 +448,108 @@ function loadApp() {
     check(totalBacklog < 20000, `3-year idle normal: backlog remains bounded (${Math.round(totalBacklog)})`);
   }
 
+  // ── 10. v1.3.0: Welfare Naming, Seamless Compare-D&D, Sticky Create Type, Mid-Unit Job Match, Admin Ratio, Per-Org Specialists & Competitive Recruitment ──
+  console.log('\n[10] v1.3.0: Welfare Name, Compare-D&D, Sticky Type, Mid-Unit Match, Admin Ratio, Specialists & Recruitment');
+  {
+    // (1) Welfare naming corrected
+    const wDom = Data.DOMAIN_MAP.elder_welfare;
+    check(wDom && wDom.name === '社会福祉・生活支援' && wDom.shortName === '社会福祉',
+      `welfare domain renamed cleanly (${wDom ? `${wDom.name} / ${wDom.shortName}` : 'missing'})`);
+
+    const st13 = Sim.createNewGameState({
+      selectedTier: 'municipality',
+      startYear: 2025,
+      difficulty: 'normal',
+      randomizeStart: false
+    });
+    const muni13 = st13.organizations.find((o) => o.tier === 'municipality');
+    const min13 = st13.organizations.find((o) => o.tier === 'ministry');
+    App.state = st13;
+
+    // (2) Seamless Compare-D&D Workbench is default & draggable directly on Right (After) pane + 0Pt planned reparent
+    UI.uiState.editorMode = 'compare';
+    const wbHtml = ctx.GovSim.UIPanes.renderOrgEditorWindowBody(st13, muni13);
+    check(wbHtml.includes('org-editor-compare-right') && wbHtml.includes('data-dnd-can-drag="1"') && wbHtml.includes('editor-quick-create'),
+      'Compare-D&D workbench renders draggable After tree and inline quick-create bar');
+
+    muni13.reorgPoints = 100;
+    const dpts = Models.getChildrenUnits(muni13, muni13.rootUnitId);
+    const qNew = Models.queueReorgPlanAction(st13, muni13, 'create', {
+      parentId: dpts[0].id, unitType: '課', name: '移設テスト課', quota: 3, domains: []
+    });
+    const plannedId = qNew.ok && qNew.plan.params.plannedId;
+    const repRes = Models.reparentPlannedUnitAction(st13, muni13, plannedId, dpts[1].id);
+    check(repRes.ok && qNew.plan.params.parentId === dpts[1].id,
+      'reparentPlannedUnitAction moves planned unit to another parent at 0 extra Pt');
+
+    // (3) Consecutive unit creation preserves chosen unitType ('課') instead of resetting to '係'
+    UI.uiState.lastCreateUnitType = '課';
+    UI.uiState.lastCreateQuota = 3;
+    UI.uiState.selectedUnitId = dpts[0].id;
+    UI.uiState.reorgTab = 'create';
+    const createHtml = ctx.GovSim.UIPanes.renderReorgWindowBody(st13, muni13);
+    check(createHtml.includes('<option value="課" selected>課</option>'),
+      'create unit form preserves sticky unitType (課) across consecutive creations');
+    UI.uiState.lastCreateUnitType = null;
+    UI.uiState.lastCreateQuota = null;
+
+    // (4) Intermediate management unit with NO domains (e.g. 税務課) rejects unrelated civil_eng
+    const createdTaxDiv = Models.createUnitAction(st13, muni13, {
+      parentId: dpts[0].id, unitType: '課', name: '税務課', quota: 3, domains: [], skipSnapshot: true
+    });
+    const taxDiv = createdTaxDiv.unit;
+    const adminMgr = Models.generateStaff(st13, muni13, { jobType: 'admin', grade: 7, roleType: 'line_manager', age: 48 });
+    const civilMgr = Models.generateStaff(st13, muni13, { jobType: 'civil_eng', grade: 7, roleType: 'line_manager', age: 48 });
+    const scAdmin = Models.scoreStaffForUnit(muni13, adminMgr, taxDiv);
+    const scCivil = Models.scoreStaffForUnit(muni13, civilMgr, taxDiv);
+    check(Models.getEffectiveUnitDomains(muni13, taxDiv).includes('tax_rev') && scAdmin > scCivil + 80,
+      `empty-domain 税務課 infers tax_rev and rejects civil_eng (admin=${Math.round(scAdmin)} vs civil=${Math.round(scCivil)})`);
+
+    // (5) Realistic General Admin ratio (~58-82% of total workforce)
+    const muniAdminPct = Math.round((muni13.staff.filter((s) => s.jobType === 'admin').length / muni13.staff.length) * 100);
+    const minAdminPct = Math.round((min13.staff.filter((s) => s.jobType === 'admin').length / min13.staff.length) * 100);
+    check(muniAdminPct >= 55 && muniAdminPct <= 82 && minAdminPct >= 55 && minAdminPct <= 82,
+      `general admin ratio is realistic (municipality=${muniAdminPct}%, ministry=${minAdminPct}%)`);
+
+    // (6) Per-org specialist granularity & enable/disable customization
+    check(min13.enabledJobTypes.includes('legal_spec') && !muni13.enabledJobTypes.includes('legal_spec'),
+      'ministry and municipality have distinct default specialist job setups');
+    const famRes = Models.setOrgJobFamilyModeAction(st13, muni13, 'civil', 'combined');
+    check(famRes.ok && muni13.enabledJobTypes.includes('civil') && !muni13.enabledJobTypes.includes('civil_eng'),
+      'setOrgJobFamilyModeAction switches civil family from granular to combined');
+    const custRes = Models.addCustomJobTypeAction(st13, muni13, { name: '消防・救急職', baseGroup: 'civil', domains: ['disaster'] });
+    check(custRes.ok && muni13.enabledJobTypes.includes(custRes.job.id),
+      'addCustomJobTypeAction adds custom per-org specialist job');
+    UI.uiState.posSubTab = 'jobs';
+    const posWin = UI.openWindow(App, 'positions');
+    UI.renderSingleWindow(App, posWin, false);
+    const posJobsHtml = elMap[`body-${posWin.id}`].innerHTML;
+    check(posJobsHtml.includes('消防・救急職') && posJobsHtml.includes('set-job-family-mode'),
+      'positions window renders per-org specialist customization tab');
+
+    // (7) Competitive recruitment exam (job/grade slots, popularity, ratio, and under-enrollment)
+    muni13.recruitPlan.slots = [];
+    Models.addRecruitSlotAction(st13, muni13, { jobType: 'admin', examCategory: 'upper', targetGrade: 2, count: 4 });
+    Models.addRecruitSlotAction(st13, muni13, { jobType: 'it', examCategory: 'experienced', targetGrade: 3, count: 10 });
+    muni13.hrPolicy.salaryIndex = 84;
+    muni13.recruitPlan.prLevel = 0;
+    const marketLow = Models.evaluateRecruitmentMarket(st13, muni13);
+    const itFc = marketLow.slotForecasts.find((f) => f.slot.jobType === 'it');
+    check(itFc && itFc.ratio < 1.0 && itFc.shortfall > 0,
+      `low-salary scarce IT slot forecasts under-enrollment (ratio=${itFc ? itFc.ratio : '?'}x, shortfall=${itFc ? itFc.shortfall : '?'})`);
+    const recExec = Models.executeAnnualRecruitment(st13, muni13, 0);
+    const hiredIt = recExec.hiredStaff.filter((s) => s.jobType === 'it');
+    const itGradeOk = hiredIt.every((s) => (Models.getPositionById(muni13, s.positionId) || {}).grade === 3);
+    check(recExec.report.totalShortfall > 0 && itGradeOk,
+      `annual recruitment realizes shortfall (${recExec.report.totalShortfall}) and honors requested targetGrade=3`);
+    UI.uiState.hrSubTab = 'policy';
+    const hrWin13 = UI.openWindow(App, 'hr');
+    UI.renderSingleWindow(App, hrWin13, false);
+    const hrHtml13 = elMap[`body-${hrWin13.id}`].innerHTML;
+    check(hrHtml13.includes('機関人気度') && hrHtml13.includes('予想試験倍率') && hrHtml13.includes('add-recruit-slot'),
+      'HR window renders recruitment popularity, exam ratios, and job/grade slot controls');
+  }
+
   console.log(fails === 0 ? '\nALL REPOSITORY TESTS PASSED' : `\n${fails} FAILURE(S)`);
   process.exit(fails ? 1 : 0);
 })();

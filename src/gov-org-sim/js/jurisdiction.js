@@ -24,7 +24,7 @@
     env_sanitation: '♻️',
     health_infect: '🦠',
     medical_hosp: '🏥',
-    elder_welfare: '🧓',
+    elder_welfare: '🤝',
     child_edu: '🧒',
     industry_tour: '🏭',
     agri_region: '🌾',

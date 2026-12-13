@@ -37,13 +37,18 @@
     vtpDivFilter: 'all',
     splitFormDraft: null,
     moveFormMemo: '',
-    // D&D 組織構造エディタ状態
-    editorMode: 'dnd', // 'dnd' | 'compare'
+    lastCreateUnitType: null,
+    lastCreateQuota: null,
+    quickCreateParentId: null,
+    // D&D 組織構造エディタ状態（既定は改編前後対照シームレスD&D編集）
+    editorMode: 'compare', // 'compare' | 'dnd'
     editorCompareOnlyChanges: false,
     editorDeptFilter: 'all',
     editorDivFilter: 'all',
     editorSearch: '',
     editorCollapsed: {},
+    // 職制・専門職区分ウィンドウ状態
+    posSubTab: 'positions', // 'positions' | 'jobs'
     // 一括改編ウィンドウ状態
     bulkMode: 'convert_type', // 'convert_type' | 'rename_keyword' | 'adjust_quota'
     bulkScopeId: 'all',
@@ -153,8 +158,8 @@
     parliament: { title: '🏛️ 議会・予算・選挙', w: 880, h: 650, x: 210, y: 20 },
     demand: { title: '📊 需要・時事', w: 680, h: 560, x: 876, y: 8 },
     stats: { title: '📈 予算・統計', w: 700, h: 600, x: 836, y: 30 },
-    hr: { title: '👥 人事・名簿', w: 920, h: 640, x: 320, y: 28 },
-    positions: { title: '🎖️ 職制・職名', w: 720, h: 590, x: 380, y: 40 },
+    hr: { title: '👥 人事・採用試験・名簿', w: 980, h: 700, x: 260, y: 18 },
+    positions: { title: '🎖️ 職制・職名・専門職区分', w: 820, h: 650, x: 320, y: 26 },
     policy: { title: '⚙️ 政策・自動化', w: 720, h: 610, x: 350, y: 35 },
     archive: { title: '📜 改編史', w: 860, h: 620, x: 290, y: 32 },
     awards: { title: '🏆 任期評価・実績・危機状況', w: 860, h: 620, x: 260, y: 26 },
@@ -574,7 +579,7 @@
     chromeEl.innerHTML = `
       <header class="top-header">
         <div class="brand-area">
-          <span class="brand-title">🏛️ 庁舎の系譜 v1.2.0</span>
+          <span class="brand-title">🏛️ 庁舎の系譜 v1.3.0</span>
           <span class="era-badge" id="chrome-era-badge"></span>
           <button class="speed-btn paused-active" id="chrome-ev-btn" data-action="open-win" data-win-type="demand" style="display:none;"></button>
         </div>
@@ -997,7 +1002,7 @@
         : directStaff
             .map((st) => {
               const pos = Models.getPositionById(org, st.positionId) || { name: '職員', grade: 1 };
-              const jt = Data.JOB_TYPE_MAP[st.jobType];
+              const jt = Data.getJobTypeInfo ? Data.getJobTypeInfo(st.jobType, org) : Data.JOB_TYPE_MAP[st.jobType] || Data.JOB_TYPE_MAP.admin;
               const ex = Data.EXAM_MAP[st.examCategory || 'upper'];
               const exShort = org.tier === 'ministry' ? ex.shortMinistry : ex.shortLocal;
               return `
@@ -1239,7 +1244,7 @@
         .slice(0, 100)
         .map((st) => {
           const pos = Models.getPositionById(org, st.positionId);
-          const jt = Data.JOB_TYPE_MAP[st.jobType];
+          const jt = Data.getJobTypeInfo ? Data.getJobTypeInfo(st.jobType, org) : Data.JOB_TYPE_MAP[st.jobType] || Data.JOB_TYPE_MAP.admin;
           const ex = Data.EXAM_MAP[st.examCategory || 'upper'];
           const checked = Boolean(uiState.boardSelectedStaffIds[st.id]);
           return `
@@ -1327,10 +1332,23 @@
       uiState.ledgerPage = Models.clamp(uiState.ledgerPage, 1, totalPages);
       const pageItems = filtered.slice((uiState.ledgerPage - 1) * pageSize, uiState.ledgerPage * pageSize);
 
+      const ledgerJobSeen = {};
+      const ledgerJobList = [];
+      const addLedgerJob = (id) => {
+        if (ledgerJobSeen[id]) return;
+        const info = Data.getJobTypeInfo ? Data.getJobTypeInfo(id, org) : Data.JOB_TYPE_MAP[id];
+        if (info) {
+          ledgerJobSeen[id] = true;
+          ledgerJobList.push(info);
+        }
+      };
+      if (Models.ensureOrgJobConfig) Models.ensureOrgJobConfig(org).forEach(addLedgerJob);
+      org.staff.forEach((s) => addLedgerJob(s.jobType));
+
       const rows = pageItems
         .map((st) => {
           const pos = posMap[st.positionId] || { name: '職員', grade: 1 };
-          const jt = Data.JOB_TYPE_MAP[st.jobType];
+          const jt = Data.getJobTypeInfo ? Data.getJobTypeInfo(st.jobType, org) : Data.JOB_TYPE_MAP[st.jobType] || Data.JOB_TYPE_MAP.admin;
           const ex = Data.EXAM_MAP[st.examCategory || 'upper'];
           const exLbl = org.tier === 'ministry' ? ex.shortMinistry : ex.shortLocal;
           const uName = st.unitId ? Models.getUnitPathNames(org, st.unitId) : '⚠️ 人事待機枠';
@@ -1361,9 +1379,9 @@
             <option value="all">全採用区分</option>
             ${Data.EXAM_CATEGORIES.map((e) => `<option value="${esc(e.id)}" ${uiState.ledgerExam === e.id ? 'selected' : ''}>${esc(org.tier === 'ministry' ? e.labelMinistry : e.labelLocal)}</option>`).join('')}
           </select>
-          <select class="form-select" id="ledger-job-select" style="max-width:12rem;">
+          <select class="form-select" id="ledger-job-select" style="max-width:13rem;">
             <option value="all">全専門職種</option>
-            ${Data.JOB_TYPES.map((j) => `<option value="${esc(j.id)}" ${uiState.ledgerJob === j.id ? 'selected' : ''}>${esc(j.name)}</option>`).join('')}
+            ${ledgerJobList.map((j) => `<option value="${esc(j.id)}" ${uiState.ledgerJob === j.id ? 'selected' : ''}>${esc(j.name)}</option>`).join('')}
           </select>
           <select class="form-select" id="ledger-sort-select" style="max-width:10.5rem;">
             <option value="grade" ${uiState.ledgerSort === 'grade' ? 'selected' : ''}>級・役職順</option>
@@ -1452,57 +1470,171 @@
       const auto = org.automation || {};
       const curYear = state.date.year;
       const reconLocked = Boolean(org.crisisState && org.crisisState.fiscalReconstruction);
+      const market = Models.evaluateRecruitmentMarket ? Models.evaluateRecruitmentMarket(state, org) : null;
+      const enabledJobs = Models.getEnabledJobTypesForOrg ? Models.getEnabledJobTypesForOrg(org) : Data.JOB_TYPES;
+      const plan = Models.ensureRecruitPlan ? Models.ensureRecruitPlan(state, org) : { prLevel: 0, slots: [] };
+      const lastRep = org.lastRecruitReport;
+
+      const slotRowsHtml = market
+        ? market.slotForecasts
+            .map((fc) => {
+              const sl = fc.slot;
+              const exDef = Data.EXAM_MAP[sl.examCategory] || Data.EXAM_CATEGORIES[0];
+              const exLbl = org.tier === 'ministry' ? exDef.shortMinistry : exDef.shortLocal;
+              const statusLbl =
+                fc.status === 'hot'
+                  ? '厳選'
+                  : fc.status === 'shortage'
+                  ? `⚠割れ-${fc.shortfall}`
+                  : fc.status === 'tight'
+                  ? '薄氷'
+                  : '確保';
+              return `
+                <tr>
+                  <td><strong style="color:${fc.jobInfo.color};">${esc(fc.jobInfo.name)}</strong></td>
+                  <td>
+                    <span class="lvl-tag" style="background:#eff6ff; color:${exDef.color};">${esc(exLbl)}</span>
+                    <span class="lvl-tag" style="background:#f1f5f9; color:#334155;">初任${sl.targetGrade}級</span>
+                  </td>
+                  <td>
+                    <div style="display:flex; align-items:center; gap:4px;">
+                      <button type="button" class="btn btn-sm" data-action="adj-recruit-slot" data-slot-id="${esc(sl.id)}" data-delta="-1" ${!canEdit || sl.count <= 0 ? 'disabled' : ''}>-1</button>
+                      <strong style="min-width:2.6rem; text-align:center;">${sl.count}名</strong>
+                      <button type="button" class="btn btn-sm" data-action="adj-recruit-slot" data-slot-id="${esc(sl.id)}" data-delta="1" ${!canEdit ? 'disabled' : ''}>+1</button>
+                    </div>
+                  </td>
+                  <td>
+                    <span class="ratio-pill ${fc.status}">${fc.ratio.toFixed(1)}倍 (${statusLbl})</span>
+                    <span style="font-size:0.76rem; color:#475569; margin-left:4px;">応募${fc.applicants}→見込${fc.expectedHires}名</span>
+                  </td>
+                  <td style="font-size:0.78rem; color:${fc.status === 'shortage' ? '#b91c1c' : '#475569'};">${esc(fc.rivalNote)}</td>
+                  <td>
+                    <button type="button" class="btn btn-sm btn-danger" data-action="remove-recruit-slot" data-slot-id="${esc(sl.id)}" ${!canEdit ? 'disabled' : ''}>✕</button>
+                  </td>
+                </tr>
+              `;
+            })
+            .join('')
+        : '';
+
+      const lastRepHtml = lastRep
+        ? `
+          <div style="margin-top:6px; padding:6px 8px; border-radius:5px; background:${lastRep.totalShortfall > 0 ? '#fef2f2' : '#f0fdf4'}; border:1px solid ${lastRep.totalShortfall > 0 ? '#fca5a5' : '#86efac'}; font-size:0.8rem;">
+            <strong>📋 ${lastRep.year}年度 採用試験結果：</strong>
+            募集 ${lastRep.totalRequested}名 ／ 応募 ${lastRep.totalApplicants}名（平均 <strong>${lastRep.avgRatio.toFixed(1)}倍</strong>）→ 入庁 <strong>${lastRep.totalHired}名</strong>
+            ${lastRep.totalShortfall > 0 ? `<span style="color:#b91c1c; font-weight:800;">（⚠️ 採用定員割れ ${lastRep.totalShortfall}名！）</span>` : '<span style="color:#166534; font-weight:700;">（定員充足）</span>'}
+          </div>
+        `
+        : '';
+
       body = `
         ${reconLocked ? '<div class="notice-banner" style="background:#fef2f2; border-color:#ef4444; color:#991b1b; margin-bottom:8px;"><strong>🚨 財政再生団体指定中：</strong>基金が黒字回復するまで給与水準は95%以下・福利厚生に制限がかかります。</div>' : ''}
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
-          <div style="border:1px solid #cbd5e1; border-radius:6px; padding:9px; background:#fff;">
-            <strong style="font-size:0.92rem;">💴 職員給与水準（基準100%）</strong>
-            <div style="font-size:0.78rem; color:#64748b; margin-top:2px;">高いほど士気・採用優秀度が上がり、人件費率も上昇します。</div>
-            <div style="display:flex; align-items:center; gap:6px; margin-top:7px;">
-              <button class="btn btn-sm" data-action="adj-salary" data-delta="-5" ${!canEdit ? 'disabled' : ''}>-5%</button>
-              <button class="btn btn-sm" data-action="adj-salary" data-delta="-1" ${!canEdit ? 'disabled' : ''}>-1%</button>
-              <strong style="flex:1; text-align:center; font-size:1.14rem; color:#1d4ed8;">${org.hrPolicy.salaryIndex}%</strong>
-              <button class="btn btn-sm" data-action="adj-salary" data-delta="1" ${!canEdit || (reconLocked && org.hrPolicy.salaryIndex >= 95) ? 'disabled' : ''}>+1%</button>
-              <button class="btn btn-sm" data-action="adj-salary" data-delta="5" ${!canEdit || (reconLocked && org.hrPolicy.salaryIndex >= 95) ? 'disabled' : ''}>+5%</button>
+
+        <div class="recruit-market-box">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+            <div>
+              <strong style="font-size:0.95rem;">🌸 来春の新卒採用予定数・職種別募集計画（合計 ${market ? market.totalRequested : org.hrPolicy.annualRecruitCount}名）</strong>
+              <span style="font-size:0.78rem; color:#475569; margin-left:6px;">毎年4月1日に試験倍率・他機関＆民間との競合に応じて入庁</span>
             </div>
-          </div>
-          <div style="border:1px solid #cbd5e1; border-radius:6px; padding:9px; background:#fff;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:4px;">
-              <strong style="font-size:0.92rem;">🌸 来春の新卒採用予定数</strong>
-              <label style="font-size:0.78rem; display:flex; align-items:center; gap:3px; cursor:pointer; color:#1d4ed8;">
+            <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+              <label style="font-size:0.8rem; display:flex; align-items:center; gap:3px; cursor:pointer; color:#1d4ed8; font-weight:700;" title="ON時は4月1日に欠員数に合わせて枠を自動調整します（手動編集すると自動OFF）">
                 <input type="checkbox" data-action="toggle-automation" data-auto-key="autoAnnualRecruit" ${auto.autoAnnualRecruit ? 'checked' : ''} ${!canEdit ? 'disabled' : ''}>自動算定
               </label>
+              <button type="button" class="btn btn-sm" data-action="apply-recommended-recruit" ${!canEdit ? 'disabled' : ''}>✨ 不足から推奨配分</button>
+              <button type="button" class="btn btn-sm" data-action="open-job-config">🧪 専門職の細分化設定</button>
             </div>
-            <div style="font-size:0.78rem; color:#64748b; margin-top:2px;">毎年4月1日に新規採用する正規職員数です。</div>
-            <div style="display:flex; align-items:center; gap:6px; margin-top:7px;">
-              <button class="btn btn-sm" data-action="adj-recruit" data-delta="-5" ${!canEdit || auto.autoAnnualRecruit ? 'disabled' : ''}>-5</button>
-              <button class="btn btn-sm" data-action="adj-recruit" data-delta="-1" ${!canEdit || auto.autoAnnualRecruit ? 'disabled' : ''}>-1</button>
-              <strong style="flex:1; text-align:center; font-size:1.08rem;">${org.hrPolicy.annualRecruitCount}名 ${auto.autoAnnualRecruit ? '(自動)' : ''}</strong>
-              <button class="btn btn-sm" data-action="adj-recruit" data-delta="1" ${!canEdit || auto.autoAnnualRecruit ? 'disabled' : ''}>+1</button>
-              <button class="btn btn-sm" data-action="adj-recruit" data-delta="5" ${!canEdit || auto.autoAnnualRecruit ? 'disabled' : ''}>+5</button>
+          </div>
+
+          ${market ? `
+            <div style="display:grid; grid-template-columns:1.1fr 1.2fr 1.1fr; gap:6px; margin-bottom:7px; font-size:0.82rem;">
+              <div style="background:#fff; border:1px solid #cbd5e1; border-radius:5px; padding:6px 8px;">
+                <div style="color:#64748b; font-size:0.75rem;">🏛️ 機関人気度（志望魅力スコア）</div>
+                <strong style="font-size:1.15rem; color:${market.popularity >= 65 ? '#059669' : market.popularity >= 48 ? '#1d4ed8' : '#dc2626'};">${market.popularity} / 100</strong>
+                <div style="font-size:0.74rem; color:#475569; margin-top:2px;">
+                  給与${market.factors.salaryMod >= 0 ? '+' : ''}${market.factors.salaryMod} / 福利+${market.factors.welfareMod} / 労務${market.factors.worklifeMod >= 0 ? '+' : ''}${market.factors.worklifeMod} / PR+${market.factors.prMod}
+                </div>
+              </div>
+              <div style="background:#fff; border:1px solid #cbd5e1; border-radius:5px; padding:6px 8px;">
+                <div style="color:#64748b; font-size:0.75rem;">📊 予想試験倍率 ＆ 入庁見込</div>
+                <strong style="font-size:1.15rem; color:${market.totalShortfall > 0 ? '#dc2626' : '#1d4ed8'};">${market.avgRatio.toFixed(1)}倍</strong>
+                <span style="font-size:0.8rem; margin-left:4px;">(応募${market.totalApplicants}名 → 見込${market.totalExpectedHires}/${market.totalRequested}名)</span>
+                <div style="font-size:0.74rem; color:${market.totalShortfall > 0 ? '#b91c1c' : '#059669'}; font-weight:700; margin-top:2px;">
+                  ${market.totalShortfall > 0 ? `⚠️ 採用定員割れ見込：${market.totalShortfall}名（他機関・民間流出）` : '🟢 全募集枠の確保見込み（高倍率枠は優秀人材を厳選）'}
+                </div>
+              </div>
+              <div style="background:#fff; border:1px solid #cbd5e1; border-radius:5px; padding:6px 8px;">
+                <div style="color:#64748b; font-size:0.75rem;">📣 採用広報・説明会レベル</div>
+                <div style="display:flex; gap:3px; margin-top:4px;">
+                  <button type="button" class="btn btn-sm ${plan.prLevel === 0 ? 'btn-primary' : ''}" data-action="set-recruit-pr" data-pr="0" ${!canEdit ? 'disabled' : ''}>通常</button>
+                  <button type="button" class="btn btn-sm ${plan.prLevel === 1 ? 'btn-primary' : ''}" data-action="set-recruit-pr" data-pr="1" ${!canEdit ? 'disabled' : ''}>強化(+7)</button>
+                  <button type="button" class="btn btn-sm ${plan.prLevel === 2 ? 'btn-primary' : ''}" data-action="set-recruit-pr" data-pr="2" ${!canEdit ? 'disabled' : ''}>全国PR(+13)</button>
+                </div>
+                <div style="font-size:0.72rem; color:#64748b; margin-top:2px;">広報費: ${esc(Data.formatMoney(market.prMonthlyCost))}/月</div>
+              </div>
             </div>
+          ` : ''}
+
+          <table class="data-table" style="font-size:0.82rem; margin-bottom:7px;">
+            <thead>
+              <tr><th>募集職種</th><th>採用区分・初任級</th><th>募集人数</th><th>予想倍率・応募見込</th><th>市場・競合状況</th><th></th></tr>
+            </thead>
+            <tbody>${slotRowsHtml || '<tr><td colspan="6" style="text-align:center; color:#64748b;">募集枠がありません。下から追加してください。</td></tr>'}</tbody>
+          </table>
+
+          <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center; background:#fff; border:1px dashed #94a3b8; border-radius:5px; padding:5px 7px; font-size:0.82rem;">
+            <strong style="color:#0f172a;">➕ 枠追加:</strong>
+            <select class="form-select" id="new-rslot-job" style="width:12rem; padding:0.2rem 0.4rem; font-size:0.8rem;" ${!canEdit ? 'disabled' : ''}>
+              ${enabledJobs.map((j) => `<option value="${esc(j.id)}">${esc(j.name)}</option>`).join('')}
+            </select>
+            <select class="form-select" id="new-rslot-exam" style="width:10.5rem; padding:0.2rem 0.4rem; font-size:0.8rem;" ${!canEdit ? 'disabled' : ''}>
+              ${Data.EXAM_CATEGORIES.map((e) => `<option value="${esc(e.id)}">${esc(org.tier === 'ministry' ? e.labelMinistry : e.labelLocal)}</option>`).join('')}
+            </select>
+            <select class="form-select" id="new-rslot-grade" style="width:6.8rem; padding:0.2rem 0.4rem; font-size:0.8rem;" ${!canEdit ? 'disabled' : ''}>
+              <option value="1">初任 1級</option>
+              <option value="2" selected>初任 2級</option>
+              <option value="3">初任 3級</option>
+              <option value="4">初任 4級</option>
+            </select>
+            <input type="number" class="form-input" id="new-rslot-count" value="2" min="1" max="30" style="width:4.2rem; padding:0.2rem 0.4rem; font-size:0.8rem;" ${!canEdit ? 'disabled' : ''}>
+            <button type="button" class="btn btn-sm btn-primary" data-action="add-recruit-slot" ${!canEdit ? 'disabled' : ''}>➕ 募集枠を追加</button>
+          </div>
+          ${lastRepHtml}
+        </div>
+
+        <div style="border:1px solid #cbd5e1; border-radius:6px; padding:8px 10px; background:#fff; margin-bottom:9px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <div>
+            <strong style="font-size:0.92rem;">💴 職員給与水準（基準100%）</strong>
+            <div style="font-size:0.78rem; color:#64748b;">高いほど士気・採用人気度・試験倍率が上がり、他機関や民間への流出を防ぎます。</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <button class="btn btn-sm" data-action="adj-salary" data-delta="-5" ${!canEdit ? 'disabled' : ''}>-5%</button>
+            <button class="btn btn-sm" data-action="adj-salary" data-delta="-1" ${!canEdit ? 'disabled' : ''}>-1%</button>
+            <strong style="min-width:3.8rem; text-align:center; font-size:1.12rem; color:#1d4ed8;">${org.hrPolicy.salaryIndex}%</strong>
+            <button class="btn btn-sm" data-action="adj-salary" data-delta="1" ${!canEdit || (reconLocked && org.hrPolicy.salaryIndex >= 95) ? 'disabled' : ''}>+1%</button>
+            <button class="btn btn-sm" data-action="adj-salary" data-delta="5" ${!canEdit || (reconLocked && org.hrPolicy.salaryIndex >= 95) ? 'disabled' : ''}>+5%</button>
           </div>
         </div>
 
-        <strong style="font-size:0.95rem; display:block; margin-bottom:5px;">🏥 福利厚生・職場環境・庁内DX制度</strong>
+        <strong style="font-size:0.94rem; display:block; margin-bottom:5px;">🏥 福利厚生・職場環境・庁内DX制度（採用人気度・定着率に直結）</strong>
         ${Data.WELFARE_POLICIES.map((p) => {
           const unlocked = curYear >= p.minYear;
           const isOn = Boolean(org.hrPolicy.welfare[p.id]) && unlocked;
           return `
-            <div style="border:1px solid ${isOn ? '#3b82f6' : '#cbd5e1'}; background:${isOn ? '#f8fbff' : unlocked ? '#fff' : '#f1f5f9'}; border-radius:5px; padding:6px 9px; display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:5px; font-size:0.88rem;">
-              <div><strong>${esc(p.name)}</strong><div style="font-size:0.84rem; color:#475569;">${unlocked ? esc(p.desc) : `🔒 ${p.minYear}年以降解禁`}</div></div>
+            <div style="border:1px solid ${isOn ? '#3b82f6' : '#cbd5e1'}; background:${isOn ? '#f8fbff' : unlocked ? '#fff' : '#f1f5f9'}; border-radius:5px; padding:5px 9px; display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px; font-size:0.86rem;">
+              <div><strong>${esc(p.name)}</strong><div style="font-size:0.8rem; color:#475569;">${unlocked ? esc(p.desc) : `🔒 ${p.minYear}年以降解禁`}</div></div>
               <button class="btn btn-sm ${isOn ? 'btn-primary' : ''}" data-action="toggle-welfare" data-welfare-id="${esc(p.id)}" ${!canEdit || !unlocked ? 'disabled' : ''}>${isOn ? '✓ 導入中' : '導入'}</button>
             </div>
           `;
         }).join('')}
       `;
     } else {
+      const enabledJobs = Models.getEnabledJobTypesForOrg ? Models.getEnabledJobTypesForOrg(org) : Data.JOB_TYPES;
       body = `
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
           <div class="form-group">
-            <label class="form-label">採用する専門職種（経験者・有資格枠）</label>
+            <label class="form-label">採用する専門職種（この機関で有効な職種）</label>
             <select class="form-select" id="rec-job-select">
-              ${Data.JOB_TYPES.map((j) => `<option value="${esc(j.id)}">${esc(j.name)}</option>`).join('')}
+              ${enabledJobs.map((j) => `<option value="${esc(j.id)}">${esc(j.name)}</option>`).join('')}
             </select>
           </div>
           <div class="form-group">
@@ -1523,9 +1655,9 @@
         <div style="display:flex; gap:5px; flex-wrap:wrap;">
           <button class="btn btn-sm ${sub === 'board' ? 'btn-primary' : ''}" data-action="set-hr-sub" data-sub="board">🔀 異動ボード</button>
           <button class="btn btn-sm ${sub === 'ledger' ? 'btn-primary' : ''}" data-action="set-hr-sub" data-sub="ledger">📋 職員名簿 (${org.staff.length.toLocaleString()}名)</button>
-          <button class="btn btn-sm ${sub === 'policy' ? 'btn-primary' : ''}" data-action="set-hr-sub" data-sub="policy">💴 採用・給与・福利厚生</button>
+          <button class="btn btn-sm ${sub === 'policy' ? 'btn-primary' : ''}" data-action="set-hr-sub" data-sub="policy">🌸 採用試験・給与・福利厚生</button>
           <button class="btn btn-sm ${sub === 'fiscal' ? 'btn-primary' : ''}" data-action="set-hr-sub" data-sub="fiscal">🕒 会計年度任用 (${(org.fiscalStaff || []).length}名)</button>
-          <button class="btn btn-sm ${sub === 'recruit' ? 'btn-primary' : ''}" data-action="set-hr-sub" data-sub="recruit">🎓 経験者中途採用</button>
+          <button class="btn btn-sm ${sub === 'recruit' ? 'btn-primary' : ''}" data-action="set-hr-sub" data-sub="recruit">🎓 臨時中途採用</button>
         </div>
         <button class="btn btn-sm" data-action="auto-reshuffle-all" ${!canEdit ? 'disabled' : ''}>🔄 全庁適材リバランス</button>
       </div>
@@ -1539,7 +1671,7 @@
     if (!st) return '<div style="padding:16px; color:#64748b;">該当する職員は退職または別機関所属です。</div>';
 
     const pos = Models.getPositionById(org, st.positionId) || { name: '職員', grade: 1 };
-    const jt = Data.JOB_TYPE_MAP[st.jobType];
+    const jt = Data.getJobTypeInfo ? Data.getJobTypeInfo(st.jobType, org) : Data.JOB_TYPE_MAP[st.jobType] || Data.JOB_TYPE_MAP.admin;
     const ex = Data.EXAM_MAP[st.examCategory || 'upper'];
     const exFull = org.tier === 'ministry' ? ex.labelMinistry : ex.labelLocal;
     const addrInfo = Data.OFFICE_ADDRESSES[org.tier] || Data.OFFICE_ADDRESSES.municipality;
@@ -1642,6 +1774,120 @@
   // ====== [8] 職制エディタ・自動化設定・アーカイブ・用語ガイド・保存・新規開始 ======
   function renderPositionsWindowBody(state, org) {
     const canEdit = !org.aiControlled;
+    const sub = uiState.posSubTab || 'positions';
+    const enabledJobs = Models.ensureOrgJobConfig ? Models.ensureOrgJobConfig(org) : ['admin'];
+
+    const subTabsHtml = `
+      <div class="sub-tabs" style="justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <div style="display:flex; gap:5px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm ${sub === 'positions' ? 'btn-primary' : ''}" data-action="set-pos-sub" data-sub="positions">🎖️ 職位・職名（1〜10級）</button>
+          <button type="button" class="btn btn-sm ${sub === 'jobs' ? 'btn-primary' : ''}" data-action="set-pos-sub" data-sub="jobs">🧪 専門職の細分化・有無（${enabledJobs.length}職種）</button>
+        </div>
+        <button type="button" class="btn btn-sm" data-action="open-hr-policy">🌸 採用試験・募集計画へ →</button>
+      </div>
+    `;
+
+    if (sub === 'jobs') {
+      const jobCounts = {};
+      org.staff.forEach((s) => {
+        jobCounts[s.jobType] = (jobCounts[s.jobType] || 0) + 1;
+      });
+      const adminCnt = jobCounts.admin || 0;
+      const adminPct = org.staff.length > 0 ? Math.round((adminCnt / org.staff.length) * 100) : 0;
+
+      const familyCardsHtml = (Data.JOB_TYPE_FAMILIES || [])
+        .map((fam) => {
+          const mode = Models.getFamilyModeForOrg ? Models.getFamilyModeForOrg(org, fam.id) : 'combined';
+          const items = fam.granularIds.length === 1 && fam.granularIds[0] === fam.combinedId
+            ? [fam.combinedId]
+            : [fam.combinedId].concat(fam.granularIds);
+          const itemChips = items
+            .map((jId) => {
+              const jInfo = Data.getJobTypeInfo(jId, org);
+              if (!jInfo) return '';
+              const isOn = enabledJobs.indexOf(jId) !== -1;
+              const cnt = jobCounts[jId] || 0;
+              return `
+                <button type="button" class="btn btn-sm ${isOn ? 'btn-primary' : ''}"
+                  style="font-size:0.78rem; padding:3px 7px; ${isOn ? `background:${jInfo.color}; border-color:${jInfo.color};` : ''}"
+                  data-action="toggle-org-job" data-job-id="${esc(jId)}" ${!canEdit ? 'disabled' : ''}
+                  title="${esc(jInfo.desc || '')}（市場競争度 ${jInfo.marketScarcity}x）">
+                  ${isOn ? '✓ ' : '＋ '}${esc(jInfo.name)} (${cnt}名)
+                </button>
+              `;
+            })
+            .join('');
+
+          return `
+            <div style="border:1px solid #cbd5e1; border-radius:6px; padding:8px 10px; background:#fff; margin-bottom:7px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:5px;">
+                <div>
+                  <strong style="font-size:0.9rem;">${esc(fam.label)}</strong>
+                  <span style="font-size:0.76rem; color:#64748b; margin-left:5px;">${esc(fam.note)}</span>
+                </div>
+                <div style="display:flex; gap:3px;">
+                  ${fam.granularIds.length > 1 ? `<button type="button" class="btn btn-sm ${mode === 'granular' ? 'btn-primary' : ''}" data-action="set-job-family-mode" data-family-id="${esc(fam.id)}" data-mode="granular" ${!canEdit ? 'disabled' : ''}>細分化</button>` : ''}
+                  <button type="button" class="btn btn-sm ${mode === 'combined' || (fam.granularIds.length === 1 && mode === 'granular') ? 'btn-primary' : ''}" data-action="set-job-family-mode" data-family-id="${esc(fam.id)}" data-mode="combined" ${!canEdit ? 'disabled' : ''}>${fam.granularIds.length === 1 ? '設置する' : '統合職'}</button>
+                  <button type="button" class="btn btn-sm ${mode === 'none' ? 'btn-primary' : ''}" data-action="set-job-family-mode" data-family-id="${esc(fam.id)}" data-mode="none" ${!canEdit ? 'disabled' : ''}>設置なし</button>
+                </div>
+              </div>
+              <div style="display:flex; gap:4px; flex-wrap:wrap;">${itemChips}</div>
+            </div>
+          `;
+        })
+        .join('');
+
+      const customJobsHtml =
+        (org.customJobTypes || []).length > 0
+          ? `
+            <div style="margin-top:6px; display:flex; gap:5px; flex-wrap:wrap;">
+              ${org.customJobTypes
+                .map((cj) => {
+                  const isOn = enabledJobs.indexOf(cj.id) !== -1;
+                  return `
+                    <span class="mini-pill" style="background:#f0f9ff; border:1px solid #7dd3fc; color:#0369a1; display:inline-flex; align-items:center; gap:4px;">
+                      <strong>${esc(cj.name)}</strong> (${jobCounts[cj.id] || 0}名)
+                      <button type="button" class="btn btn-sm" style="padding:0 4px; font-size:0.72rem;" data-action="toggle-org-job" data-job-id="${esc(cj.id)}" ${!canEdit ? 'disabled' : ''}>${isOn ? 'ON' : 'OFF'}</button>
+                      <button type="button" class="btn btn-sm btn-danger" style="padding:0 4px; font-size:0.72rem;" data-action="delete-custom-job" data-job-id="${esc(cj.id)}" ${!canEdit ? 'disabled' : ''}>✕</button>
+                    </span>
+                  `;
+                })
+                .join('')}
+            </div>
+          `
+          : '';
+
+      return `
+        ${subTabsHtml}
+        <div class="notice-banner" style="background:#eff6ff; border-color:#93c5fd; color:#1e3a8a; margin-bottom:8px; font-size:0.82rem;">
+          <strong>🏛️ ${esc(org.name)} の専門職体系（機関別カスタマイズ）：</strong>
+          現在 <strong>一般行政職 ${adminCnt}名（${adminPct}%）</strong> ／ 専門職 ${org.staff.length - adminCnt}名（${100 - adminPct}%）。
+          省庁・県・市・公社ごとに専門職を<strong>細分化・統合・廃止（一般行政職で代替）</strong>できます。有効にした職種が採用試験の募集枠に現れます。
+        </div>
+        ${familyCardsHtml}
+        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:8px 10px; margin-top:8px;">
+          <strong style="font-size:0.88rem; display:block; margin-bottom:5px;">✨ この機関独自の専門職区分を新設（例：消防職・学芸員・航空管制官・労働基準監督官）</strong>
+          <div style="display:grid; grid-template-columns:1.8fr 1.2fr 1.2fr auto; gap:5px; align-items:end;">
+            <div><label class="form-label">独自専門職名</label><input type="text" class="form-input" id="new-cjob-name" placeholder="例: 消防・救急職、学芸員"></div>
+            <div>
+              <label class="form-label">ベース系統</label>
+              <select class="form-select" id="new-cjob-group">
+                ${Data.JOB_TYPES.filter((j) => j.id !== 'admin').map((j) => `<option value="${esc(j.id)}">${esc(j.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="form-label">主担当分野</label>
+              <select class="form-select" id="new-cjob-domain">
+                ${Data.DOMAINS.map((d) => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}
+              </select>
+            </div>
+            <button type="button" class="btn btn-primary" data-action="add-custom-job" ${!canEdit ? 'disabled' : ''}>＋ 新設</button>
+          </div>
+          ${customJobsHtml}
+        </div>
+      `;
+    }
+
     const holderCounts = {};
     org.staff.forEach((s) => {
       holderCounts[s.positionId] = (holderCounts[s.positionId] || 0) + 1;
@@ -1672,6 +1918,7 @@
       .join('');
 
     return `
+      ${subTabsHtml}
       <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; padding:8px 10px; margin-bottom:10px;">
         <strong style="font-size:0.92rem; color:#1e40af; display:block; margin-bottom:5px;">✨ 独自職名の新規創設（5級以上＝局・部・課ポスト ／ 4級以下＝係・班ポスト）</strong>
         <div style="display:grid; grid-template-columns:2fr 1fr 1.3fr 1fr auto; gap:5px; align-items:end;">

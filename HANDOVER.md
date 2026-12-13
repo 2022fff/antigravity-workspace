@@ -3,11 +3,24 @@
 最終更新日: 2026-12-12
 
 ## 現在のステータス
-- **役所組織運営ゲーム『庁舎の系譜』v1.2.0** を実装・公開（`v1.1.0` に加え、ホイール＆端自動スクロール対応カスタムD&D・改編前後対照比較画面・管理職の可視化＆役割強化・放置時の全庁定員割れ/残務/赤字スパイラル根本修正の4項目を反映）。
-- 常設回帰テスト `tests/run_all.js`（全9セクション・67項目）に **全項目合格（0 failures）** し、`origin/main` へプッシュ済み。
-- ※ `src/launcher/Program.cs` にセキュリティ＆安定化修正（パストラバーサル厳密化・20MB制限・アトミック保存・65秒ハートビート）を反映済みのため、Windows実機で **`src/launcher/build-exe.bat`** を1回実行すると `src/gov-org-sim/庁舎の系譜.exe` にも最新版ランチャーが反映されます（Web本体は既存 `.exe` からも即座に `v1.2.0` で動作します）。
+- **役所組織運営ゲーム『庁舎の系譜』v1.3.0** を実装・公開（`v1.2.0` に加え、福祉名称是正・改編前後シームレス対照D&D編集・連続追加区分保持・中間管理課の職種適性修正・一般行政職比率適正化・機関別専門職細分化カスタマイズ・職種/級指定＆試験倍率/人気度/競合定員割れ付き採用試験システムの7項目を反映）。
+- 常設回帰テスト `tests/run_all.js`（全10セクション・80項目）に **全項目合格（0 failures）** し、`origin/main` へプッシュ済み。
+- ※ `src/launcher/Program.cs` にセキュリティ＆安定化修正（パストラバーサル厳密化・20MB制限・アトミック保存・65秒ハートビート）を反映済みのため、Windows実機で **`src/launcher/build-exe.bat`** を1回実行すると `src/gov-org-sim/庁舎の系譜.exe` にも最新版ランチャーが反映されます（Web本体は既存 `.exe` からも即座に `v1.3.0` で動作します）。
 
 ## 完了したこと（関連ファイルパス付き）
+- **v1.3.0 改善（ユーザー要望7件への対応）**:
+  - `src/gov-org-sim/js/data.js`・`src/gov-org-sim/js/jurisdiction.js`
+    - 福祉分野（`elder_welfare`）を **`社会福祉・生活支援`（略称：`社会福祉`・アイコン `🤝`）** へ改称し、生活保護・母子/生活困窮・障害・介護を包含
+    - 細分化専門職カタログ（`SPECIALIST_JOB_CATALOG`：`tax_spec` / `legal_spec` / `civil_eng` / `arch_eng` / `agri_eng` / `env_eng` / `health_nurse` / `doctor_vet` / `social_worker` / `childcare_psych` / `it`）と機関階層別プリセット（`DEFAULT_ORG_JOB_PRESETS`）を追加
+  - `src/gov-org-sim/js/models-recruit.js`（新規）・`src/gov-org-sim/js/simulation.js`・`src/gov-org-sim/js/ui.js`・`src/gov-org-sim/js/charts.js`
+    - 機関別専門職体系カスタマイズ（系統ごとの細分化/統合/設置なし切替・個別ON/OFF・独自専門職新設）を実装（`🎖️ 職制` → **`🧪 専門職の細分化・有無`** タブ）
+    - **採用試験・募集計画・採用市場エンジン** を実装（職種×採用区分×初任1〜4級の枠編集、給与・福利・残業・広報PR・他機関＆民間企業との競合による **機関人気度・予想試験倍率・高倍率厳選ボーナス・1.0倍未満の採用定員割れ**、4月1日入庁反映＆結果レポート）
+  - `src/gov-org-sim/js/models.js`
+    - 初期職員の職種比率を **一般行政職 約62〜75% 主体** へ適正化
+    - 所掌未選択の中間管理部署でも傘下係・部署名・親部局名から有効所掌を自動推定する `getEffectiveUnitDomains`・`getJobDomainMatchLevel` を導入し、税務課へ土木職が入る等の畑違い配置を −95 点ペナルティで根絶
+  - `src/gov-org-sim/js/ui-org-editor.js`・`src/gov-org-sim/js/models-reorg.js`・`src/gov-org-sim/js/ui-reorg.js`・`src/gov-org-sim/js/main.js`
+    - 組織構造エディタの標準画面を **改編前（左） ⇄ 改編後（右） シームレス対照D&D編集ワークベンチ** へ統合（右側予想図でのホイール＆端自動スクロールD&D、新設予定部署の0Pt設置先変更、`➕`設置先選択・`🗑️`廃止・`↩️`取消、**⚡ クイック連続新設バー**）
+    - 連続追加時に選んだ区分（例：`課`）と定員を `lastCreateUnitType` / `lastCreateQuota` に保持し、毎回「係」へ戻る問題を解消
 - **v1.2.0 改善（ユーザー要望4件への対応）**:
   - `src/gov-org-sim/js/main.js`・`src/gov-org-sim/js/ui-org-editor.js`・`src/gov-org-sim/css/style.css`
     - 組織構造エディタのドラッグ＆ドロップをHTML5 `draggable` から **カスタムPointer/Mouse D&D** へ刷新し、**ドラッグ中のマウスホイールスクロール**・**上下端 `requestAnimationFrame` 自動スクロール**・操作プレビュー付きゴーストカード・`Esc`中断に対応

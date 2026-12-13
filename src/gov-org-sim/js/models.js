@@ -376,7 +376,9 @@
   function generateStaff(state, org, opts) {
     opts = opts || {};
     const year = state.date.year;
-    const jobType = opts.jobType || pick(Data.JOB_TYPES).id;
+    const jobType = opts.jobType || 'admin';
+    const jobInfo = Data.getJobTypeInfo ? Data.getJobTypeInfo(jobType, org) : Data.JOB_TYPE_MAP[jobType] || Data.JOB_TYPE_MAP.admin;
+    const baseGroup = Data.getJobBaseGroup ? Data.getJobBaseGroup(jobType, org) : jobType;
     const isNewGrad = Boolean(opts.isNewGrad);
     const qualityBonus = opts.qualityBonus || 0;
 
@@ -400,7 +402,7 @@
     // 採用区分に整合した学歴を選択
     const schoolTierKey = examCategory === 'lower' ? 'lower' : examCategory === 'middle' ? 'middle' : 'upper';
     const schoolPool =
-      (Data.SCHOOLS_BY_EXAM[schoolTierKey] && Data.SCHOOLS_BY_EXAM[schoolTierKey][jobType]) ||
+      (Data.SCHOOLS_BY_EXAM[schoolTierKey] && Data.SCHOOLS_BY_EXAM[schoolTierKey][baseGroup]) ||
       Data.SCHOOLS_BY_EXAM.upper.admin;
     const education = pick(schoolPool);
     const isGradSchool = education.indexOf('大学院') !== -1;
@@ -447,9 +449,12 @@
       ? getPositionById(org, opts.positionId)
       : findDefaultPositionForGrade(org, targetGrade, opts.roleType || 'general');
 
-    // 得意分野
-    const matchingDomains = Data.DOMAINS.filter((d) => d.jobTypes.indexOf(jobType) !== -1);
-    const otherDomains = Data.DOMAINS.filter((d) => d.jobTypes.indexOf(jobType) === -1);
+    // 得意分野（細分化職種の対象分野を最優先）
+    const matchingDomains =
+      jobInfo && Array.isArray(jobInfo.domains) && jobInfo.domains.length > 0
+        ? Data.DOMAINS.filter((d) => jobInfo.domains.indexOf(d.id) !== -1)
+        : Data.DOMAINS.filter((d) => d.jobTypes.indexOf(baseGroup) !== -1);
+    const otherDomains = Data.DOMAINS.filter((d) => matchingDomains.indexOf(d) === -1);
     const specialties = [(matchingDomains.length > 0 ? pick(matchingDomains) : pick(Data.DOMAINS)).id];
     if (Math.random() < 0.6) {
       const pool = Math.random() < 0.7 && matchingDomains.length > 1 ? matchingDomains : otherDomains;
@@ -458,10 +463,10 @@
     }
 
     // 資格
-    const candidateQuals = Data.QUALIFICATIONS.filter((q) => q.jobTypes.indexOf(jobType) !== -1);
+    const candidateQuals = Data.QUALIFICATIONS.filter((q) => q.jobTypes.indexOf(baseGroup) !== -1);
     const qualifications = [];
     const qualChance =
-      (jobType === 'medical' || jobType === 'welfare' || jobType === 'civil' ? 0.72 : 0.40) +
+      (baseGroup === 'medical' || baseGroup === 'welfare' || baseGroup === 'civil' ? 0.72 : 0.40) +
       (examCategory === 'experienced' ? 0.22 : 0);
     if (candidateQuals.length > 0 && Math.random() < qualChance) {
       qualifications.push(pick(candidateQuals).id);
@@ -497,7 +502,7 @@
 
     const careerLog = [];
     if (!isNewGrad && joinYear < year) {
-      careerLog.push({ dateStr: `${joinYear}年4月`, text: `${org.name}入庁（${examLabel}・${Data.JOB_TYPE_MAP[jobType].name}）` });
+      careerLog.push({ dateStr: `${joinYear}年4月`, text: `${org.name}入庁（${examLabel}・${jobInfo.name}）` });
     }
     careerLog.push({
       dateStr: `${year}年${state.date.month}月`,
@@ -774,45 +779,83 @@
     expandedTree.name = org.name;
     org.rootUnitId = buildInitialUnits(state, org, expandedTree, null);
 
-    // 厳格な階層別ポスト配置！（本庁・局・部・課・所に管理職3名ずつ、末端係は定員4〜7名を100%充実配置）
+    // 機関別の専門職体系を初期化（国・県・市・公社ごとに細分化・有無を最適化）
+    if (GovSim.Models && GovSim.Models.ensureOrgJobConfig) {
+      GovSim.Models.ensureOrgJobConfig(org);
+    } else {
+      org.enabledJobTypes = ((Data.DEFAULT_ORG_JOB_PRESETS && Data.DEFAULT_ORG_JOB_PRESETS[org.tier]) || ['admin', 'finance', 'civil', 'medical', 'welfare', 'it']).slice();
+      org.customJobTypes = [];
+    }
+
+    const pickSpecJob = (domId, uName) =>
+      GovSim.Models && GovSim.Models.pickEnabledJobForDomain ? GovSim.Models.pickEnabledJobForDomain(org, domId, uName) : 'admin';
+
+    // 厳格な階層別ポスト配置！（一般行政職約65〜72%・専門職約28〜35%のリアル構成、管理職3名・末端係4〜7名）
+    const SPECIALIST_HEAVY_DOMAINS = {
+      infra_urban: 0.62,
+      env_sanitation: 0.55,
+      health_infect: 0.64,
+      medical_hosp: 0.62,
+      elder_welfare: 0.55,
+      child_edu: 0.48,
+      agri_region: 0.52,
+      digital_dx: 0.65
+    };
+    const LIGHT_SPEC_DOMAINS = {
+      tax_rev: 0.24,
+      budget_fin: 0.22,
+      legal_audit: 0.25,
+      disaster: 0.22
+    };
+
     org.units.forEach((u) => {
       const roleLvl = getUnitRoleLevel(org, u);
+      const effDoms = getEffectiveUnitDomains(org, u);
+      const primaryEffDom = effDoms[0] || 'civil_reg';
+      const isTechBranch = effDoms.some((d) => SPECIALIST_HEAVY_DOMAINS[d]);
+
       if (roleLvl === 'top') {
-        // 事務次官 / 副知事・副市長・技監 3名（9〜10級）
+        // 事務次官 / 副知事・副市長・技監 3名（一般行政2名＋技術系筆頭1名）
+        const topSpec = pickSpecJob('infra_urban', '技監');
         org.staff.push(generateStaff(state, org, { jobType: 'admin', examCategory: 'upper', unitId: u.id, age: randInt(55, 60), grade: 10, roleType: 'line_manager' }));
-        org.staff.push(generateStaff(state, org, { jobType: 'civil', examCategory: 'upper', unitId: u.id, age: randInt(54, 59), grade: 10, roleType: 'line_manager' }));
-        org.staff.push(generateStaff(state, org, { jobType: 'finance', examCategory: 'upper', unitId: u.id, age: randInt(52, 57), grade: 9, roleType: 'specialist' }));
+        org.staff.push(generateStaff(state, org, { jobType: 'admin', examCategory: 'upper', unitId: u.id, age: randInt(53, 58), grade: 10, roleType: 'line_manager' }));
+        org.staff.push(generateStaff(state, org, { jobType: topSpec !== 'admin' ? topSpec : 'admin', examCategory: 'upper', unitId: u.id, age: randInt(52, 57), grade: 9, roleType: 'specialist' }));
       } else if (roleLvl === 'bureau') {
-        // 官房長・局長 ＋ 審議官・次長 ＋ 参事官（3名）
+        // 官房長・局長 ＋ 審議官・次長 ＋ 参事官（基本は一般行政、専門局のみ専門職1名）
         const g1 = org.tier === 'ministry' ? 10 : 9;
         const g2 = org.tier === 'ministry' ? 9 : 8;
         const g3 = org.tier === 'ministry' ? 8 : 7;
+        const specSlot = isTechBranch ? pickSpecJob(primaryEffDom, u.name) : 'admin';
         org.staff.push(generateStaff(state, org, { jobType: 'admin', examCategory: 'upper', unitId: u.id, age: randInt(52, 58), grade: g1, roleType: 'line_manager' }));
-        org.staff.push(generateStaff(state, org, { jobType: 'finance', examCategory: 'upper', unitId: u.id, age: randInt(49, 55), grade: g2, roleType: 'line_manager' }));
+        org.staff.push(generateStaff(state, org, { jobType: specSlot, examCategory: 'upper', unitId: u.id, age: randInt(49, 55), grade: g2, roleType: 'line_manager' }));
         org.staff.push(generateStaff(state, org, { jobType: 'admin', examCategory: 'upper', unitId: u.id, age: randInt(46, 53), grade: g3, roleType: 'specialist' }));
       } else if (roleLvl === 'dept') {
-        // 部長（9級）＋ 部次長・参事（8級）＋ 副参事・調整官（7級）
+        // 部長（9級）＋ 部次長・参事（8級）＋ 副参事（7級）：一般行政2名＋専門部局なら該当専門職1名
+        const specSlot = isTechBranch ? pickSpecJob(primaryEffDom, u.name) : 'admin';
         org.staff.push(generateStaff(state, org, { jobType: 'admin', examCategory: 'upper', unitId: u.id, age: randInt(50, 57), grade: 9, roleType: 'line_manager' }));
-        org.staff.push(generateStaff(state, org, { jobType: 'admin', unitId: u.id, age: randInt(47, 54), grade: 8, roleType: 'line_manager' }));
-        org.staff.push(generateStaff(state, org, { jobType: 'finance', unitId: u.id, age: randInt(44, 51), grade: 7, roleType: 'specialist' }));
+        org.staff.push(generateStaff(state, org, { jobType: specSlot, unitId: u.id, age: randInt(47, 54), grade: 8, roleType: 'line_manager' }));
+        org.staff.push(generateStaff(state, org, { jobType: 'admin', unitId: u.id, age: randInt(44, 51), grade: 7, roleType: 'specialist' }));
       } else if (roleLvl === 'division') {
-        // 課長・室長・所長（7〜8級）1名 ＋ 課長補佐（6級）1名 ＋ 主幹・企画調整官（5級）1名
+        // 課長・室長・所長（7〜8級）＋ 課長補佐（6級）＋ 主幹（5級）：専門課は該当専門職1名＋一般行政2名、事務系課は一般行政主体
         const divHeadGrade = u.unitType === '課' || /所|事務所/.test(u.unitType) ? (org.tier === 'ministry' ? 8 : 7) : (org.tier === 'ministry' ? 7 : 6);
-        const deputyGrade = org.tier === 'ministry' ? 6 : 6;
+        const deputyGrade = 6;
         const staffMgrGrade = 5;
-        const childSecs = getChildrenUnits(org, u.id);
-        const sampleDomId = (childSecs[0] && childSecs[0].domains && childSecs[0].domains[0]) || 'civil_reg';
-        const sampleDom = Data.DOMAIN_MAP[sampleDomId] || Data.DOMAINS[0];
-        org.staff.push(generateStaff(state, org, { jobType: sampleDom.jobTypes[0], examCategory: 'upper', unitId: u.id, age: randInt(45, 54), grade: divHeadGrade, roleType: 'line_manager' }));
-        org.staff.push(generateStaff(state, org, { jobType: sampleDom.jobTypes[0], unitId: u.id, age: randInt(39, 48), grade: deputyGrade, roleType: 'line_manager' }));
-        org.staff.push(generateStaff(state, org, { jobType: sampleDom.jobTypes[0] || 'admin', unitId: u.id, age: randInt(36, 44), grade: staffMgrGrade, roleType: 'specialist' }));
+        const specCandidate = isTechBranch ? pickSpecJob(primaryEffDom, u.name) : 'admin';
+        const isPureSpecOffice = /保健所|土木事務所|病院|衛生/.test(u.name);
+        org.staff.push(generateStaff(state, org, { jobType: isPureSpecOffice ? specCandidate : 'admin', examCategory: 'upper', unitId: u.id, age: randInt(45, 54), grade: divHeadGrade, roleType: 'line_manager' }));
+        org.staff.push(generateStaff(state, org, { jobType: isTechBranch && !isPureSpecOffice ? specCandidate : 'admin', unitId: u.id, age: randInt(39, 48), grade: deputyGrade, roleType: 'line_manager' }));
+        org.staff.push(generateStaff(state, org, { jobType: 'admin', unitId: u.id, age: randInt(36, 44), grade: staffMgrGrade, roleType: 'specialist' }));
       } else {
-        // 末端の係・班：必ず「係長（4級）1名 ＋ 主査/主任（3〜4級）1名 ＋ 係員（1〜2級）2〜5名」のみ！管理職（5級以上）は絶対に配置しない！
+        // 末端の係・班：係長（4級）1名 ＋ 主査/主任（3〜4級）1名 ＋ 係員（1〜2級）2〜5名
         const primaryDomainId = (u.domains && u.domains[0]) || 'civil_reg';
-        const domDef = Data.DOMAIN_MAP[primaryDomainId] || Data.DOMAINS[0];
         const count = clamp(u.quota || 5, 4, 7);
+        const specRatio = SPECIALIST_HEAVY_DOMAINS[primaryDomainId] || LIGHT_SPEC_DOMAINS[primaryDomainId] || 0;
+        const specJobId = specRatio > 0 ? pickSpecJob(primaryDomainId, u.name) : 'admin';
+        const specHeadTarget = specJobId !== 'admin' ? Math.round(count * specRatio) : 0;
+
         for (let c = 0; c < count; c++) {
-          const prefJob = c === count - 1 && Math.random() < 0.25 ? 'admin' : pick(domDef.jobTypes);
+          // 専門職枠の人数分だけ専門職を配属し、残りは一般行政職（事務・調整担当）とする
+          const prefJob = c < specHeadTarget ? specJobId : 'admin';
           let gradeOpt;
           let roleOpt = 'general';
           let ageOpt;
@@ -855,6 +898,7 @@
     }).length;
     org.demandScale = Math.round((sectionStaffCount / 49) * 100) / 100;
     org.hrPolicy.annualRecruitCount = Math.max(4, Math.round(org.staff.length * 0.036));
+    if (GovSim.Models && GovSim.Models.ensureRecruitPlan) GovSim.Models.ensureRecruitPlan(state, org);
 
     // 公会計における人件費比率が初期時点で歳入の約17.5%になるようスケーリング係数を算出
     let rawSalaryUnits = 0;
@@ -1458,6 +1502,85 @@
     return grade <= 4;
   }
 
+  // 部署名からの所掌分野推定（所掌未選択で新設された中間管理課でも税務課に土木職が入るのを防止！）
+  function inferDomainsFromName(nameStr) {
+    const s = String(nameStr || '');
+    if (!s) return [];
+    const rules = [
+      { re: /税|徴収|課税|収納|資産評価|納税/, doms: ['tax_rev'] },
+      { re: /財政|予算|管財|出納|会計|行革|財産/, doms: ['budget_fin'] },
+      { re: /庶務|契約|入札|用度|総務|秘書|行政管理/, doms: ['general_affairs', 'hr_labor'] },
+      { re: /人事|職員|労務|給与|研修|厚生/, doms: ['hr_labor'] },
+      { re: /法務|法制|例規|監査|議会|選挙|コンプラ|文書/, doms: ['legal_audit'] },
+      { re: /戸籍|住民|市民課|窓口|パスポート|マイナンバー/, doms: ['civil_reg'] },
+      { re: /防災|危機|消防|減災|避難/, doms: ['disaster'] },
+      { re: /土木|建設|道路|河川|橋梁|都市|建築|住宅|水道|下水|街路|営繕|公園/, doms: ['infra_urban'] },
+      { re: /環境|清掃|廃棄|ごみ|公害|脱炭素|リサイクル/, doms: ['env_sanitation'] },
+      { re: /保健|衛生|感染|食品|予防接種|健康/, doms: ['health_infect'] },
+      { re: /医療|病院|診療|救急|国保|看護/, doms: ['medical_hosp'] },
+      { re: /福祉|生活保護|介護|高齢|障害|援護|包括/, doms: ['elder_welfare'] },
+      { re: /児童|保育|子育|こども|教育|学校|学童|青少/, doms: ['child_edu'] },
+      { re: /商工|産業|観光|労働|経済|企業|商業/, doms: ['industry_tour'] },
+      { re: /農|林|水産|漁|農業|過疎|移住/, doms: ['agri_region'] },
+      { re: /広報|広聴|協働|国際|男女/, doms: ['pr_citizen'] },
+      { re: /情報|デジタル|DX|電算|システム|クラウド|セキュリティ/, doms: ['digital_dx'] }
+    ];
+    const out = [];
+    for (let i = 0; i < rules.length; i++) {
+      if (rules[i].re.test(s)) {
+        rules[i].doms.forEach((d) => {
+          if (out.indexOf(d) === -1) out.push(d);
+        });
+      }
+    }
+    return out;
+  }
+
+  // 中間管理部署（所掌未選択）でも傘下係の所掌・部署名・親部局名から有効な所掌分野を自動導出
+  function getEffectiveUnitDomains(org, unit) {
+    if (!unit) return [];
+    if (unit.domains && unit.domains.length > 0) return unit.domains.slice();
+    const domSet = {};
+    const desc = getDescendantUnitIds(org, unit.id);
+    for (let i = 0; i < desc.length; i++) {
+      const cu = getUnitById(org, desc[i]);
+      if (!cu || !cu.domains) continue;
+      for (let j = 0; j < cu.domains.length; j++) domSet[cu.domains[j]] = true;
+    }
+    const fromChildren = Object.keys(domSet);
+    if (fromChildren.length > 0) return fromChildren;
+
+    const fromSelfName = inferDomainsFromName(unit.name);
+    if (fromSelfName.length > 0) return fromSelfName;
+
+    if (unit.parentId) {
+      const parent = getUnitById(org, unit.parentId);
+      if (parent && parent.parentId !== null) {
+        const fromParent = inferDomainsFromName(parent.name);
+        if (fromParent.length > 0) return fromParent;
+      }
+    }
+    return [];
+  }
+
+  // 職種（細分化専門職・カスタム職種含む）と行政分野の適合度判定
+  function getJobDomainMatchLevel(org, jobType, domainId) {
+    const dom = Data.DOMAIN_MAP[domainId];
+    if (!dom) return jobType === 'admin' ? 'admin_support' : 'mismatch';
+    if (jobType === 'admin') {
+      return dom.jobTypes.indexOf('admin') !== -1 ? 'admin_fit' : 'admin_support';
+    }
+    const jobInfo = Data.getJobTypeInfo ? Data.getJobTypeInfo(jobType, org) : Data.JOB_TYPE_MAP[jobType];
+    const baseGroup = Data.getJobBaseGroup ? Data.getJobBaseGroup(jobType, org) : jobType;
+    if (jobInfo && Array.isArray(jobInfo.domains) && jobInfo.domains.indexOf(domainId) !== -1) {
+      return 'exact';
+    }
+    if (dom.jobTypes.indexOf(baseGroup) !== -1) {
+      return 'group';
+    }
+    return 'mismatch';
+  }
+
   function scoreStaffForUnit(org, staff, unit) {
     const pos = getPositionById(org, staff.positionId);
     const grade = pos ? pos.grade : 2;
@@ -1473,23 +1596,54 @@
       gradeFit = 50;
     }
 
-    const domains = unit.domains || [];
-    if (domains.length === 0) {
-      return gradeFit + staff.stats.coordination * 0.55 + staff.stats.policy * 0.45;
+    const explicitDomains = unit.domains || [];
+    const effectiveDomains = getEffectiveUnitDomains(org, unit);
+
+    // 中間管理組織（所掌未選択の部・課・所）：一般行政職を基本軸とし、傘下/部署名と無関係な専門職は強く除外！
+    if (explicitDomains.length === 0) {
+      const baseMgmt = staff.stats.coordination * 0.52 + staff.stats.policy * 0.44;
+      if (staff.jobType === 'admin') {
+        const specBonus = effectiveDomains.some((d) => staff.specialties.indexOf(d) !== -1) ? 12 : 0;
+        return gradeFit + baseMgmt + 26 + specBonus;
+      }
+      if (effectiveDomains.length === 0) {
+        // 完全に中立な新設管理課には一般行政職を優先し、専門職は安易に送り込まない
+        return gradeFit + baseMgmt - 55;
+      }
+      let bestMatch = 'mismatch';
+      let specHit = false;
+      for (let i = 0; i < effectiveDomains.length; i++) {
+        const dId = effectiveDomains[i];
+        const m = getJobDomainMatchLevel(org, staff.jobType, dId);
+        if (m === 'exact') bestMatch = 'exact';
+        else if (m === 'group' && bestMatch !== 'exact') bestMatch = 'group';
+        if (staff.specialties.indexOf(dId) !== -1) specHit = true;
+      }
+      if (bestMatch === 'exact') return gradeFit + baseMgmt + 30 + (specHit ? 10 : 0);
+      if (bestMatch === 'group') return gradeFit + baseMgmt + 20 + (specHit ? 8 : 0);
+      // 税務課に土木職、総務部に保健師など明確な畑違いを強力に防止
+      return gradeFit + baseMgmt - 95;
     }
-    let best = 0;
-    for (let i = 0; i < domains.length; i++) {
-      const dom = Data.DOMAIN_MAP[domains[i]];
+
+    let best = -999;
+    for (let i = 0; i < explicitDomains.length; i++) {
+      const dom = Data.DOMAIN_MAP[explicitDomains[i]];
       if (!dom) continue;
       let sc = (staff.stats.clerical + staff.stats.expertise) * 0.5;
-      if (dom.jobTypes.indexOf(staff.jobType) !== -1) sc += 34;
+      const match = getJobDomainMatchLevel(org, staff.jobType, dom.id);
+      if (match === 'exact') sc += 38;
+      else if (match === 'group') sc += 30;
+      else if (match === 'admin_fit') sc += 28;
+      else if (match === 'admin_support') sc += 14;
+      else sc -= 85; // 畑違いの専門職は配置しない
+
       if (staff.specialties.indexOf(dom.id) !== -1) sc += 18;
       for (let q = 0; q < staff.qualifications.length; q++) {
         if (dom.quals.indexOf(staff.qualifications[q]) !== -1) sc += 18;
       }
       if (sc > best) best = sc;
     }
-    return gradeFit + best;
+    return gradeFit + (best > -999 ? best : 0);
   }
 
   function transferStaffAction(state, org, staffId, targetUnitId, silent) {
@@ -1739,7 +1893,8 @@
 
     const hired = [];
     for (let i = 0; i < num; i++) {
-      const jt = jobType === 'auto' || !jobType ? pick(Data.JOB_TYPES).id : jobType;
+      const enabledIds = GovSim.Models && GovSim.Models.ensureOrgJobConfig ? GovSim.Models.ensureOrgJobConfig(org) : ['admin'];
+      const jt = jobType === 'auto' || !jobType ? pick(enabledIds) : jobType;
       const st = generateStaff(state, org, {
         jobType: jt,
         examCategory: 'experienced',
@@ -1757,7 +1912,8 @@
       autoAssignStaffAction(state, org, true, true);
     }
 
-    const jtLabel = jobType && Data.JOB_TYPE_MAP[jobType] ? Data.JOB_TYPE_MAP[jobType].name : '総合職種';
+    const jtInfo = jobType && Data.getJobTypeInfo ? Data.getJobTypeInfo(jobType, org) : null;
+    const jtLabel = jtInfo ? jtInfo.name : '総合職種';
     const destLabel = targetUnitId ? getUnitNameById(org, targetUnitId) : '自動適材配属';
     addHistory(state, org, {
       category: 'hr',
@@ -1799,6 +1955,9 @@
     getUnitAggregate,
     getUnitSubtreeFulfillment,
     getUnitDutiesAndStatus,
+    inferDomainsFromName,
+    getEffectiveUnitDomains,
+    getJobDomainMatchLevel,
     addHistory,
     captureSnapshot,
     createOrganization,

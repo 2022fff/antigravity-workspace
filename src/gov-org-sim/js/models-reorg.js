@@ -611,6 +611,8 @@
           quota: typeof p.quota === 'number' ? p.quota : 5,
           domains: Array.isArray(p.domains) ? p.domains.slice() : [],
           sortOrder: 9000 + afterList.length,
+          isPlanned: true,
+          sourcePlanId: plan.id,
           afterTag: 'new',
           afterNote: '新設予定'
         };
@@ -627,6 +629,7 @@
           if (Array.isArray(p.domains)) u.domains = p.domains.slice();
           u.afterTag = u.afterTag || 'edited';
           u.afterNote = prevName !== u.name ? `改称（旧:${prevName}）` : '区分/定員/業務変更';
+          u.lastPlanId = plan.id;
           addBeforeTag(p.unitId, 'edited', '改定予定');
         }
       } else if (plan.opType === 'move') {
@@ -637,6 +640,7 @@
           u.parentId = dest.id;
           u.afterTag = 'moved_in';
           u.afterNote = `移管先（旧:${oldParent ? oldParent.name : '—'}）`;
+          u.lastPlanId = plan.id;
           addBeforeTag(p.unitId, 'moved_out', `→ ${dest.name}へ移管`);
         }
       } else if (plan.opType === 'split') {
@@ -649,6 +653,7 @@
           if (Array.isArray(p.domainsA)) u.domains = p.domainsA.slice();
           u.afterTag = 'split_a';
           u.afterNote = `分割存続（旧:${oldName}）`;
+          u.lastPlanId = plan.id;
           addBeforeTag(p.unitId, 'split_src', '2分割予定');
 
           const cuB = (plan.createdUnits && plan.createdUnits[0]) || null;
@@ -662,6 +667,8 @@
             quota: typeof p.quotaB === 'number' ? p.quotaB : 3,
             domains: Array.isArray(p.domainsB) ? p.domainsB.slice() : [],
             sortOrder: (u.sortOrder || 100) + 5,
+            isPlanned: true,
+            sourcePlanId: plan.id,
             afterTag: 'split_b',
             afterNote: `「${oldName}」から分割新設`
           };
@@ -779,6 +786,40 @@
     };
   }
 
+  // 対照D&D画面で「新設予定部署」を別の上位部署へドラッグ移管した際、予約案の設置先を直接更新（追加0Pt！）
+  function reparentPlannedUnitAction(state, org, plannedUnitId, newParentId) {
+    ensureOrgReorgState(org);
+    if (!plannedUnitId || !newParentId || plannedUnitId === newParentId) {
+      return { ok: false, error: '移管先が不正です。' };
+    }
+    const desc = getProjectedDescendantUnitIds(org, plannedUnitId);
+    if (desc.indexOf(newParentId) !== -1) {
+      return { ok: false, error: '自分の傘下部署の下へは移管できません。' };
+    }
+    const dest = getProjectedUnitById(org, newParentId);
+    if (!dest) return { ok: false, error: '移管先部署が見つかりません。' };
+
+    const plans = org.pendingReorgs || [];
+    for (let i = 0; i < plans.length; i++) {
+      const p = plans[i];
+      if (p.opType === 'create' && p.params && p.params.plannedId === plannedUnitId) {
+        if (p.params.parentId === newParentId) return { ok: true, unchanged: true, plan: p };
+        p.params.parentId = newParentId;
+        if (p.createdUnits && p.createdUnits[0]) p.createdUnits[0].parentId = newParentId;
+        const uType = p.params.customUnitType && p.params.customUnitType.trim() ? p.params.customUnitType.trim() : p.params.unitType || '係';
+        p.summary = `【新設】${dest.name}の下に「${p.params.name}」（${uType}・定員${p.params.quota}名）`;
+        return { ok: true, plan: p, destName: dest.name };
+      }
+      if (p.opType === 'split' && p.params && p.params.plannedIdB === plannedUnitId) {
+        p.params.parentIdB = newParentId;
+        p.params.placeUnderA = newParentId === p.params.unitId;
+        if (p.createdUnits && p.createdUnits[0]) p.createdUnits[0].parentId = newParentId;
+        return { ok: true, plan: p, destName: dest.name };
+      }
+    }
+    return { ok: false, error: '対象の予定新設案が見つかりません。' };
+  }
+
   Object.assign(Models, {
     ensureOrgReorgState,
     isScheduledReorgDay,
@@ -790,6 +831,7 @@
     getProjectedUnitDepth,
     getProjectedDescendantUnitIds,
     buildProjectedPreviewTree,
+    reparentPlannedUnitAction,
     calcReorgCost,
     queueReorgPlanAction,
     cancelReorgPlanAction,

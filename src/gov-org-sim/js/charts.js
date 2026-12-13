@@ -211,9 +211,19 @@
     const gradeCounts = {};
     for (let g = 1; g <= 10; g++) gradeCounts[g] = 0;
     const jobCounts = {};
-    Data.JOB_TYPES.forEach((j) => {
-      jobCounts[j.id] = 0;
-    });
+    const jobOrder = [];
+    const addJobKey = (id) => {
+      if (jobCounts[id] === undefined) {
+        jobCounts[id] = 0;
+        jobOrder.push(id);
+      }
+    };
+    addJobKey('admin');
+    if (Models.ensureOrgJobConfig) {
+      Models.ensureOrgJobConfig(org).forEach(addJobKey);
+    } else {
+      Data.JOB_TYPES.forEach((j) => addJobKey(j.id));
+    }
     const examCounts = {};
     Data.EXAM_CATEGORIES.forEach((e) => {
       examCounts[e.id] = 0;
@@ -228,6 +238,7 @@
       const p = posMap[s.positionId];
       const g = p ? p.grade : 2;
       gradeCounts[g] = (gradeCounts[g] || 0) + 1;
+      addJobKey(s.jobType);
       jobCounts[s.jobType] = (jobCounts[s.jobType] || 0) + 1;
       examCounts[s.examCategory || 'upper'] = (examCounts[s.examCategory || 'upper'] || 0) + 1;
     });
@@ -260,7 +271,13 @@
     }
 
     const totalS = Math.max(1, org.staff.length);
-    const jobSlices = Data.JOB_TYPES.map((j) => ({ label: j.name, value: jobCounts[j.id] || 0, color: j.color }));
+    const jobSlices = jobOrder
+      .filter((id) => (jobCounts[id] || 0) > 0)
+      .map((id) => {
+        const info = Data.getJobTypeInfo ? Data.getJobTypeInfo(id, org) : Data.JOB_TYPE_MAP[id] || { name: id, color: '#64748b' };
+        return { id, label: info.name, value: jobCounts[id] || 0, color: info.color };
+      })
+      .sort((a, b) => (a.id === 'admin' ? -1 : b.id === 'admin' ? 1 : b.value - a.value));
     const jobDonut = buildDonutSvg(jobSlices, '総職員数', `${org.staff.length.toLocaleString()}名`, 175, 'chart-donut-md');
 
     const jobLegend = jobSlices
