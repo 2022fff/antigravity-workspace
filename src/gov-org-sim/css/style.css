@@ -1792,4 +1792,134 @@ body.show-hints .hint-inline {
   cursor: grabbing;
 }
 
+/* ====== v1.2 管理職バッジ・カスタムPointer D&Dゴースト・改編前後対照比較 ====== */
+.mgr-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.05rem 0.38rem;
+  border-radius: 99px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.mgr-badge.ok {
+  background: #ede9fe;
+  border: 1px solid #c4b5fd;
+  color: #5b21b6;
+}
+.mgr-badge.under {
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+}
+.mgr-badge.vacant {
+  background: #fee2e2;
+  border: 1px solid #f87171;
+  color: #b91c1c;
+}
+
+.org-dnd-row.is-draggable {
+  cursor: grab;
+  user-select: none;
+}
+.org-dnd-row.is-draggable:active {
+  cursor: grabbing;
+}
+body.is-org-dragging,
+body.is-org-dragging * {
+  user-select: none !important;
+  cursor: grabbing !important;
+}
+.dnd-ghost-card {
+  position: fixed;
+  z-index: 99999;
+  pointer-events: none;
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  border: 2px solid #60a5fa;
+  border-radius: 8px;
+  padding: 6px 11px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.36);
+  max-width: 24rem;
+  white-space: nowrap;
+}
+.dnd-ghost-action {
+  font-size: 0.75rem;
+  color: #93c5fd;
+  margin-top: 2px;
+  font-weight: 600;
+}
+
+.org-compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.org-compare-pane {
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+}
+.org-compare-header {
+  padding: 6px 10px;
+  font-size: 0.86rem;
+  font-weight: 800;
+  border-bottom: 1px solid #cbd5e1;
+}
+.org-compare-scroll {
+  max-height: 31rem;
+  overflow-y: auto;
+  padding: 6px;
+  background: #f8fafc;
+}
+.org-cmp-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  margin-bottom: 3px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #64748b;
+  border-radius: 4px;
+}
+.org-cmp-row.cmp-row-add {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+}
+.org-cmp-row.cmp-row-del {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  opacity: 0.85;
+}
+.org-cmp-row.cmp-row-move {
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+.org-cmp-row.cmp-row-edit {
+  background: #fffbeb;
+  border-color: #fcd34d;
+}
+.cmp-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.04rem 0.36rem;
+  border-radius: 99px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.cmp-tag-add { background: #10b981; color: #fff; }
+.cmp-tag-del { background: #ef4444; color: #fff; }
+.cmp-tag-move { background: #2563eb; color: #fff; }
+.cmp-tag-split { background: #7c3aed; color: #fff; }
+.cmp-tag-edit { background: #d97706; color: #fff; }
+
+
 

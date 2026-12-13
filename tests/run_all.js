@@ -332,7 +332,8 @@ function loadApp() {
 
     // (6) Dedicated D&D Org Structure Editor & arbitrary-position reorder action
     const edHtml = ctx.GovSim.UIPanes.renderOrgEditorWindowBody(st11, muni);
-    check(edHtml.includes('org-dnd-row') && edHtml.includes('draggable="true"'), 'D&D Org Structure Editor renders draggable tree rows');
+    check(edHtml.includes('org-dnd-row') && edHtml.includes('data-dnd-can-drag="1"') && !edHtml.includes('draggable="true"'),
+      'D&D Org Structure Editor renders custom pointer-draggable tree rows without blocking wheel scroll');
     const topDepts = Models.getChildrenUnits(muni, muni.rootUnitId);
     const lastDept = topDepts[topDepts.length - 1];
     const firstDept = topDepts[0];
@@ -352,6 +353,99 @@ function loadApp() {
       'HR window now hosts salary, annual recruitment, and welfare controls');
     check(!polHtml.includes('adj-salary') && polHtml.includes('open-hr-policy'),
       'Policy window no longer hides salary/recruitment and links to HR');
+  }
+
+  // ── 9. v1.2.0: Custom Wheel-Scroll D&D, Before/After Compare, Manager Visibility, Idle Stability ──
+  console.log('\n[9] v1.2.0: Wheel-Scroll D&D, Compare View, Manager Visibility & Idle Stability');
+  {
+    const mainJsSrc = fs.readFileSync(path.join(SIM_DIR, 'js', 'main.js'), 'utf8');
+    check(mainJsSrc.includes("addEventListener(\n      'wheel'") || mainJsSrc.includes("'wheel'"),
+      'main.js binds active wheel scrolling during custom pointer drag');
+    check(mainJsSrc.includes('autoScrollLoop') && mainJsSrc.includes('requestAnimationFrame'),
+      'main.js runs rAF edge auto-scroll loop during pointer drag');
+
+    const st12 = Sim.createNewGameState({
+      selectedTier: 'municipality',
+      startYear: 2025,
+      difficulty: 'normal',
+      randomizeStart: false
+    });
+    const muni12 = st12.organizations.find((o) => o.tier === 'municipality');
+
+    // (1) Initial staffing & manager visibility
+    check(muni12.staff.length >= 440, `municipality initial staff expanded (${muni12.staff.length} >= 440)`);
+    const mgrUnits = muni12.units.filter((u) => u.parentId === null || Models.getChildrenUnits(muni12, u.id).length > 0);
+    const allMgrsStaffed = mgrUnits.every((u) => {
+      const agg = Models.getUnitAggregate(muni12, u.id);
+      return agg.directHeadcount >= 3 && u.managerSummary && !u.managerSummary.vacant;
+    });
+    check(allMgrsStaffed, `all ${mgrUnits.length} exec/dept/division units start with 3 direct managers and active managerSummary`);
+
+    App.state = st12;
+    const orgWin12 = UI.openWindow(App, 'org');
+    UI.renderSingleWindow(App, orgWin12, false);
+    const orgHtml12 = elMap[`body-${orgWin12.id}`].innerHTML;
+    check(orgHtml12.includes('👔直属3/3') && orgHtml12.includes('mgr-badge') && orgHtml12.includes('open-org-compare'),
+      'org tree displays direct manager headcount (👔直属3/3), manager badge, and compare shortcut');
+
+    // (2) Before vs After reorganization comparison view
+    muni12.reorgPoints = 100;
+    const depts = Models.getChildrenUnits(muni12, muni12.rootUnitId);
+    const divA = Models.getChildrenUnits(muni12, depts[0].id)[0];
+    const divB = Models.getChildrenUnits(muni12, depts[1].id)[0];
+    const secA = Models.getChildrenUnits(muni12, divA.id)[0];
+    const qCreate = Models.queueReorgPlanAction(st12, muni12, 'create', {
+      parentId: divA.id, unitType: '係', name: 'DX推進係', quota: 5, domains: ['dx']
+    });
+    const qMove = Models.queueReorgPlanAction(st12, muni12, 'move', {
+      unitId: secA.id, newParentId: divB.id, memo: '比較テスト移管'
+    });
+    check(qCreate.ok && qMove.ok, 'queued create & move reorg plans for comparison');
+
+    const preview = Models.buildProjectedPreviewTree(muni12);
+    check(preview && preview.diffStats.planCount === 2, 'buildProjectedPreviewTree reflects 2 queued plans');
+    check(preview.afterUnits.some((u) => u.name === 'DX推進係' && u.afterTag === 'new'),
+      'afterUnits includes newly planned unit tagged as new');
+    check(preview.afterUnits.some((u) => u.id === secA.id && u.parentId === divB.id && u.afterTag === 'moved_in'),
+      'afterUnits reflects moved unit under new parent with moved_in tag');
+    check(preview.beforeTags[secA.id] && preview.beforeTags[secA.id].tag === 'moved_out',
+      'beforeTags marks moved unit with moved_out tag');
+
+    UI.uiState.editorMode = 'compare';
+    const cmpHtml = ctx.GovSim.UIPanes.renderOrgEditorWindowBody(st12, muni12);
+    check(cmpHtml.includes('org-compare-grid') && cmpHtml.includes('DX推進係') && cmpHtml.includes('📥移管先') && cmpHtml.includes('📤移管元'),
+      'compare mode renders side-by-side Before/After panes with diff tags');
+    UI.uiState.editorMode = 'dnd';
+
+    // (3) 3-year idle stability on normal difficulty (no org-wide understaffing, backlog explosion, or deficit spiral)
+    const stIdle = Sim.createNewGameState({
+      selectedTier: 'municipality',
+      startYear: 2025,
+      difficulty: 'normal',
+      randomizeStart: false
+    });
+    const mIdle = stIdle.organizations.find((o) => o.tier === 'municipality');
+    for (let day = 0; day < 365 * 3; day++) {
+      const parl = Parliament.ensureParliamentState(stIdle, mIdle);
+      if (parl.needsVote) {
+        Parliament.submitBudgetVoteAction(stIdle, mIdle);
+      }
+      Sim.stepDay(stIdle);
+    }
+    const secUnits = mIdle.units.filter((u) => u.parentId !== null && Models.getChildrenUnits(mIdle, u.id).length === 0);
+    const underSections = secUnits.filter((u) => {
+      const cnt = mIdle.staff.filter((s) => s.unitId === u.id).length;
+      return cnt < (u.quota || 4) - 1;
+    }).length;
+    const idleMgrUnits = mIdle.units.filter((u) => u.parentId === null || Models.getChildrenUnits(mIdle, u.id).length > 0);
+    const totalMgrQuota = idleMgrUnits.reduce((sum, u) => sum + (u.quota || 3), 0);
+    const curMgrCount = mIdle.staff.filter((s) => idleMgrUnits.some((u) => u.id === s.unitId)).length;
+    const totalBacklog = Object.keys(mIdle.domainStats).reduce((s, k) => s + (mIdle.domainStats[k].backlog || 0), 0);
+    check(underSections <= 5, `3-year idle normal: no org-wide section understaffing (underSections=${underSections})`);
+    check(curMgrCount <= totalMgrQuota + 2, `3-year idle normal: no manager overflow (${curMgrCount}/${totalMgrQuota})`);
+    const bal = mIdle.finance.lastMonthlyBalance;
+    check(typeof bal === 'number' && bal > -10000, `3-year idle normal: no runaway fiscal deficit spiral (balance=${bal}万円/月)`);
+    check(totalBacklog < 20000, `3-year idle normal: backlog remains bounded (${Math.round(totalBacklog)})`);
   }
 
   console.log(fails === 0 ? '\nALL REPOSITORY TESTS PASSED' : `\n${fails} FAILURE(S)`);

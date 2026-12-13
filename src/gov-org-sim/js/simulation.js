@@ -251,18 +251,21 @@
     }
     computeAgg(org.rootUnitId);
 
-    // 2. トップダウンで局長・部長・課長の指揮統率ボーナス（commandMult）を傘下係へ伝播！
-    function propagateCommand(unitId, inheritedMult) {
+    // 2. トップダウンで局長・部長・課長の指揮統率ボーナス（commandMult）＆ 負荷緩和を傘下係へ伝播！
+    function propagateCommand(unitId, inheritedMult, inheritedShield) {
       const u = unitMap[unitId];
       if (!u) return;
       const ch = childrenMap[u.id] || [];
       const directList = staffByUnit[u.id] || [];
       let localMult = 1.0;
+      let localShield = 1.0;
 
-      if (u.parentId !== null && ch.length > 0) {
-        // 中間管理部署（局・部・課・室）：直属の管理職（5級以上）の能力が傘下全体を強化、空席なら停滞ペナルティ！
+      if (u.parentId === null || ch.length > 0) {
+        // 管理部署（本庁・局・部・課・室・所）：直属管理職（5級以上）の陣容・統率力が傘下全体を強化、空席なら停滞ペナルティ！
         let bestMgrScore = 0;
         let mgrCount = 0;
+        let topMgr = null;
+        let topMgrGrade = -1;
         for (let i = 0; i < directList.length; i++) {
           const st = directList[i];
           const p = posMap[st.positionId];
@@ -270,22 +273,43 @@
             mgrCount++;
             const sc = st.stats.coordination * 0.55 + st.stats.policy * 0.45;
             if (sc > bestMgrScore) bestMgrScore = sc;
+            if (p.grade > topMgrGrade) {
+              topMgrGrade = p.grade;
+              topMgr = { name: st.name, posName: p.name, grade: p.grade };
+            }
           }
         }
-        if (mgrCount === 0) {
-          localMult = 0.89; // 管理職不在による決裁停滞 (-11%)
-        } else {
-          localMult = 0.96 + (bestMgrScore / 100) * 0.11 + (mgrCount >= 2 ? 0.02 : 0);
+        const mgrQuota = Math.max(1, u.quota || 3);
+        const fillRatio = Math.min(1.0, mgrCount / mgrQuota);
+        u.managerSummary = {
+          mgrCount,
+          mgrQuota,
+          topMgrLabel: topMgr ? `${topMgr.posName}:${topMgr.name.split(' ')[0]}` : null,
+          vacant: mgrCount === 0,
+          understaffed: mgrCount < mgrQuota
+        };
+        if (u.parentId !== null) {
+          if (mgrCount === 0) {
+            localMult = 0.88; // 管理職不在による決裁停滞 (-12%)
+            localShield = 1.12; // 調整不在で現場疲労増 (+12%)
+          } else {
+            localMult = 0.96 + (bestMgrScore / 100) * 0.10 + fillRatio * 0.04;
+            localShield = 1.0 - fillRatio * 0.12; // 管理職が揃うと業務調整で現場の疲労負荷軽減
+          }
         }
+      } else {
+        u.managerSummary = null;
       }
 
       const combined = Models.clamp(inheritedMult * localMult, 0.78, 1.24);
+      const combinedShield = Models.clamp(inheritedShield * localShield, 0.80, 1.20);
       u.commandMult = combined;
+      u.mgrFatigueShield = combinedShield;
       for (let i = 0; i < ch.length; i++) {
-        propagateCommand(ch[i].id, combined);
+        propagateCommand(ch[i].id, combined, combinedShield);
       }
     }
-    propagateCommand(org.rootUnitId, 1.0);
+    propagateCommand(org.rootUnitId, 1.0, 1.0);
 
     const yearsElapsed = Math.max(0, year - state.startYear + ((state.date.month || 1) - 1) / 12);
     const organicGrowth = 1 + Math.min(0.35, yearsElapsed * 0.008);
@@ -1129,17 +1153,18 @@
         workloadRatio = 0.4;
       }
 
-      if (workloadRatio > 1.1) {
-        // 慢性的な過負荷でも1か月あたりの疲労蓄積は最大+6に抑え、急激な崩壊スパイラルを防ぐ
-        const gain = Math.min(6, (workloadRatio - 1.1) * 12 + 0.5) * welfareEff.fatigueGainMult;
+      const mgrShield = unit && typeof unit.mgrFatigueShield === 'number' ? unit.mgrFatigueShield : 1.0;
+      if (workloadRatio > 1.14) {
+        // 充足率約87.5%未満の本格過負荷でのみ疲労蓄積（管理職の業務調整で軽減、上限+5/月）
+        const gain = Math.min(5, (workloadRatio - 1.14) * 11 + 0.4) * welfareEff.fatigueGainMult * mgrShield;
         st.fatigue = Models.clamp(Math.round(st.fatigue + gain), 0, 100);
       } else {
-        const recov = (6.5 + (1.08 - workloadRatio) * 6) * welfareEff.fatigueRecoveryMult * hrCareBonus;
+        const recov = (7.0 + Math.max(0, 1.14 - workloadRatio) * 6) * welfareEff.fatigueRecoveryMult * hrCareBonus;
         st.fatigue = Models.clamp(Math.round(st.fatigue - recov), 0, 100);
       }
 
-      const fatigueDrag = st.fatigue > 55 ? (st.fatigue - 55) * 0.45 : 0;
-      const moraleTarget = Models.clamp(75 + salaryBonus + welfareEff.moraleTargetBonus - fatigueDrag, 25, 98);
+      const fatigueDrag = st.fatigue > 58 ? (st.fatigue - 58) * 0.42 : 0;
+      const moraleTarget = Models.clamp(76 + salaryBonus + welfareEff.moraleTargetBonus - fatigueDrag, 28, 98);
       st.morale = Models.clamp(Math.round(st.morale + (moraleTarget - st.morale) * 0.28), 15, 100);
 
       if (Math.random() < 0.24 * welfareEff.skillGrowthMult) {
@@ -1235,7 +1260,7 @@
     }
   }
 
-  // 年度初日処理（採用区分別の昇任スピード ＆ 管理職昇任時の部・課への自動異動！）
+  // 年度初日処理（管理職ポスト空き枠に連動した昇任 ＆ 現場係不足を確実に補う新卒採用！）
   function processAnnualAprilFirst(state, org) {
     const year = state.date.year;
     Models.expireFiscalStaffOnAprilFirst(state, org);
@@ -1249,6 +1274,7 @@
     const survivors = [];
     const autoPromote = org.aiControlled || (org.automation && org.automation.autoPromote);
 
+    // 1. まず定年退職・離職を確定してから、管理職ポストの空き枠を正確に算出する
     for (let i = 0; i < org.staff.length; i++) {
       const st = org.staff[i];
       st.age += 1;
@@ -1259,56 +1285,87 @@
         continue;
       }
 
-      let quitProb = 0.015 * welfareEff.quitRateMult;
-      if (org.hrPolicy.salaryIndex < 95) quitProb += (95 - org.hrPolicy.salaryIndex) * 0.0028;
-      if (st.morale < 55) quitProb += (55 - st.morale) * 0.0022;
-      if (st.fatigue > 80) quitProb += 0.035;
+      let quitProb = 0.012 * welfareEff.quitRateMult;
+      if (org.hrPolicy.salaryIndex < 95) quitProb += (95 - org.hrPolicy.salaryIndex) * 0.0025;
+      if (st.morale < 55) quitProb += (55 - st.morale) * 0.0020;
+      if (st.fatigue > 82) quitProb += 0.030;
       if (Math.random() < quitProb && org.staff.length > 40) {
         quitCount++;
         continue;
       }
+      survivors.push(st);
+    }
 
-      if (autoPromote) {
+    // 管理職ポスト（本庁・局・部・課・室・所）の総定員 vs 現在の5級以上管理職数から昇任空き枠を算出
+    let totalMgrQuota = 0;
+    let totalSectionQuota = 0;
+    org.units.forEach((u) => {
+      const roleLvl = Models.getUnitRoleLevel(org, u);
+      if (roleLvl === 'section') totalSectionQuota += u.quota || 0;
+      else totalMgrQuota += u.quota || 0;
+    });
+    let curMgrCount = 0;
+    survivors.forEach((st) => {
+      const p = Models.getPositionById(org, st.positionId);
+      if (p && p.grade >= 5) curMgrCount++;
+    });
+    let mgrVacancy = Math.max(0, totalMgrQuota - curMgrCount);
+
+    // 2. 昇任発令（4級→5級の管理職登用は管理職ポストに空きがある場合のみ！現場係の大量引き抜き・定員割れを完全防止）
+    if (autoPromote) {
+      for (let i = 0; i < survivors.length; i++) {
+        const st = survivors[i];
         const curPos = Models.getPositionById(org, st.positionId);
         const examDef = Data.EXAM_MAP[st.examCategory] || Data.EXAM_CATEGORIES[1];
-        // 上級(Ⅰ種)は10級まで、中級・初級も実力次第で7〜8級（課長・次長級）まで昇進可能
         const maxGradeCap = st.examCategory === 'upper' ? 10 : st.examCategory === 'lower' ? 7 : 8;
-        if (curPos && !curPos.isCustom && curPos.grade < maxGradeCap) {
-          const reqYears = ((curPos.grade + 1) * 2.9) / examDef.promoSpeed;
-          if (st.serviceYears >= reqYears && Math.random() < 0.22 * examDef.promoSpeed) {
-            const nextGrade = curPos.grade + 1;
-            const nextPos = Models.findDefaultPositionForGrade(org, nextGrade, nextGrade >= 6 ? 'line_manager' : curPos.roleType);
-            if (nextPos && nextPos.id !== curPos.id) {
-              st.positionId = nextPos.id;
-              promotedCount++;
-              // 5級以上（課長補佐以上）へ昇格した際、係にいた場合は上位の課へ引き上げる！
-              if (nextGrade >= 5 && st.unitId && !st.lockedUnit) {
-                const curU = Models.getUnitById(org, st.unitId);
-                if (curU && Models.getUnitRoleLevel(org, curU) === 'section' && curU.parentId) {
-                  st.unitId = curU.parentId;
-                  st.careerLog.push({
-                    dateStr: `${year}年4月`,
-                    text: `${nextPos.name}へ昇任し「${Models.getUnitNameById(org, curU.parentId)}」へ異動`
-                  });
-                }
+        if (!curPos || curPos.isCustom || curPos.grade >= maxGradeCap) continue;
+
+        const nextGrade = curPos.grade + 1;
+        // 4級→5級の管理職昇任は空き枠の範囲内に厳密制限
+        if (curPos.grade === 4 && nextGrade === 5 && mgrVacancy <= 0) continue;
+
+        const reqYears = ((curPos.grade + 1) * 2.9) / examDef.promoSpeed;
+        const promoChance = curPos.grade === 4 ? 0.35 * examDef.promoSpeed : 0.22 * examDef.promoSpeed;
+        if (st.serviceYears >= reqYears && Math.random() < promoChance) {
+          const nextPos = Models.findDefaultPositionForGrade(org, nextGrade, nextGrade >= 6 ? 'line_manager' : curPos.roleType);
+          if (nextPos && nextPos.id !== curPos.id) {
+            st.positionId = nextPos.id;
+            promotedCount++;
+            if (curPos.grade === 4 && nextGrade === 5) {
+              mgrVacancy = Math.max(0, mgrVacancy - 1);
+            }
+            if (nextGrade >= 5 && st.unitId && !st.lockedUnit) {
+              const curU = Models.getUnitById(org, st.unitId);
+              if (curU && Models.getUnitRoleLevel(org, curU) === 'section' && curU.parentId) {
+                st.unitId = curU.parentId;
+                st.careerLog.push({
+                  dateStr: `${year}年4月`,
+                  text: `${nextPos.name}へ昇任し「${Models.getUnitNameById(org, curU.parentId)}」へ異動`
+                });
               }
             }
           }
         }
       }
-
-      survivors.push(st);
     }
     org.staff = survivors;
 
+    // 3. 新卒採用数の自動算定：現場係（4級以下）の欠員と全庁欠員を100%確実に補充！
     let plannedRecruits = org.hrPolicy.annualRecruitCount;
     if (org.aiControlled || (org.automation && org.automation.autoAnnualRecruit)) {
+      let curSectionStaff = 0;
+      org.staff.forEach((st) => {
+        const p = Models.getPositionById(org, st.positionId);
+        if (!p || p.grade <= 4) curSectionStaff++;
+      });
       const rootAgg = Models.getUnitAggregate(org, org.rootUnitId);
-      const shortage = rootAgg.quota - org.staff.length;
+      const sectionShortage = Math.max(0, totalSectionQuota - curSectionStaff);
+      const totalShortage = Math.max(0, rootAgg.quota - org.staff.length);
+      const desired = Math.max(sectionShortage, totalShortage, Math.round((retiredCount + quitCount) * 0.95));
       plannedRecruits = Models.clamp(
-        Math.round((retiredCount + quitCount) * 0.92 + Math.max(0, shortage * 0.5)),
+        desired,
         2,
-        Math.max(18, Math.round(rootAgg.quota * 0.08))
+        Math.max(24, Math.round(rootAgg.quota * 0.12))
       );
       org.hrPolicy.annualRecruitCount = plannedRecruits;
     }
@@ -1526,13 +1583,16 @@
         });
         const attentionWeight = 1.0 + 0.45 * maxIntensity;
 
-        if (gap > 0) {
-          st.backlog = Math.min(9999, Math.round((st.backlog + (gap / dScale) * 0.14) * 10) / 10);
-          weightedShortage += Math.max(0, gap / Math.max(20, st.demand) - 0.08) * attentionWeight;
+        const deficitRatio = st.demand > 0 ? gap / st.demand : 0;
+        if (deficitRatio > 0.10) {
+          // 充足率90%未満の明確な不足分野でのみ残務が蓄積（平常運転90%以上での青天井膨張を防止）
+          const excessGap = gap - st.demand * 0.10;
+          st.backlog = Math.min(2500, Math.round((st.backlog + (excessGap / dScale) * 0.08) * 10) / 10);
+          weightedShortage += Math.max(0, deficitRatio - 0.10) * attentionWeight;
         } else {
-          const clearSpeed = Math.max(1.2, ((st.capacity - st.demand) / dScale) * 0.25);
+          const clearSpeed = Math.max(1.4, ((st.capacity - st.demand * 0.90) / dScale) * 0.24);
           st.backlog = Math.max(0, Math.round((st.backlog - clearSpeed) * 10) / 10);
-          surplusCount++;
+          if (deficitRatio <= 0.04) surplusCount++;
         }
         totalBacklog += st.backlog;
       });
@@ -1692,7 +1752,7 @@
     const era = Data.getEraForYear(startYear);
 
     const state = {
-      version: '1.1.0',
+      version: '1.2.0',
       difficulty: Juris && Juris.DIFFICULTY_MAP[config.difficulty] ? config.difficulty : 'normal',
       seq: 100,
       startYear,

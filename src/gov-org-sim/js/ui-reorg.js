@@ -70,6 +70,7 @@
         <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
           <strong>📋 次期定期機構改革案（${plans.length}件・確保計 ${totalPlannedCost}Pt ／ 次回発令：${esc(nextInfo.fullLabel)}）</strong>
           <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" data-action="open-org-compare" title="改編前（現行）と改編後（予想）の組織図を左右に並べて対照比較します">🪞 改編前後を比較</button>
             ${execBtnHtml}
             ${plans.length > 0 ? `<button type="button" class="btn btn-sm btn-danger" data-action="clear-reorg-plans" ${!canEdit ? 'disabled' : ''}>🗑️ 全取消</button>` : ''}
           </div>

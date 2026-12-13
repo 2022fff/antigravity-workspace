@@ -656,94 +656,198 @@
   }
 
   function bindOrgEditorDragAndDrop() {
-    let dragUnitId = null;
-    let dragParentId = null;
-    let lastDropRow = null;
-    let lastDropMode = null;
+    let activeDrag = null; // { srcId, srcParentId, srcName, srcType, srcRow, startX, startY, lastX, lastY, started, ghostEl, lastDropRow, lastDropMode, rafId }
 
     function clearDropClasses() {
-      if (lastDropRow) {
-        lastDropRow.classList.remove('drop-inside', 'drop-before', 'drop-after');
-        lastDropRow = null;
+      if (activeDrag && activeDrag.lastDropRow) {
+        activeDrag.lastDropRow.classList.remove('drop-inside', 'drop-before', 'drop-after');
+        activeDrag.lastDropRow = null;
       }
-      lastDropMode = null;
+      if (activeDrag) activeDrag.lastDropMode = null;
     }
 
-    document.addEventListener('dragstart', (e) => {
-      const row = e.target.closest ? e.target.closest('.org-dnd-row[draggable="true"]') : null;
-      if (!row || !app.state) return;
-      const org = UI.getActiveOrg(app.state);
-      if (org.aiControlled) return;
-      dragUnitId = row.getAttribute('data-dnd-unit-id');
-      dragParentId = row.getAttribute('data-dnd-parent-id') || null;
-      row.classList.add('dragging');
-      if (e.dataTransfer) {
-        e.dataTransfer.effectAllowed = 'move';
-        try { e.dataTransfer.setData('text/plain', dragUnitId); } catch (_) {}
-      }
-    });
-
-    document.addEventListener('dragend', (e) => {
-      const row = e.target.closest ? e.target.closest('.org-dnd-row') : null;
-      if (row) row.classList.remove('dragging');
+    function cleanupDrag() {
+      if (!activeDrag) return;
+      if (activeDrag.rafId) cancelAnimationFrame(activeDrag.rafId);
       clearDropClasses();
-      dragUnitId = null;
-      dragParentId = null;
-    });
+      if (activeDrag.srcRow) activeDrag.srcRow.classList.remove('dragging');
+      if (activeDrag.ghostEl && activeDrag.ghostEl.parentNode) {
+        activeDrag.ghostEl.parentNode.removeChild(activeDrag.ghostEl);
+      }
+      document.body.classList.remove('is-org-dragging');
+      activeDrag = null;
+    }
 
-    document.addEventListener('dragover', (e) => {
-      if (!dragUnitId || !app.state) return;
-      const row = e.target.closest ? e.target.closest('.org-dnd-row') : null;
+    function updateDropTarget(clientX, clientY) {
+      if (!activeDrag || !activeDrag.started || !app.state) return;
+      if (activeDrag.ghostEl) {
+        activeDrag.ghostEl.style.left = `${clientX + 14}px`;
+        activeDrag.ghostEl.style.top = `${clientY + 12}px`;
+      }
+
+      const elUnder = document.elementFromPoint(clientX, clientY);
+      const row = elUnder && elUnder.closest ? elUnder.closest('.org-dnd-row') : null;
+      const actionEl = activeDrag.ghostEl ? activeDrag.ghostEl.querySelector('.dnd-ghost-action') : null;
+
       if (!row) {
         clearDropClasses();
+        if (actionEl) actionEl.textContent = 'ホイールや画面上下端でスクロールして移動先を選択…（Escで中断）';
         return;
       }
+
       const targetId = row.getAttribute('data-dnd-unit-id');
-      if (!targetId || targetId === dragUnitId) {
+      if (!targetId || targetId === activeDrag.srcId) {
         clearDropClasses();
+        if (actionEl) actionEl.textContent = '移動先の部・課・係へカーソルを合わせてください';
         return;
       }
+
       const org = UI.getActiveOrg(app.state);
-      const desc = Models.getDescendantUnitIds(org, dragUnitId);
+      const desc = Models.getDescendantUnitIds(org, activeDrag.srcId);
       if (desc.indexOf(targetId) !== -1) {
         clearDropClasses();
+        if (actionEl) actionEl.textContent = '⚠️ 自分の傘下部署へは移管できません';
         return;
       }
 
-      e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-
       const targetParentId = row.getAttribute('data-dnd-parent-id') || null;
+      const targetName = row.getAttribute('data-dnd-unit-name') || '対象部署';
       const isTargetPlanned = row.getAttribute('data-dnd-is-planned') === '1';
       let mode = 'inside';
-      if (!isTargetPlanned && dragParentId && targetParentId && dragParentId === targetParentId) {
+      if (!isTargetPlanned && activeDrag.srcParentId && targetParentId && activeDrag.srcParentId === targetParentId) {
         const rect = row.getBoundingClientRect();
-        const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+        const relY = rect.height > 0 ? (clientY - rect.top) / rect.height : 0.5;
         if (relY < 0.28) mode = 'before';
         else if (relY > 0.72) mode = 'after';
         else mode = 'inside';
       }
 
-      if (lastDropRow && lastDropRow !== row) clearDropClasses();
-      lastDropRow = row;
-      lastDropMode = mode;
+      if (activeDrag.lastDropRow && activeDrag.lastDropRow !== row) clearDropClasses();
+      activeDrag.lastDropRow = row;
+      activeDrag.lastDropMode = mode;
       row.classList.toggle('drop-before', mode === 'before');
       row.classList.toggle('drop-after', mode === 'after');
       row.classList.toggle('drop-inside', mode === 'inside');
+
+      if (actionEl) {
+        if (mode === 'before') {
+          actionEl.textContent = `⬆️ 「${targetName}」の上へ建制順変更（0Pt）`;
+        } else if (mode === 'after') {
+          actionEl.textContent = `⬇️ 「${targetName}」の下へ建制順変更（0Pt）`;
+        } else {
+          actionEl.textContent = `📦 「${targetName}」の傘下へ所属移管（3Pt）`;
+        }
+      }
+    }
+
+    function autoScrollLoop() {
+      if (!activeDrag || !activeDrag.started) return;
+      const wrap = document.getElementById('org-editor-tree-wrap');
+      if (wrap) {
+        const rect = wrap.getBoundingClientRect();
+        const edge = 72;
+        let dy = 0;
+        if (activeDrag.lastY >= rect.top - 40 && activeDrag.lastY < rect.top + edge) {
+          const ratio = Models.clamp((rect.top + edge - activeDrag.lastY) / edge, 0.15, 1.3);
+          dy = -Math.round(4 + ratio * 14);
+        } else if (activeDrag.lastY > rect.bottom - edge && activeDrag.lastY <= rect.bottom + 40) {
+          const ratio = Models.clamp((activeDrag.lastY - (rect.bottom - edge)) / edge, 0.15, 1.3);
+          dy = Math.round(4 + ratio * 14);
+        }
+        if (dy !== 0) {
+          const before = wrap.scrollTop;
+          wrap.scrollTop += dy;
+          if (wrap.scrollTop !== before) {
+            updateDropTarget(activeDrag.lastX, activeDrag.lastY);
+          }
+        }
+      }
+      activeDrag.rafId = requestAnimationFrame(autoScrollLoop);
+    }
+
+    document.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || !app.state) return;
+      if (e.target.closest('button, input, select, textarea, a, label')) return;
+      const row = e.target.closest ? e.target.closest('.org-dnd-row[data-dnd-can-drag="1"]') : null;
+      if (!row) return;
+      const org = UI.getActiveOrg(app.state);
+      if (org.aiControlled) return;
+
+      activeDrag = {
+        srcId: row.getAttribute('data-dnd-unit-id'),
+        srcParentId: row.getAttribute('data-dnd-parent-id') || null,
+        srcName: row.getAttribute('data-dnd-unit-name') || '',
+        srcType: row.getAttribute('data-dnd-unit-type') || '',
+        srcRow: row,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        started: false,
+        ghostEl: null,
+        lastDropRow: null,
+        lastDropMode: null,
+        rafId: null
+      };
     });
 
-    document.addEventListener('drop', (e) => {
-      if (!dragUnitId || !app.state) return;
-      const row = e.target.closest ? e.target.closest('.org-dnd-row') : null;
-      const mode = lastDropMode || 'inside';
-      const srcId = dragUnitId;
-      clearDropClasses();
-      dragUnitId = null;
-      dragParentId = null;
-      if (!row) return;
+    document.addEventListener('mousemove', (e) => {
+      if (!activeDrag) return;
+      activeDrag.lastX = e.clientX;
+      activeDrag.lastY = e.clientY;
+      if (!activeDrag.started) {
+        const dist = Math.hypot(e.clientX - activeDrag.startX, e.clientY - activeDrag.startY);
+        if (dist < 5) return;
+        activeDrag.started = true;
+        activeDrag.srcRow.classList.add('dragging');
+        document.body.classList.add('is-org-dragging');
+        const ghost = document.createElement('div');
+        ghost.id = 'dnd-ghost-card';
+        ghost.className = 'dnd-ghost-card';
+        ghost.innerHTML = `
+          <div><span class="lvl-tag" style="background:#1d4ed8; color:#fff;">${UI.esc(activeDrag.srcType)}</span> <strong>${UI.esc(activeDrag.srcName)}</strong></div>
+          <div class="dnd-ghost-action">移動先を選択（ホイールでスクロール可）</div>
+        `;
+        document.body.appendChild(ghost);
+        activeDrag.ghostEl = ghost;
+        activeDrag.rafId = requestAnimationFrame(autoScrollLoop);
+      }
       e.preventDefault();
+      updateDropTarget(e.clientX, e.clientY);
+    });
 
-      const targetId = row.getAttribute('data-dnd-unit-id');
+    // ドラッグ中でもマウスホイールでツリーを自由にスクロール可能！
+    document.addEventListener(
+      'wheel',
+      (e) => {
+        if (!activeDrag || !activeDrag.started) return;
+        const wrap = document.getElementById('org-editor-tree-wrap');
+        if (!wrap) return;
+        e.preventDefault();
+        wrap.scrollTop += e.deltaY;
+        updateDropTarget(activeDrag.lastX, activeDrag.lastY);
+      },
+      { passive: false }
+    );
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && activeDrag) {
+        cleanupDrag();
+      }
+    });
+
+    document.addEventListener('mouseup', () => {
+      if (!activeDrag) return;
+      if (!activeDrag.started || !activeDrag.lastDropRow || !app.state) {
+        cleanupDrag();
+        return;
+      }
+
+      const srcId = activeDrag.srcId;
+      const targetId = activeDrag.lastDropRow.getAttribute('data-dnd-unit-id');
+      const mode = activeDrag.lastDropMode || 'inside';
+      cleanupDrag();
+
       if (!targetId || targetId === srcId) return;
       const org = UI.getActiveOrg(app.state);
       if (org.aiControlled) return;
@@ -1289,6 +1393,25 @@
           UI.openWindow(app, 'reorg');
           break;
         }
+        case 'editor-set-mode':
+          UI.uiState.editorMode = target.getAttribute('data-mode') || 'dnd';
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'org_editor') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        case 'editor-toggle-only-changes':
+          UI.uiState.editorCompareOnlyChanges = Boolean(target.checked);
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'org_editor') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        case 'open-org-compare':
+          UI.uiState.editorMode = 'compare';
+          UI.openWindow(app, 'org_editor');
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'org_editor') UI.renderSingleWindow(app, w, false);
+          });
+          break;
         case 'editor-set-dept':
           UI.uiState.editorDeptFilter = target.getAttribute('data-dept') || 'all';
           UI.uiState.editorDivFilter = 'all';

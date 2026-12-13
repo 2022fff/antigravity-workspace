@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  // ====== v1.1 ドラッグ＆ドロップ対応「🧭 組織構造エディタ」（所属移管・建制順変更専用ウィンドウ） ======
+  // ====== v1.2 ドラッグ＆ドロップ組織構造エディタ（ホイール＆自動スクロール対応）＋ 改編前⇄改編後 対照比較 ======
   const GovSim = (window.GovSim = window.GovSim || {});
   const Data = GovSim.Data;
   const Models = GovSim.Models;
@@ -9,16 +9,148 @@
   const { esc, uiState } = UI;
   const Panes = (GovSim.UIPanes = GovSim.UIPanes || {});
 
+  function renderCompareModeBody(state, org) {
+    const preview = Models.buildProjectedPreviewTree ? Models.buildProjectedPreviewTree(org) : null;
+    if (!preview) return '<div class="empty-msg">改編比較データが生成できませんでした。</div>';
+
+    const onlyChanges = Boolean(uiState.editorCompareOnlyChanges);
+    const ds = preview.diffStats;
+    const fmtDelta = (d) => (d === 0 ? '±0' : d > 0 ? `+${d}` : `${d}`);
+    const deltaCol = (d) => (d > 0 ? '#059669' : d < 0 ? '#dc2626' : '#64748b');
+
+    // ツリー構築ヘルパー（配列から親子マップ生成）
+    function buildTreeHtml(unitList, side) {
+      const byId = {};
+      const childrenByParent = {};
+      unitList.forEach((u) => {
+        byId[u.id] = u;
+        const pKey = u.parentId || '__root__';
+        if (!childrenByParent[pKey]) childrenByParent[pKey] = [];
+        childrenByParent[pKey].push(u);
+      });
+      Object.keys(childrenByParent).forEach((k) => {
+        childrenByParent[k].sort((a, b) => (a.sortOrder || 9999) - (b.sortOrder || 9999));
+      });
+
+      function hasChangedInSubtree(uId) {
+        const u = byId[uId];
+        if (!u) return false;
+        if (side === 'before' && preview.beforeTags[u.id]) return true;
+        if (side === 'after' && u.afterTag) return true;
+        const ch = childrenByParent[u.id] || [];
+        return ch.some((c) => hasChangedInSubtree(c.id));
+      }
+
+      const tagMeta = {
+        abolish: { label: '🗑️廃止予定', cls: 'cmp-tag-del' },
+        moved_out: { label: '📤移管元', cls: 'cmp-tag-move' },
+        split_src: { label: '✂️分割元', cls: 'cmp-tag-split' },
+        merged_away: { label: '🔗統合吸収', cls: 'cmp-tag-del' },
+        edited: { label: '✏️改定', cls: 'cmp-tag-edit' },
+        new: { label: '🆕新設', cls: 'cmp-tag-add' },
+        split_a: { label: '✂️分割A', cls: 'cmp-tag-split' },
+        split_b: { label: '✂️分割新設B', cls: 'cmp-tag-add' },
+        moved_in: { label: '📥移管先', cls: 'cmp-tag-move' },
+        merged: { label: '🔗統合後', cls: 'cmp-tag-edit' },
+        bulk: { label: '🔄一括改編', cls: 'cmp-tag-edit' }
+      };
+
+      function walk(uId, depth) {
+        const u = byId[uId];
+        if (!u) return '';
+        if (onlyChanges && u.parentId !== null && !hasChangedInSubtree(u.id)) return '';
+        const ch = childrenByParent[u.id] || [];
+        const meta = Data.getUnitTypeMeta(u.unitType);
+        const tagInfo = side === 'before' ? preview.beforeTags[u.id] : u.afterTag ? { tag: u.afterTag, note: u.afterNote } : null;
+        const tm = tagInfo && tagMeta[tagInfo.tag];
+        const rowHighlight = tagInfo
+          ? tagInfo.tag === 'abolish' || tagInfo.tag === 'merged_away'
+            ? 'cmp-row-del'
+            : tagInfo.tag === 'new' || tagInfo.tag === 'split_b'
+            ? 'cmp-row-add'
+            : tagInfo.tag === 'moved_in' || tagInfo.tag === 'moved_out'
+            ? 'cmp-row-move'
+            : 'cmp-row-edit'
+          : '';
+
+        const selfHtml = `
+          <div class="org-cmp-row ${rowHighlight}" style="margin-left:${Math.min(depth, 5) * 14}px; border-left-color:${meta.color};">
+            <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap; min-width:0;">
+              <span class="lvl-tag" style="background:${meta.color}; color:#fff;">${esc(u.unitType)}</span>
+              <strong style="font-size:0.84rem;">${esc(u.name)}</strong>
+              ${tm ? `<span class="cmp-tag ${tm.cls}" title="${esc(tagInfo.note || '')}">${tm.label}${tagInfo.note ? ` ${esc(tagInfo.note)}` : ''}</span>` : ''}
+            </div>
+            <span class="quota-pill" style="font-size:0.74rem;">定${u.quota || 0}</span>
+          </div>
+        `;
+        return selfHtml + ch.map((c) => walk(c.id, depth + 1)).join('');
+      }
+      return walk(org.rootUnitId, 0);
+    }
+
+    return `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:7px 10px; margin-bottom:8px;">
+        <div style="display:flex; gap:10px; flex-wrap:wrap; font-size:0.84rem;">
+          <span>📋 改編予約: <strong>${ds.planCount}件</strong>（消費 ${ds.totalCost}Pt）</span>
+          <span>🏢 部・課・所: <strong>${ds.beforeDepts} → ${ds.afterDepts}</strong> <span style="color:${deltaCol(ds.afterDepts - ds.beforeDepts)}; font-weight:700;">(${fmtDelta(ds.afterDepts - ds.beforeDepts)})</span></span>
+          <span>📂 実働係: <strong>${ds.beforeSections} → ${ds.afterSections}</strong> <span style="color:${deltaCol(ds.afterSections - ds.beforeSections)}; font-weight:700;">(${fmtDelta(ds.afterSections - ds.beforeSections)})</span></span>
+          <span>👥 総定員: <strong>${ds.beforeQuota} → ${ds.afterQuota}名</strong> <span style="color:${deltaCol(ds.afterQuota - ds.beforeQuota)}; font-weight:700;">(${fmtDelta(ds.afterQuota - ds.beforeQuota)})</span></span>
+        </div>
+        <label style="display:flex; align-items:center; gap:4px; font-size:0.82rem; font-weight:700; cursor:pointer; color:#1d4ed8;">
+          <input type="checkbox" data-action="editor-toggle-only-changes" ${onlyChanges ? 'checked' : ''}>🔍 変更箇所のみ表示
+        </label>
+      </div>
+
+      ${ds.planCount === 0 ? '<div class="notice-banner" style="background:#fffbeb; border-color:#fcd34d; color:#92400e; margin-bottom:8px;">現在、改編案の予約は0件です。「🖱️ 構造編集（D&D）」や「🛠️ 改編案」から新設・分割・移管・廃止を登録すると、左右の対照比較にリアルタイム反映されます。</div>' : ''}
+
+      <div class="org-compare-grid">
+        <div class="org-compare-pane">
+          <div class="org-compare-header" style="background:#f1f5f9; color:#334155;">📌 改編前（現行の組織図）</div>
+          <div class="org-compare-scroll org-compare-scroll-left">
+            ${buildTreeHtml(preview.beforeUnits, 'before')}
+          </div>
+        </div>
+        <div class="org-compare-pane">
+          <div class="org-compare-header" style="background:#dbeafe; color:#1e3a8a;">✨ 改編後（発令後の予想組織図）</div>
+          <div class="org-compare-scroll org-compare-scroll-right">
+            ${buildTreeHtml(preview.afterUnits, 'after')}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function renderOrgEditorWindowBody(state, org) {
     Models.ensureOrgReorgState(org);
     Models.ensureUnitSortOrders(org);
     const canEdit = !org.aiControlled;
+    const mode = uiState.editorMode || 'dnd';
+    const pendingCount = (org.pendingReorgs || []).length;
+    const pendingPanel = Panes.renderPendingReorgsPanel ? Panes.renderPendingReorgsPanel(state, org) : '';
+
+    const modeTabsHtml = `
+      <div class="sub-tabs" style="justify-content:space-between; align-items:center; margin-bottom:6px;">
+        <div style="display:flex; gap:5px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm ${mode === 'dnd' ? 'btn-primary' : ''}" data-action="editor-set-mode" data-mode="dnd">🖱️ 構造編集（D&D移管・建制順）</button>
+          <button type="button" class="btn btn-sm ${mode === 'compare' ? 'btn-primary' : ''}" data-action="editor-set-mode" data-mode="compare">🪞 改編前 ⇄ 改編後 予想対照比較 ${pendingCount > 0 ? `<span class="badge-count" style="background:#2563eb; margin-left:3px;">${pendingCount}</span>` : ''}</button>
+        </div>
+        <button type="button" class="btn btn-sm" data-action="open-win" data-win-type="reorg">🛠️ 個別改編エディタを開く</button>
+      </div>
+    `;
+
+    if (mode === 'compare') {
+      return `
+        ${pendingPanel}
+        ${modeTabsHtml}
+        ${renderCompareModeBody(state, org)}
+      `;
+    }
+
     const topUnits = Models.getChildrenUnits(org, org.rootUnitId);
     const deptFilter = uiState.editorDeptFilter || 'all';
     const divFilter = uiState.editorDivFilter || 'all';
     const search = (uiState.editorSearch || '').trim().toLowerCase();
 
-    // 第2段（課・室・所・事務所）フィルター候補を抽出
     const divCandidates = [];
     topUnits.forEach((tu) => {
       if (deptFilter !== 'all' && tu.id !== deptFilter) return;
@@ -83,9 +215,20 @@
       }
 
       const meta = Data.getUnitTypeMeta(u.unitType);
-      const agg = isPlanned ? { headcount: 0, quota: u.quota || 0 } : Models.getUnitAggregate(org, u.id);
+      const agg = isPlanned ? { directHeadcount: 0, headcount: 0, quota: u.quota || 0 } : Models.getUnitAggregate(org, u.id);
       const isCollapsed = Boolean(uiState.editorCollapsed[u.id]) && !search && divFilter === 'all';
       const canDrag = canEdit && !isRoot && !isPlanned;
+      const isManagerUnit = !isPlanned && (isRoot || children.length > 0);
+      const mgrInfo = !isPlanned ? u.managerSummary : null;
+
+      let mgrBadgeHtml = '';
+      if (isManagerUnit && mgrInfo) {
+        if (mgrInfo.vacant) {
+          mgrBadgeHtml = '<span class="mgr-badge vacant" title="管理職が不在です（傘下効率 -12%・疲労増）">⚠管理職不在</span>';
+        } else if (mgrInfo.topMgrLabel) {
+          mgrBadgeHtml = `<span class="mgr-badge ${mgrInfo.understaffed ? 'under' : 'ok'}" title="直属管理職 ${mgrInfo.mgrCount}/${mgrInfo.mgrQuota}名">${esc(mgrInfo.topMgrLabel)}</span>`;
+        }
+      }
 
       let fulfillHtml = '';
       if (!isPlanned) {
@@ -116,32 +259,42 @@
         ? `<span class="pending-reorg-chip">📝予定(${pendingUnitCountMap[u.id]})</span>`
         : '';
 
+      const countText = isPlanned
+        ? `予定 定員${agg.quota}名`
+        : isManagerUnit
+        ? `👔直属${agg.directHeadcount}/${u.quota || 3} (計${agg.headcount}/${agg.quota})`
+        : `${agg.headcount}/${agg.quota}名`;
+
       const rowActions =
         !isRoot && !isPlanned
           ? `
             <div style="display:flex; align-items:center; gap:3px; flex-shrink:0;">
-              <span class="quota-pill" style="margin-right:3px;">${agg.headcount}/${agg.quota}名</span>
+              <span class="quota-pill" style="margin-right:3px;">${countText}</span>
               <button type="button" class="btn btn-sm" data-action="reorder-unit" data-unit-id="${esc(u.id)}" data-dir="top" ${!canEdit ? 'disabled' : ''} title="同じ階層内で建制順を筆頭へ">⏫</button>
               <button type="button" class="btn btn-sm" data-action="reorder-unit" data-unit-id="${esc(u.id)}" data-dir="up" ${!canEdit ? 'disabled' : ''} title="建制順を1つ上へ">⬆️</button>
               <button type="button" class="btn btn-sm" data-action="reorder-unit" data-unit-id="${esc(u.id)}" data-dir="down" ${!canEdit ? 'disabled' : ''} title="建制順を1つ下へ">⬇️</button>
               <button type="button" class="btn btn-sm" data-action="open-reorg-for-unit" data-unit-id="${esc(u.id)}" data-reorg-tab="move" ${!canEdit ? 'disabled' : ''} title="別の部・課・所へ所属移管">📦 移管</button>
             </div>
           `
-          : `<span class="quota-pill">${isPlanned ? `予定 定員${agg.quota}名` : `全庁 ${agg.headcount}/${agg.quota}名`}</span>`;
+          : `<span class="quota-pill">${countText}</span>`;
 
+      // カスタムPointerドラッグ対応（HTML5 draggableを使わないためドラッグ中もマウスホイール＆端自動スクロールが100%滑らかに動作！）
       const rowHtml = `
-        <div class="org-dnd-row ${isPlanned ? 'planned-unit' : ''} ${isRoot ? 'is-root' : ''}"
+        <div class="org-dnd-row ${isPlanned ? 'planned-unit' : ''} ${isRoot ? 'is-root' : ''} ${canDrag ? 'is-draggable' : ''}"
           style="margin-left:${Math.min(depth, 5) * 18}px; border-left-color:${meta.color};"
-          draggable="${canDrag ? 'true' : 'false'}"
           data-dnd-unit-id="${esc(u.id)}"
+          data-dnd-unit-name="${esc(u.name)}"
+          data-dnd-unit-type="${esc(u.unitType)}"
           data-dnd-parent-id="${esc(u.parentId || '')}"
+          data-dnd-can-drag="${canDrag ? '1' : '0'}"
           data-dnd-is-planned="${isPlanned ? '1' : '0'}">
           <div style="display:flex; align-items:center; gap:5px; min-width:0; flex-wrap:wrap; flex:1;">
-            ${canDrag ? '<span class="dnd-handle" title="ドラッグして別の部課へ移管／兄弟の上下へドロップで建制順変更">⠿</span>' : '<span style="display:inline-block; width:0.9rem;"></span>'}
+            ${canDrag ? '<span class="dnd-handle" title="つかんだままホイールスクロール＆上下端自動スクロール可能！">⠿</span>' : '<span style="display:inline-block; width:0.9rem;"></span>'}
             ${collapseBtn}
             <span class="lvl-tag" style="background:${meta.color}; color:#fff;">${esc(u.unitType)}</span>
             <strong style="font-size:0.88rem;">${esc(u.name)}</strong>
             ${u.isEnterprise ? '<span class="enterprise-chip">🏭公営</span>' : ''}
+            ${mgrBadgeHtml}
             ${isPlanned ? '<span class="planned-new-chip">🆕新設予定</span>' : ''}
             ${pendingBadge}
             ${fulfillHtml}
@@ -165,14 +318,14 @@
       return rowHtml + childrenHtml;
     }
 
-    const pendingPanel = Panes.renderPendingReorgsPanel ? Panes.renderPendingReorgsPanel(state, org) : '';
-
     return `
       ${pendingPanel}
+      ${modeTabsHtml}
       <div class="notice-banner" style="background:#eff6ff; border-color:#93c5fd; color:#1e3a8a; margin-bottom:0.5rem; font-size:0.82rem;">
-        <strong>🖱️ ドラッグ＆ドロップ操作ガイド：</strong>
-        行の <strong>⠿</strong> をつかんで、<strong>① 別の部・課・所の中央へドロップ → 「📦 所属移管（3Pt）」を改編案へ登録</strong> ／
-        <strong>② 同じ階層内の兄弟の上端・下端へドロップ → 「⬆️⬇️ 建制順（0Pt）」を即時変更</strong>！
+        <strong>🖱️ カスタムドラッグ＆ドロップ（ホイールスクロール＆上下端自動スクロール対応）：</strong>
+        行をつかんだまま<strong>マウスホイールで自由にスクロール</strong>できます！
+        <strong>① 別部課の中央へドロップ → 📦所属移管(3Pt)</strong> ／
+        <strong>② 兄弟の上下端へドロップ → ⬆️⬇️建制順(0Pt)</strong>（Escで中断）
       </div>
 
       <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:0.55rem; background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:6px 8px;">
@@ -191,7 +344,7 @@
         </div>
       </div>
 
-      <div class="org-editor-tree-wrap">
+      <div class="org-editor-tree-wrap" id="org-editor-tree-wrap">
         ${buildRow(org.rootUnitId, 0, null, null)}
       </div>
     `;

@@ -38,6 +38,8 @@
     splitFormDraft: null,
     moveFormMemo: '',
     // D&D 組織構造エディタ状態
+    editorMode: 'dnd', // 'dnd' | 'compare'
+    editorCompareOnlyChanges: false,
     editorDeptFilter: 'all',
     editorDivFilter: 'all',
     editorSearch: '',
@@ -144,7 +146,7 @@
   // ====== マルチウィンドウ管理 ======
   const WINDOW_DEFS = {
     org: { title: '🗂️ 組織図・部署', w: 880, h: 660, x: 8, y: 8 },
-    org_editor: { title: '🧭 組織構造エディタ（D&D移管・建制順）', w: 960, h: 720, x: 180, y: 16 },
+    org_editor: { title: '🧭 組織構造エディタ（D&D・改編前後比較）', w: 1080, h: 740, x: 120, y: 12 },
     reorg: { title: '🛠️ 部署改編・改革案', w: 780, h: 720, x: 520, y: 16 },
     bulk: { title: '🔄 一括組織改編', w: 600, h: 540, x: 460, y: 40 },
     juris: { title: '🗺️ 所掌・権限マップ', w: 980, h: 660, x: 160, y: 18 },
@@ -572,7 +574,7 @@
     chromeEl.innerHTML = `
       <header class="top-header">
         <div class="brand-area">
-          <span class="brand-title">🏛️ 庁舎の系譜 v1.1.0</span>
+          <span class="brand-title">🏛️ 庁舎の系譜 v1.2.0</span>
           <span class="era-badge" id="chrome-era-badge"></span>
           <button class="speed-btn paused-active" id="chrome-ev-btn" data-action="open-win" data-win-type="demand" style="display:none;"></button>
         </div>
@@ -917,12 +919,42 @@
       const unitFiscalCnt = !u.isPlanned && Models.getFiscalStaffByUnit ? Models.getFiscalStaffByUnit(org, u.id).length : 0;
       const fiscalBadge = unitFiscalCnt > 0 ? `<span class="fiscal-unit-chip" title="定員外の会計年度任用職員 ${unitFiscalCnt}名所属">🕒臨${unitFiscalCnt}</span>` : '';
 
+      const isManagerUnit = !u.isPlanned && (u.parentId === null || children.length > 0);
+      const mgrInfo = !u.isPlanned ? u.managerSummary : null;
+      let mgrBadgeHtml = '';
+      if (isManagerUnit && mgrInfo) {
+        if (mgrInfo.vacant) {
+          mgrBadgeHtml = '<span class="mgr-badge vacant" title="管理職が不在です（傘下効率 -12%・疲労増）">⚠管理職不在(-12%)</span>';
+        } else if (mgrInfo.topMgrLabel) {
+          mgrBadgeHtml = `<span class="mgr-badge ${mgrInfo.understaffed ? 'under' : 'ok'}" title="直属管理職 ${mgrInfo.mgrCount}/${mgrInfo.mgrQuota}名（筆頭：${esc(mgrInfo.topMgrLabel)}）">👔 ${esc(mgrInfo.topMgrLabel)}</span>`;
+        }
+      }
+
       const collapseBtn =
         children.length > 0 && u.parentId !== null
           ? `<button class="btn btn-sm" style="padding:0 4px; font-size:0.78rem;" data-action="toggle-collapse-unit" data-unit-id="${esc(u.id)}">${isCollapsed ? `▶(${children.length})` : '▼'}</button>`
           : '';
 
-      const qClass = u.isPlanned ? '' : agg.quota > 0 && agg.headcount === 0 ? 'empty' : agg.headcount < agg.quota * 0.85 ? 'under' : '';
+      const directQuota = u.quota || 3;
+      const qClass = u.isPlanned
+        ? ''
+        : isManagerUnit
+        ? agg.directHeadcount === 0
+          ? 'empty'
+          : agg.directHeadcount < directQuota || agg.headcount < agg.quota * 0.85
+          ? 'under'
+          : ''
+        : agg.quota > 0 && agg.headcount === 0
+        ? 'empty'
+        : agg.headcount < agg.quota * 0.85
+        ? 'under'
+        : '';
+
+      const quotaLabel = u.isPlanned
+        ? `予定 定員${agg.quota}名`
+        : isManagerUnit
+        ? `👔直属${agg.directHeadcount}/${directQuota} (計${agg.headcount}/${agg.quota})`
+        : `${agg.headcount}/${agg.quota}名`;
 
       return `
         <div>
@@ -932,13 +964,14 @@
               <span class="lvl-tag" style="background:${meta.color}; color:#fff;">${esc(u.unitType)}</span>
               <strong>${esc(u.name)}</strong>
               ${entBadge}
+              ${mgrBadgeHtml}
               ${fiscalBadge}
               ${plannedChip}
               ${pendingBadge}
               ${domChips}
               ${subtreeFulfillChip}
             </div>
-            <span class="quota-pill ${qClass}">${u.isPlanned ? `予定 定員${agg.quota}名` : `${agg.headcount}/${agg.quota}名`}</span>
+            <span class="quota-pill ${qClass}" title="${isManagerUnit ? `この部・課に直接所属する管理職 ${agg.directHeadcount}/${directQuota}名 ／ 傘下含む全体 ${agg.headcount}/${agg.quota}名` : `所属 ${agg.headcount}名 ／ 定員 ${agg.quota}名`}">${quotaLabel}</span>
           </div>
           ${
             children.length > 0 && !isCollapsed
@@ -1011,13 +1044,18 @@
       .map((l) => `<div style="font-size:0.84rem; color:#475569; margin-bottom:3px;">・<strong style="color:#1d4ed8;">${esc(l.dateStr)}</strong> ${esc(l.text)}</div>`)
       .join('');
 
+    const isSelManagerUnit = !isSelPlanned && (sel.parentId === null || childSubUnits.length > 0);
+    const selMgrInfo = !isSelPlanned ? sel.managerSummary : null;
+    const shieldPct = sel.mgrFatigueShield ? Math.round((1 - sel.mgrFatigueShield) * 100) : 0;
+
     return `
       <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px; flex-wrap:wrap;">
         <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
           <input type="text" class="form-input" id="org-tree-search" style="width:14rem; padding:0.25rem 0.55rem; font-size:0.88rem;" placeholder="🔍 部署名で検索..." value="${esc(uiState.orgTreeFilter)}">
-          <button class="btn btn-sm" data-action="collapse-to-divisions" title="課・所まで表示して係を折りたたみます（課・部ごとに傘下充足率％を表示）">課・所まで表示</button>
+          <button class="btn btn-sm" data-action="collapse-to-divisions" title="課・所まで表示して係を折りたたみます（課・部ごとに傘下充足率％と管理職直属人数を表示）">課・所まで表示</button>
           <button class="btn btn-sm" data-action="expand-all-units">全係を展開</button>
           <button class="btn btn-sm btn-primary" data-action="open-win" data-win-type="org_editor" title="ドラッグ＆ドロップで部の移管や建制順（並び順）を直感的に編集できます">🧭 D&D構造編集</button>
+          <button class="btn btn-sm" data-action="open-org-compare" title="現行組織図と改編発令後の予想組織図を左右に並べて比較します">🪞 改編前後を比較</button>
         </div>
         <span style="font-size:0.82rem; color:#64748b;">💡 右クリックまたは右パネルから移管・分割・建制順変更ができます</span>
       </div>
@@ -1041,16 +1079,16 @@
 
             <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:5px; margin-top:8px; text-align:center; font-size:0.84rem;">
               <div style="background:#fff; border:1px solid #e2e8f0; border-radius:4px; padding:4px;" data-tip="${esc(Data.HELP_TOOLTIPS.kpi_headcount)}">
-                <div style="color:#64748b;">直属 / 傘下計</div>
-                <strong>${selAgg.directHeadcount}名 / 計${selAgg.headcount}名</strong>
+                <div style="color:#64748b;">${isSelManagerUnit ? '👔 直属管理職 / 傘下計' : '直属 / 傘下計'}</div>
+                <strong>${selAgg.directHeadcount}/${sel.quota || 0}名 ／ 計${selAgg.headcount}名</strong>
               </div>
               <div style="background:#fff; border:1px solid #e2e8f0; border-radius:4px; padding:4px;" data-tip="${esc(Data.HELP_TOOLTIPS.unit_eff)}">
                 <div style="color:#64748b;">部署実効効率</div>
                 <strong>${selDiag.efficiencyPct || 100}%</strong>
               </div>
-              <div style="background:#fff; border:1px solid #e2e8f0; border-radius:4px; padding:4px;" data-tip="上位の部長・課長による指揮統率補正です。課長や部長が空席だと100%未満に低下します。">
-                <div style="color:#64748b;">管理職統率補正</div>
-                <strong>${selDiag.commandPct || 100}%</strong>
+              <div style="background:#fff; border:1px solid #e2e8f0; border-radius:4px; padding:4px;" data-tip="上位の部長・課長による指揮統率・労務負荷軽減補正です。管理職が空席だと効率低下・疲労悪化を招きます。">
+                <div style="color:#64748b;">管理職統率${shieldPct !== 0 ? ` (疲労${shieldPct > 0 ? `-${shieldPct}%` : `+${Math.abs(shieldPct)}%`})` : ''}</div>
+                <strong class="${selMgrInfo && selMgrInfo.vacant ? 'surface-bad' : ''}">${selDiag.commandPct || 100}%${selMgrInfo && selMgrInfo.vacant ? ' ⚠不在' : ''}</strong>
               </div>
             </div>
 
@@ -2039,6 +2077,8 @@
       '.org-tree-scroll',
       '.org-dossier-scroll',
       '.org-editor-tree-wrap',
+      '.org-compare-scroll-left',
+      '.org-compare-scroll-right',
       '.juris-matrix-wrap',
       '.vtp-list',
       '.reorg-plan-list',

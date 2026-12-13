@@ -3,11 +3,21 @@
 最終更新日: 2026-12-12
 
 ## 現在のステータス
-- **役所組織運営ゲーム『庁舎の系譜』v1.1.0** を実装・公開（外部批評全3フェーズ完遂の `v1.0.0` に加え、実機プレイ由来の7件のUI/UX・初期組織フィードバックをすべて反映）。
-- 常設回帰テスト `tests/run_all.js`（全8セクション・51項目）に **全項目合格（0 failures）** し、`origin/main` へプッシュ済み。
-- ※ `src/launcher/Program.cs` にセキュリティ＆安定化修正（パストラバーサル厳密化・20MB制限・アトミック保存・65秒ハートビート）を反映済みのため、Windows実機で **`src/launcher/build-exe.bat`** を1回実行すると `src/gov-org-sim/庁舎の系譜.exe` にも最新版ランチャーが反映されます（Web本体は既存 `.exe` からも即座に `v1.1.0` で動作します）。
+- **役所組織運営ゲーム『庁舎の系譜』v1.2.0** を実装・公開（`v1.1.0` に加え、ホイール＆端自動スクロール対応カスタムD&D・改編前後対照比較画面・管理職の可視化＆役割強化・放置時の全庁定員割れ/残務/赤字スパイラル根本修正の4項目を反映）。
+- 常設回帰テスト `tests/run_all.js`（全9セクション・67項目）に **全項目合格（0 failures）** し、`origin/main` へプッシュ済み。
+- ※ `src/launcher/Program.cs` にセキュリティ＆安定化修正（パストラバーサル厳密化・20MB制限・アトミック保存・65秒ハートビート）を反映済みのため、Windows実機で **`src/launcher/build-exe.bat`** を1回実行すると `src/gov-org-sim/庁舎の系譜.exe` にも最新版ランチャーが反映されます（Web本体は既存 `.exe` からも即座に `v1.2.0` で動作します）。
 
 ## 完了したこと（関連ファイルパス付き）
+- **v1.2.0 改善（ユーザー要望4件への対応）**:
+  - `src/gov-org-sim/js/main.js`・`src/gov-org-sim/js/ui-org-editor.js`・`src/gov-org-sim/css/style.css`
+    - 組織構造エディタのドラッグ＆ドロップをHTML5 `draggable` から **カスタムPointer/Mouse D&D** へ刷新し、**ドラッグ中のマウスホイールスクロール**・**上下端 `requestAnimationFrame` 自動スクロール**・操作プレビュー付きゴーストカード・`Esc`中断に対応
+  - `src/gov-org-sim/js/models-reorg.js`・`src/gov-org-sim/js/ui-org-editor.js`・`src/gov-org-sim/js/ui-reorg.js`・`src/gov-org-sim/js/ui.js`
+    - **`buildProjectedPreviewTree(org)`** と **`🪞 改編前 ⇄ 改編後 予想対照比較`** 画面を実装（現行組織図と予約改編発令後の予想図を左右2列並列表示、新設/廃止/移管元/移管先/分割/改定の色分けタグ・増減サマリー・変更箇所のみ表示フィルター）
+  - `src/gov-org-sim/js/models.js`・`src/gov-org-sim/js/simulation.js`・`src/gov-org-sim/js/ui.js`
+    - 部・課・所・首長層の直属管理職定員を3名へ拡充し初期配置も管理職3名＋実働係4〜7名フル配置へ増強（市役所 451/451名開始）
+    - 組織図・構造エディタに **`👔直属X/Y (計A/B)`** と **筆頭管理職／空席警告バッジ**（`⚠管理職不在(-12%)`）を表示し、管理職充足による傘下疲労軽減シールド（最大−12%）と空席時の疲労悪化を導入
+  - `src/gov-org-sim/js/simulation.js`
+    - 放置時に残務爆発・赤字拡大・全庁定員割れが起きていた原因を根本修正（4→5級昇任を管理職空席数で上限管理／自動新卒採用を実働係の欠員数ベースで算出／残務蓄積を充足率90%未満から＆上限キャップ設定／疲労閾値適正化）
 - **v1.1.0 改善（ユーザー要望7件への対応）**:
   - `src/gov-org-sim/js/ui.js`・`src/gov-org-sim/js/ui-reorg.js`・`src/gov-org-sim/js/main.js`
     - 移管先ピッカーに **課・室・所・事務所単位の第2段フィルター（`vtpDivFilter`）** を追加し、改編ウィンドウ（`780x720`）＆ピッカーリストを大型化

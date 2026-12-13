@@ -561,7 +561,223 @@
     return `${base}特命${suffix}`;
   }
 
-  // ====== v0.8 建制順（並び順）変更 ＆ 地方公営企業（独立採算会計） ======
+  // ====== v1.2 改編前 ⇄ 改編後 予想組織図の完全シミュレーション生成 ======
+  function buildProjectedPreviewTree(org) {
+    ensureOrgReorgState(org);
+    const beforeUnits = (org.units || []).map((u) => Object.assign({}, u, { domains: (u.domains || []).slice() }));
+    const afterMap = {};
+    const afterList = [];
+    beforeUnits.forEach((u) => {
+      const copy = Object.assign({}, u, { domains: (u.domains || []).slice(), afterTag: null, afterNote: '' });
+      afterMap[copy.id] = copy;
+      afterList.push(copy);
+    });
+
+    const beforeTags = {};
+    const addBeforeTag = (id, tag, note) => {
+      if (!id) return;
+      if (!beforeTags[id]) beforeTags[id] = { tag, note };
+    };
+
+    const getDescendantsInAfter = (rootId) => {
+      const res = [];
+      const stack = [rootId];
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        for (let i = 0; i < afterList.length; i++) {
+          if (afterList[i] && !afterList[i]._removed && afterList[i].parentId === cur) {
+            res.push(afterList[i].id);
+            stack.push(afterList[i].id);
+          }
+        }
+      }
+      return res;
+    };
+
+    const plans = org.pendingReorgs || [];
+    let totalCost = 0;
+    plans.forEach((plan) => {
+      totalCost += plan.cost || 0;
+      const p = plan.params || {};
+      if (plan.opType === 'create') {
+        const cu = (plan.createdUnits && plan.createdUnits[0]) || null;
+        const newId = cu ? cu.id : `prev_${plan.id}`;
+        const uType = p.customUnitType && p.customUnitType.trim() ? p.customUnitType.trim() : p.unitType || '係';
+        const node = {
+          id: newId,
+          name: (cu && cu.name) || p.name || '新設部署',
+          parentId: p.parentId || org.rootUnitId,
+          unitType: uType,
+          quota: typeof p.quota === 'number' ? p.quota : 5,
+          domains: Array.isArray(p.domains) ? p.domains.slice() : [],
+          sortOrder: 9000 + afterList.length,
+          afterTag: 'new',
+          afterNote: '新設予定'
+        };
+        afterMap[node.id] = node;
+        afterList.push(node);
+      } else if (plan.opType === 'edit') {
+        const u = afterMap[p.unitId];
+        if (u && !u._removed) {
+          const prevName = u.name;
+          if (p.name && p.name.trim()) u.name = p.name.trim();
+          const nt = p.customUnitType && p.customUnitType.trim() ? p.customUnitType.trim() : p.unitType;
+          if (nt) u.unitType = nt;
+          if (typeof p.quota === 'number' && !isNaN(p.quota)) u.quota = p.quota;
+          if (Array.isArray(p.domains)) u.domains = p.domains.slice();
+          u.afterTag = u.afterTag || 'edited';
+          u.afterNote = prevName !== u.name ? `改称（旧:${prevName}）` : '区分/定員/業務変更';
+          addBeforeTag(p.unitId, 'edited', '改定予定');
+        }
+      } else if (plan.opType === 'move') {
+        const u = afterMap[p.unitId];
+        const dest = afterMap[p.newParentId];
+        if (u && !u._removed && dest && !dest._removed) {
+          const oldParent = afterMap[u.parentId];
+          u.parentId = dest.id;
+          u.afterTag = 'moved_in';
+          u.afterNote = `移管先（旧:${oldParent ? oldParent.name : '—'}）`;
+          addBeforeTag(p.unitId, 'moved_out', `→ ${dest.name}へ移管`);
+        }
+      } else if (plan.opType === 'split') {
+        const u = afterMap[p.unitId];
+        if (u && !u._removed) {
+          const oldName = u.name;
+          if (p.nameA && p.nameA.trim()) u.name = p.nameA.trim();
+          if (p.unitTypeA) u.unitType = p.unitTypeA;
+          if (typeof p.quotaA === 'number') u.quota = p.quotaA;
+          if (Array.isArray(p.domainsA)) u.domains = p.domainsA.slice();
+          u.afterTag = 'split_a';
+          u.afterNote = `分割存続（旧:${oldName}）`;
+          addBeforeTag(p.unitId, 'split_src', '2分割予定');
+
+          const cuB = (plan.createdUnits && plan.createdUnits[0]) || null;
+          const bId = cuB ? cuB.id : `prev_b_${plan.id}`;
+          const parentB = p.placeUnderA ? u.id : p.parentIdB || u.parentId;
+          const nodeB = {
+            id: bId,
+            name: (p.nameB && p.nameB.trim()) || (cuB && cuB.name) || oldName + '第二',
+            parentId: parentB,
+            unitType: p.unitTypeB || u.unitType,
+            quota: typeof p.quotaB === 'number' ? p.quotaB : 3,
+            domains: Array.isArray(p.domainsB) ? p.domainsB.slice() : [],
+            sortOrder: (u.sortOrder || 100) + 5,
+            afterTag: 'split_b',
+            afterNote: `「${oldName}」から分割新設`
+          };
+          afterMap[bId] = nodeB;
+          afterList.push(nodeB);
+          if (Array.isArray(p.moveChildUnitIds)) {
+            p.moveChildUnitIds.forEach((cid) => {
+              const ch = afterMap[cid];
+              if (ch && !ch._removed) {
+                ch.parentId = bId;
+                ch.afterTag = 'moved_in';
+                ch.afterNote = `分割に伴い「${nodeB.name}」へ移管`;
+                addBeforeTag(cid, 'moved_out', `→ ${nodeB.name}へ移管`);
+              }
+            });
+          }
+        }
+      } else if (plan.opType === 'merge') {
+        const keep = afterMap[p.keepUnitId];
+        const absorb = afterMap[p.absorbUnitId];
+        if (keep && !keep._removed && absorb && !absorb._removed) {
+          const absName = absorb.name;
+          if (p.newName && p.newName.trim()) keep.name = p.newName.trim();
+          if (p.newUnitType) keep.unitType = p.newUnitType;
+          keep.quota = typeof p.targetQuota === 'number' ? p.targetQuota : clamp((keep.quota || 4) + (absorb.quota || 3), 2, 12);
+          const mergedDom = {};
+          (keep.domains || []).concat(absorb.domains || []).forEach((d) => { mergedDom[d] = true; });
+          keep.domains = Object.keys(mergedDom);
+          keep.afterTag = 'merged';
+          keep.afterNote = `「${absName}」を吸収統合`;
+          afterList.forEach((c) => {
+            if (c && !c._removed && c.parentId === absorb.id) c.parentId = keep.id;
+          });
+          absorb._removed = true;
+          addBeforeTag(p.keepUnitId, 'edited', `「${absName}」と統合`);
+          addBeforeTag(p.absorbUnitId, 'merged_away', `→ ${keep.name}へ統合`);
+        }
+      } else if (plan.opType === 'abolish') {
+        const u = afterMap[p.unitId];
+        if (u && !u._removed) {
+          const rmIds = [u.id].concat(getDescendantsInAfter(u.id));
+          rmIds.forEach((id) => {
+            if (afterMap[id]) afterMap[id]._removed = true;
+            addBeforeTag(id, 'abolish', '廃止予定');
+          });
+        }
+      } else if (plan.opType === 'bulk') {
+        const scopeIds = p.scopeUnitId && p.scopeUnitId !== 'all'
+          ? [p.scopeUnitId].concat(getDescendantsInAfter(p.scopeUnitId))
+          : afterList.filter((x) => !x._removed && x.parentId !== null).map((x) => x.id);
+        const scopeSet = {};
+        scopeIds.forEach((id) => { scopeSet[id] = true; });
+        afterList.forEach((u) => {
+          if (!u || u._removed || u.parentId === null || !scopeSet[u.id]) return;
+          if (p.mode === 'convert_type' && u.unitType === p.fromType) {
+            const toT = p.customToType && p.customToType.trim() ? p.customToType.trim() : p.toType;
+            if (toT) {
+              u.unitType = toT;
+              if (p.replaceSuffix && u.name.endsWith(p.fromType)) {
+                u.name = u.name.slice(0, -p.fromType.length) + toT;
+              }
+              u.afterTag = u.afterTag || 'bulk';
+              u.afterNote = `一括改組(${p.fromType}→${toT})`;
+              addBeforeTag(u.id, 'edited', '一括改組予定');
+            }
+          } else if (p.mode === 'rename_keyword' && p.findText && u.name.indexOf(p.findText) !== -1) {
+            u.name = u.name.split(p.findText).join(p.replaceText || '');
+            u.afterTag = u.afterTag || 'bulk';
+            u.afterNote = '一括改称';
+            addBeforeTag(u.id, 'edited', '一括改称予定');
+          } else if (p.mode === 'adjust_quota' && u.domains && u.domains.length > 0) {
+            u.quota = clamp((u.quota || 5) + (parseInt(p.deltaQuota, 10) || 0), 2, 12);
+            u.afterTag = u.afterTag || 'bulk';
+            u.afterNote = `定員査定(${u.quota}名)`;
+            addBeforeTag(u.id, 'edited', '定員査定予定');
+          }
+        });
+      }
+    });
+
+    const activeAfter = afterList.filter((u) => u && !u._removed);
+    const countKinds = (list) => {
+      const hasChild = {};
+      list.forEach((u) => { if (u.parentId) hasChild[u.parentId] = true; });
+      let depts = 0;
+      let sections = 0;
+      let quota = 0;
+      list.forEach((u) => {
+        quota += u.quota || 0;
+        if (u.parentId === null) return;
+        if (hasChild[u.id]) depts++;
+        else sections++;
+      });
+      return { total: list.length, depts, sections, quota };
+    };
+    const bStat = countKinds(beforeUnits);
+    const aStat = countKinds(activeAfter);
+
+    return {
+      beforeUnits,
+      afterUnits: activeAfter,
+      beforeTags,
+      diffStats: {
+        beforeTotal: bStat.total,
+        afterTotal: aStat.total,
+        beforeDepts: bStat.depts,
+        afterDepts: aStat.depts,
+        beforeSections: bStat.sections,
+        afterSections: aStat.sections,
+        beforeQuota: bStat.quota,
+        afterQuota: aStat.quota,
+        planCount: plans.length,
+        totalCost
+      }
+    };
+  }
 
   Object.assign(Models, {
     ensureOrgReorgState,
@@ -573,6 +789,7 @@
     getProjectedChildrenUnits,
     getProjectedUnitDepth,
     getProjectedDescendantUnitIds,
+    buildProjectedPreviewTree,
     calcReorgCost,
     queueReorgPlanAction,
     cancelReorgPlanAction,

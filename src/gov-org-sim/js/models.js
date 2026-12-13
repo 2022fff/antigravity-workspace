@@ -537,11 +537,11 @@
     const typeLabel = node.unitType || (parentId === null ? '本省・本庁' : hasChildren ? '課' : '係');
     const meta = Data.getUnitTypeMeta(typeLabel);
 
-    // 管理職配置用の直属ポスト定員（本庁2名、局・官房2名、部2名、課・室2名、末端係は4〜6名！）
+    // 管理職配置用の直属ポスト定員（本庁3名、局・官房・部3名、課・室・所3名、末端係は4〜7名！）
     let quota;
-    if (parentId === null) quota = 2;
-    else if (hasChildren) quota = 2;
-    else quota = clamp(node.quota || 5, 3, 7);
+    if (parentId === null) quota = 3;
+    else if (hasChildren) quota = 3;
+    else quota = clamp(node.quota || 5, 4, 7);
 
     const siblingCount = org.units.filter((u) => u.parentId === (parentId || null)).length;
     const isEnt = Boolean(node.isEnterprise || typeLabel === '公営企業局' || meta.isEnterprise);
@@ -774,38 +774,43 @@
     expandedTree.name = org.name;
     org.rootUnitId = buildInitialUnits(state, org, expandedTree, null);
 
-    // 厳格な階層別ポスト配置！
+    // 厳格な階層別ポスト配置！（本庁・局・部・課・所に管理職3名ずつ、末端係は定員4〜7名を100%充実配置）
     org.units.forEach((u) => {
       const roleLvl = getUnitRoleLevel(org, u);
       if (roleLvl === 'top') {
-        // 事務次官 / 副知事・副市長 2名（10級）
+        // 事務次官 / 副知事・副市長・技監 3名（9〜10級）
         org.staff.push(generateStaff(state, org, { jobType: 'admin', examCategory: 'upper', unitId: u.id, age: randInt(55, 60), grade: 10, roleType: 'line_manager' }));
         org.staff.push(generateStaff(state, org, { jobType: 'civil', examCategory: 'upper', unitId: u.id, age: randInt(54, 59), grade: 10, roleType: 'line_manager' }));
+        org.staff.push(generateStaff(state, org, { jobType: 'finance', examCategory: 'upper', unitId: u.id, age: randInt(52, 57), grade: 9, roleType: 'specialist' }));
       } else if (roleLvl === 'bureau') {
-        // 官房長・局長（10級または9級）＋ 審議官・次長（9級または8級）
+        // 官房長・局長 ＋ 審議官・次長 ＋ 参事官（3名）
         const g1 = org.tier === 'ministry' ? 10 : 9;
         const g2 = org.tier === 'ministry' ? 9 : 8;
+        const g3 = org.tier === 'ministry' ? 8 : 7;
         org.staff.push(generateStaff(state, org, { jobType: 'admin', examCategory: 'upper', unitId: u.id, age: randInt(52, 58), grade: g1, roleType: 'line_manager' }));
-        org.staff.push(generateStaff(state, org, { jobType: 'finance', examCategory: 'upper', unitId: u.id, age: randInt(49, 55), grade: g2, roleType: 'specialist' }));
+        org.staff.push(generateStaff(state, org, { jobType: 'finance', examCategory: 'upper', unitId: u.id, age: randInt(49, 55), grade: g2, roleType: 'line_manager' }));
+        org.staff.push(generateStaff(state, org, { jobType: 'admin', examCategory: 'upper', unitId: u.id, age: randInt(46, 53), grade: g3, roleType: 'specialist' }));
       } else if (roleLvl === 'dept') {
-        // 部長（9級）＋ 部次長・参事（8級）
+        // 部長（9級）＋ 部次長・参事（8級）＋ 副参事・調整官（7級）
         org.staff.push(generateStaff(state, org, { jobType: 'admin', examCategory: 'upper', unitId: u.id, age: randInt(50, 57), grade: 9, roleType: 'line_manager' }));
         org.staff.push(generateStaff(state, org, { jobType: 'admin', unitId: u.id, age: randInt(47, 54), grade: 8, roleType: 'line_manager' }));
+        org.staff.push(generateStaff(state, org, { jobType: 'finance', unitId: u.id, age: randInt(44, 51), grade: 7, roleType: 'specialist' }));
       } else if (roleLvl === 'division') {
-        // 課長・室長・所長（7〜8級）1名 ＋ 課長補佐・企画官（5〜6級）1名
-        const divHeadGrade = u.unitType === '課' ? (org.tier === 'ministry' ? 8 : 7) : (org.tier === 'ministry' ? 7 : 6);
-        const deputyGrade = org.tier === 'ministry' ? 6 : 5;
-        // 傘下係の主たる職種に合わせる
+        // 課長・室長・所長（7〜8級）1名 ＋ 課長補佐（6級）1名 ＋ 主幹・企画調整官（5級）1名
+        const divHeadGrade = u.unitType === '課' || /所|事務所/.test(u.unitType) ? (org.tier === 'ministry' ? 8 : 7) : (org.tier === 'ministry' ? 7 : 6);
+        const deputyGrade = org.tier === 'ministry' ? 6 : 6;
+        const staffMgrGrade = 5;
         const childSecs = getChildrenUnits(org, u.id);
         const sampleDomId = (childSecs[0] && childSecs[0].domains && childSecs[0].domains[0]) || 'civil_reg';
         const sampleDom = Data.DOMAIN_MAP[sampleDomId] || Data.DOMAINS[0];
-        org.staff.push(generateStaff(state, org, { jobType: sampleDom.jobTypes[0], examCategory: 'upper', unitId: u.id, age: randInt(44, 53), grade: divHeadGrade, roleType: 'line_manager' }));
-        org.staff.push(generateStaff(state, org, { jobType: sampleDom.jobTypes[0], unitId: u.id, age: randInt(37, 45), grade: deputyGrade, roleType: 'line_manager' }));
+        org.staff.push(generateStaff(state, org, { jobType: sampleDom.jobTypes[0], examCategory: 'upper', unitId: u.id, age: randInt(45, 54), grade: divHeadGrade, roleType: 'line_manager' }));
+        org.staff.push(generateStaff(state, org, { jobType: sampleDom.jobTypes[0], unitId: u.id, age: randInt(39, 48), grade: deputyGrade, roleType: 'line_manager' }));
+        org.staff.push(generateStaff(state, org, { jobType: sampleDom.jobTypes[0] || 'admin', unitId: u.id, age: randInt(36, 44), grade: staffMgrGrade, roleType: 'specialist' }));
       } else {
-        // 末端の係・班：必ず「係長（4級）1名 ＋ 主査/主任（3〜4級）1名 ＋ 係員（1〜2級）2〜4名」のみ！管理職（5級以上）は絶対に配置しない！
+        // 末端の係・班：必ず「係長（4級）1名 ＋ 主査/主任（3〜4級）1名 ＋ 係員（1〜2級）2〜5名」のみ！管理職（5級以上）は絶対に配置しない！
         const primaryDomainId = (u.domains && u.domains[0]) || 'civil_reg';
         const domDef = Data.DOMAIN_MAP[primaryDomainId] || Data.DOMAINS[0];
-        const count = clamp(u.quota || 5, 3, 6);
+        const count = clamp(u.quota || 5, 4, 7);
         for (let c = 0; c < count; c++) {
           const prefJob = c === count - 1 && Math.random() < 0.25 ? 'admin' : pick(domDef.jobTypes);
           let gradeOpt;
