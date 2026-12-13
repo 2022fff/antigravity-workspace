@@ -1712,3 +1712,84 @@ body.show-hints .hint-inline {
   text-decoration: line-through;
 }
 
+/* ====== v1.1 傘下集計充足率チップ ＆ D&D組織構造エディタ ====== */
+.subtree-fulfill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.06rem 0.42rem;
+  border-radius: 99px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+.subtree-fulfill-chip.good {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+  color: #047857;
+}
+.subtree-fulfill-chip.warn {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  color: #b45309;
+}
+.subtree-fulfill-chip.shortage {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #b91c1c;
+}
+
+.org-editor-tree-wrap {
+  max-height: 31rem;
+  overflow-y: auto;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 6px;
+  background: #f8fafc;
+}
+.org-dnd-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  margin-bottom: 4px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-left: 4px solid #3b82f6;
+  border-radius: 5px;
+  transition: background 0.1s, border-color 0.1s, box-shadow 0.1s;
+  position: relative;
+}
+.org-dnd-row:hover {
+  background: #f8fbff;
+}
+.org-dnd-row.dragging {
+  opacity: 0.45;
+  background: #e2e8f0;
+}
+.org-dnd-row.drop-inside {
+  background: #dbeafe !important;
+  border-color: #2563eb !important;
+  box-shadow: inset 0 0 0 2px #2563eb;
+}
+.org-dnd-row.drop-before {
+  border-top: 3px solid #059669 !important;
+}
+.org-dnd-row.drop-after {
+  border-bottom: 3px solid #059669 !important;
+}
+.dnd-handle {
+  cursor: grab;
+  color: #64748b;
+  font-size: 1rem;
+  line-height: 1;
+  user-select: none;
+  padding: 0 2px;
+}
+.dnd-handle:active {
+  cursor: grabbing;
+}
+
+

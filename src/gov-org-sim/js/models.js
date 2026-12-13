@@ -273,6 +273,42 @@
     return { headcount: 0, quota: u.quota || 0, directHeadcount: 0, totalSalaryCost: 0 };
   }
 
+  // 傘下すべての係・実働部署が所掌する分野の充足率（平均・最低・不足数）を集計（課・部・事務所の折りたたみ表示用）
+  function getUnitSubtreeFulfillment(org, unitId) {
+    const ids = [unitId].concat(getDescendantUnitIds(org, unitId));
+    const domSet = {};
+    for (let i = 0; i < ids.length; i++) {
+      const u = getUnitById(org, ids[i]);
+      if (!u || !u.domains || u.domains.length === 0) continue;
+      for (let j = 0; j < u.domains.length; j++) {
+        domSet[u.domains[j]] = true;
+      }
+    }
+    const domIds = Object.keys(domSet);
+    if (domIds.length === 0) return null;
+    let sum = 0;
+    let minF = 999;
+    let worstDomainId = null;
+    let shortageCount = 0;
+    domIds.forEach((dId) => {
+      const f = org.domainStats && org.domainStats[dId] ? org.domainStats[dId].fulfillment : 100;
+      sum += f;
+      if (f < minF) {
+        minF = f;
+        worstDomainId = dId;
+      }
+      if (f < 85) shortageCount++;
+    });
+    const worstDef = worstDomainId && Data.DOMAIN_MAP[worstDomainId];
+    return {
+      avgFulfillment: Math.round(sum / domIds.length),
+      minFulfillment: minF,
+      shortageCount,
+      domainCount: domIds.length,
+      worstDomainName: worstDef ? worstDef.shortName : ''
+    };
+  }
+
   // 部署の具体的な分掌事務リスト＆現場の生き物感実況を生成（Point 5）
   function getUnitDutiesAndStatus(org, unit) {
     if (!unit) return { clauses: [], vibeText: '', vibeColor: '#64748b' };
@@ -1756,6 +1792,7 @@
     getUnitRoleLevel,
     isOperationalUnit,
     getUnitAggregate,
+    getUnitSubtreeFulfillment,
     getUnitDutiesAndStatus,
     addHistory,
     captureSnapshot,

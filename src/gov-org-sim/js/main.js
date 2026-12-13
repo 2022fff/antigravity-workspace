@@ -465,8 +465,9 @@
           { label: '➕ 傘下に新部署を設置...', action: 'open-reorg-for', attrs: { 'data-reorg-tab': 'create' } },
           { label: '✏️ 名称・区分・定員・業務を編集...', action: 'open-reorg-for', attrs: { 'data-reorg-tab': 'edit' } },
           { label: '✂️ この部署を2つに分割...', action: 'open-reorg-for', attrs: { 'data-reorg-tab': 'split' }, disabled: isRoot },
-          { label: '🔀 上位組織へ移管...', action: 'open-reorg-for', attrs: { 'data-reorg-tab': 'move' }, disabled: isRoot },
+          { label: '📦 別の部課へ移管（移動）...', action: 'open-reorg-for', attrs: { 'data-reorg-tab': 'move' }, disabled: isRoot },
           { label: '🔗 他部署と統合...', action: 'open-reorg-for', attrs: { 'data-reorg-tab': 'merge' }, disabled: isRoot },
+          { label: '🧭 D&D構造エディタで移管・建制順編集...', action: 'open-win', attrs: { 'data-win-type': 'org_editor' } },
           { sep: true },
           { label: '🔄 傘下を一括改編（係→班など）...', action: 'open-bulk-for', attrs: { 'data-unit-id': isRoot ? 'all' : u.id }, disabled: !hasChildren && !isRoot },
           { label: '👥 所属職員・異動ボードを開く', action: 'open-hr-source', attrs: { 'data-unit-id': u.id } },
@@ -625,10 +626,154 @@
     });
   }
 
+  function captureReorgFormDraft() {
+    const nameAEl = document.getElementById('split-name-a');
+    if (nameAEl) {
+      const typeAEl = document.getElementById('split-type-a');
+      const typeBEl = document.getElementById('split-type-b');
+      const nameBEl = document.getElementById('split-name-b');
+      const qAEl = document.getElementById('split-quota-a');
+      const qBEl = document.getElementById('split-quota-b');
+      const memoEl = document.getElementById('split-memo');
+      UI.uiState.splitFormDraft = {
+        unitId: UI.uiState.selectedUnitId,
+        nameA: nameAEl.value,
+        nameB: nameBEl ? nameBEl.value : '',
+        typeA: typeAEl ? typeAEl.value : '係',
+        typeB: typeBEl ? typeBEl.value : '係',
+        quotaA: qAEl ? qAEl.value : '3',
+        quotaB: qBEl ? qBEl.value : '3',
+        domA: getCheckedValues('split-dom-a'),
+        domB: getCheckedValues('split-dom-b'),
+        moveChildren: getCheckedValues('split-move-child'),
+        memo: memoEl ? memoEl.value : ''
+      };
+    }
+    const moveMemoEl = document.getElementById('reorg-move-memo');
+    if (moveMemoEl) {
+      UI.uiState.moveFormMemo = moveMemoEl.value;
+    }
+  }
+
+  function bindOrgEditorDragAndDrop() {
+    let dragUnitId = null;
+    let dragParentId = null;
+    let lastDropRow = null;
+    let lastDropMode = null;
+
+    function clearDropClasses() {
+      if (lastDropRow) {
+        lastDropRow.classList.remove('drop-inside', 'drop-before', 'drop-after');
+        lastDropRow = null;
+      }
+      lastDropMode = null;
+    }
+
+    document.addEventListener('dragstart', (e) => {
+      const row = e.target.closest ? e.target.closest('.org-dnd-row[draggable="true"]') : null;
+      if (!row || !app.state) return;
+      const org = UI.getActiveOrg(app.state);
+      if (org.aiControlled) return;
+      dragUnitId = row.getAttribute('data-dnd-unit-id');
+      dragParentId = row.getAttribute('data-dnd-parent-id') || null;
+      row.classList.add('dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        try { e.dataTransfer.setData('text/plain', dragUnitId); } catch (_) {}
+      }
+    });
+
+    document.addEventListener('dragend', (e) => {
+      const row = e.target.closest ? e.target.closest('.org-dnd-row') : null;
+      if (row) row.classList.remove('dragging');
+      clearDropClasses();
+      dragUnitId = null;
+      dragParentId = null;
+    });
+
+    document.addEventListener('dragover', (e) => {
+      if (!dragUnitId || !app.state) return;
+      const row = e.target.closest ? e.target.closest('.org-dnd-row') : null;
+      if (!row) {
+        clearDropClasses();
+        return;
+      }
+      const targetId = row.getAttribute('data-dnd-unit-id');
+      if (!targetId || targetId === dragUnitId) {
+        clearDropClasses();
+        return;
+      }
+      const org = UI.getActiveOrg(app.state);
+      const desc = Models.getDescendantUnitIds(org, dragUnitId);
+      if (desc.indexOf(targetId) !== -1) {
+        clearDropClasses();
+        return;
+      }
+
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+
+      const targetParentId = row.getAttribute('data-dnd-parent-id') || null;
+      const isTargetPlanned = row.getAttribute('data-dnd-is-planned') === '1';
+      let mode = 'inside';
+      if (!isTargetPlanned && dragParentId && targetParentId && dragParentId === targetParentId) {
+        const rect = row.getBoundingClientRect();
+        const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+        if (relY < 0.28) mode = 'before';
+        else if (relY > 0.72) mode = 'after';
+        else mode = 'inside';
+      }
+
+      if (lastDropRow && lastDropRow !== row) clearDropClasses();
+      lastDropRow = row;
+      lastDropMode = mode;
+      row.classList.toggle('drop-before', mode === 'before');
+      row.classList.toggle('drop-after', mode === 'after');
+      row.classList.toggle('drop-inside', mode === 'inside');
+    });
+
+    document.addEventListener('drop', (e) => {
+      if (!dragUnitId || !app.state) return;
+      const row = e.target.closest ? e.target.closest('.org-dnd-row') : null;
+      const mode = lastDropMode || 'inside';
+      const srcId = dragUnitId;
+      clearDropClasses();
+      dragUnitId = null;
+      dragParentId = null;
+      if (!row) return;
+      e.preventDefault();
+
+      const targetId = row.getAttribute('data-dnd-unit-id');
+      if (!targetId || targetId === srcId) return;
+      const org = UI.getActiveOrg(app.state);
+      if (org.aiControlled) return;
+
+      if (mode === 'before' || mode === 'after') {
+        const r = Models.reorderUnitToPositionAction(app.state, org, srcId, targetId, mode);
+        if (!r.ok) return UI.showToast('建制順変更エラー', r.error, 'warn');
+        UI.renderAll(app, false);
+        UI.showToast('⬆️⬇️ 建制順を変更（ドラッグ）', `「${r.unit.name}」を同階層内 ${r.newRank}/${r.total}番目へ移動しました（0Pt）。`, 'info');
+      } else {
+        const srcUnit = Models.getUnitById(org, srcId);
+        if (srcUnit && srcUnit.parentId === targetId) return;
+        const res = Models.queueReorgPlanAction(app.state, org, 'move', {
+          unitId: srcId,
+          newParentId: targetId,
+          memo: '組織構造エディタからドラッグ移管'
+        });
+        if (!res.ok) return UI.showToast('所属移管エラー', res.error, 'warn');
+        const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
+        UI.renderAll(app, false);
+        UI.showToast('📦 所属移管案を登録（ドラッグ）', `${res.plan.summary}（−${res.cost}Pt確保・${nextInfo.shortLabel}発令）`, 'info');
+      }
+    });
+  }
+
   function bindEvents() {
     bindWindowDragAndResize();
     bindTooltips();
     bindRightClickContextMenu();
+    bindOrgEditorDragAndDrop();
 
     document.addEventListener('click', (e) => {
       const target = e.target.closest('[data-action]');
@@ -826,6 +971,8 @@
         case 'select-unit':
           UI.uiState.selectedUnitId = target.getAttribute('data-unit-id');
           UI.uiState.pickedSplitParentBId = null;
+          UI.uiState.splitFormDraft = null;
+          UI.uiState.moveFormMemo = '';
           if (GovSim.Campaigns && !org.aiControlled) {
             GovSim.Campaigns.markOnboardingStep(app.state, 'stepInspect');
             UI.renderChrome(app);
@@ -1095,18 +1242,29 @@
           break;
         }
         case 'vtp-set-dept':
+          captureReorgFormDraft();
           UI.uiState.vtpDeptFilter = target.getAttribute('data-dept');
+          UI.uiState.vtpDivFilter = 'all';
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'reorg' || w.type === 'hr' || w.type === 'staff_card') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        case 'vtp-set-div':
+          captureReorgFormDraft();
+          UI.uiState.vtpDivFilter = target.getAttribute('data-div') || 'all';
           UI.uiState.windows.forEach((w) => {
             if (w.type === 'reorg' || w.type === 'hr' || w.type === 'staff_card') UI.renderSingleWindow(app, w, false);
           });
           break;
         case 'pick-move-parent':
+          captureReorgFormDraft();
           UI.uiState.pickedMoveParentId = target.getAttribute('data-unit-id');
           UI.uiState.windows.forEach((w) => {
             if (w.type === 'reorg') UI.renderSingleWindow(app, w, false);
           });
           break;
         case 'pick-split-parent-b':
+          captureReorgFormDraft();
           UI.uiState.pickedSplitParentBId = target.getAttribute('data-unit-id');
           UI.uiState.windows.forEach((w) => {
             if (w.type === 'reorg') UI.renderSingleWindow(app, w, false);
@@ -1116,6 +1274,54 @@
           UI.uiState.pickedMergeTargetId = target.getAttribute('data-unit-id');
           UI.uiState.windows.forEach((w) => {
             if (w.type === 'reorg') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        case 'open-hr-policy':
+          UI.uiState.hrSubTab = 'policy';
+          UI.openWindow(app, 'hr');
+          break;
+        case 'open-reorg-for-unit': {
+          const uId = target.getAttribute('data-unit-id');
+          if (uId) UI.uiState.selectedUnitId = uId;
+          UI.uiState.reorgTab = target.getAttribute('data-reorg-tab') || 'move';
+          UI.uiState.splitFormDraft = null;
+          UI.uiState.moveFormMemo = '';
+          UI.openWindow(app, 'reorg');
+          break;
+        }
+        case 'editor-set-dept':
+          UI.uiState.editorDeptFilter = target.getAttribute('data-dept') || 'all';
+          UI.uiState.editorDivFilter = 'all';
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'org_editor') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        case 'editor-toggle-collapse': {
+          const uId = target.getAttribute('data-unit-id');
+          UI.uiState.editorCollapsed[uId] = !UI.uiState.editorCollapsed[uId];
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'org_editor') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        }
+        case 'editor-collapse-divisions': {
+          UI.uiState.editorCollapsed = {};
+          org.units.forEach((u) => {
+            if (u.parentId === null) return;
+            const ch = Models.getChildrenUnits(org, u.id);
+            if (ch.length > 0 && ch.every((c) => Models.getChildrenUnits(org, c.id).length === 0)) {
+              UI.uiState.editorCollapsed[u.id] = true;
+            }
+          });
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'org_editor') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        }
+        case 'editor-expand-all':
+          UI.uiState.editorCollapsed = {};
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'org_editor') UI.renderSingleWindow(app, w, false);
           });
           break;
         case 'apply-reorg-proposal': {
@@ -1282,6 +1488,7 @@
           });
           if (!res.ok) return UI.showToast('分割案登録エラー', res.error, 'warn');
           UI.uiState.pickedSplitParentBId = null;
+          UI.uiState.splitFormDraft = null;
           const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
           UI.renderAll(app, false);
           UI.showToast('2分割案を登録', `${res.plan.summary}（-${res.cost}Pt確保・${nextInfo.shortLabel}一斉発令）`, 'info');
@@ -1294,6 +1501,7 @@
             memo: document.getElementById('reorg-move-memo').value
           });
           if (!res.ok) return UI.showToast('移管案登録エラー', res.error, 'warn');
+          UI.uiState.moveFormMemo = '';
           const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
           UI.renderAll(app, false);
           UI.showToast('移管案を登録', `${res.plan.summary}（-${res.cost}Pt確保・${nextInfo.shortLabel}一斉発令）`, 'info');
@@ -1520,6 +1728,22 @@
         });
         return;
       }
+      const actionChange = e.target.getAttribute ? e.target.getAttribute('data-action-change') : null;
+      if (actionChange === 'vtp-set-div') {
+        captureReorgFormDraft();
+        UI.uiState.vtpDivFilter = e.target.value || 'all';
+        UI.uiState.windows.forEach((w) => {
+          if (w.type === 'reorg' || w.type === 'hr' || w.type === 'staff_card') UI.renderSingleWindow(app, w, false);
+        });
+        return;
+      }
+      if (actionChange === 'editor-set-div') {
+        UI.uiState.editorDivFilter = e.target.value || 'all';
+        UI.uiState.windows.forEach((w) => {
+          if (w.type === 'org_editor') UI.renderSingleWindow(app, w, false);
+        });
+        return;
+      }
       const id = e.target.id;
       if (id === 'bulk-scope-select') {
         UI.uiState.bulkScopeId = e.target.value;
@@ -1559,6 +1783,13 @@
         });
         const el = document.getElementById('org-tree-search');
         if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} }
+      } else if (targetEl.id === 'editor-search-input') {
+        UI.uiState.editorSearch = targetEl.value;
+        UI.uiState.windows.forEach((w) => {
+          if (w.type === 'org_editor') UI.renderSingleWindow(app, w, false);
+        });
+        const el = document.getElementById('editor-search-input');
+        if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} }
       } else if (targetEl.id === 'juris-search-input') {
         UI.uiState.jurisSearch = targetEl.value;
         UI.uiState.windows.forEach((w) => {
@@ -1575,6 +1806,7 @@
         const el = document.getElementById('ledger-search-input');
         if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} }
       } else if (targetEl.classList && targetEl.classList.contains('vtp-search-input')) {
+        captureReorgFormDraft();
         UI.uiState.vtpSearch = targetEl.value;
         const winDom = targetEl.closest('.slg-window');
         const wId = winDom ? winDom.getAttribute('data-win-id') : null;
@@ -1599,6 +1831,7 @@
       const t = e.target;
       const isSearch =
         t.id === 'org-tree-search' ||
+        t.id === 'editor-search-input' ||
         t.id === 'juris-search-input' ||
         t.id === 'ledger-search-input' ||
         (t.classList && t.classList.contains('vtp-search-input'));

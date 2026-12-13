@@ -202,26 +202,41 @@
         const childUnits = Models.getChildrenUnits(org, unit.id);
         const baseClean = unit.name.replace(/(係|班|課|室|部|局)$/, '');
 
+        // 移管先ピッカー・フィルター切替時に入力中の係名・設定が消えないようドラフトを復元
+        const draft = uiState.splitFormDraft && uiState.splitFormDraft.unitId === unit.id ? uiState.splitFormDraft : null;
+        const nameAVal = draft && draft.nameA !== undefined ? draft.nameA : baseClean + '第一' + unit.unitType;
+        const nameBVal = draft && draft.nameB !== undefined ? draft.nameB : baseClean + '第二' + unit.unitType;
+        const typeAVal = draft && draft.typeA ? draft.typeA : unit.unitType;
+        const typeBVal = draft && draft.typeB ? draft.typeB : unit.unitType;
+        const qAVal = draft && draft.quotaA !== undefined ? draft.quotaA : qA;
+        const qBVal = draft && draft.quotaB !== undefined ? draft.quotaB : qB;
+        const domAVal = draft && Array.isArray(draft.domA) ? draft.domA : domHalfA;
+        const domBVal = draft && Array.isArray(draft.domB) ? draft.domB : domHalfB;
+        const moveChildSet = draft && Array.isArray(draft.moveChildren)
+          ? draft.moveChildren.reduce((m, id) => { m[id] = true; return m; }, {})
+          : null;
+        const memoVal = draft && draft.memo !== undefined ? draft.memo : '';
+
         formHtml = `
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
             <div style="border:1px solid #cbd5e1; border-radius:6px; padding:7px; background:#f8fafc;">
               <strong style="color:#1d4ed8; font-size:0.88rem;">🅰️ 分割後A（存続・改称側）</strong>
-              <input type="text" class="form-input" id="split-name-a" value="${esc(baseClean + '第一' + unit.unitType)}" style="margin:4px 0;">
+              <input type="text" class="form-input" id="split-name-a" value="${esc(nameAVal)}" style="margin:4px 0;">
               <div style="display:flex; gap:4px; margin-bottom:5px;">
-                <select class="form-select" id="split-type-a">${unitTypeOptions(unit.unitType)}</select>
-                <input type="number" class="form-input" id="split-quota-a" value="${qA}" min="1" max="30" style="width:70px;">
+                <select class="form-select" id="split-type-a">${unitTypeOptions(typeAVal)}</select>
+                <input type="number" class="form-input" id="split-quota-a" value="${esc(qAVal)}" min="1" max="30" style="width:70px;">
               </div>
-              ${domainChecks('split-dom-a', domHalfA)}
+              ${domainChecks('split-dom-a', domAVal)}
             </div>
 
             <div style="border:1px solid #93c5fd; border-radius:6px; padding:7px; background:#eff6ff;">
               <strong style="color:#047857; font-size:0.88rem;">🅱️ 分割後B（分離新設側）</strong>
-              <input type="text" class="form-input" id="split-name-b" value="${esc(baseClean + '第二' + unit.unitType)}" style="margin:4px 0;">
+              <input type="text" class="form-input" id="split-name-b" value="${esc(nameBVal)}" style="margin:4px 0;">
               <div style="display:flex; gap:4px; margin-bottom:5px;">
-                <select class="form-select" id="split-type-b">${unitTypeOptions(unit.unitType)}</select>
-                <input type="number" class="form-input" id="split-quota-b" value="${qB}" min="1" max="30" style="width:70px;">
+                <select class="form-select" id="split-type-b">${unitTypeOptions(typeBVal)}</select>
+                <input type="number" class="form-input" id="split-quota-b" value="${esc(qBVal)}" min="1" max="30" style="width:70px;">
               </div>
-              ${domainChecks('split-dom-b', domHalfB)}
+              ${domainChecks('split-dom-b', domBVal)}
             </div>
           </div>
 
@@ -233,8 +248,10 @@
                   <div style="display:flex; gap:6px; flex-wrap:wrap;">
                     ${childUnits
                       .map(
-                        (ch, idx) =>
-                          `<label class="domain-check-item"><input type="checkbox" name="split-move-child" value="${esc(ch.id)}" ${idx >= Math.ceil(childUnits.length / 2) ? 'checked' : ''}><span>${esc(ch.name)}</span></label>`
+                        (ch, idx) => {
+                          const isChk = moveChildSet ? Boolean(moveChildSet[ch.id]) : idx >= Math.ceil(childUnits.length / 2);
+                          return `<label class="domain-check-item"><input type="checkbox" name="split-move-child" value="${esc(ch.id)}" ${isChk ? 'checked' : ''}><span>${esc(ch.name)}</span></label>`;
+                        }
                       )
                       .join('')}
                   </div>
@@ -244,7 +261,7 @@
           }
           <div class="form-group" style="margin-top:8px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px;">
-              <label class="form-label" style="margin:0;">🅱️ 分割後B側の設置先（別組織への直接移管可）</label>
+              <label class="form-label" style="margin:0;">🅱️ 分割後B側の移管先所属（別部・別課・所への直接移管可／入力内容は保持されます）</label>
               <div style="display:flex; gap:4px;">
                 <button type="button" class="btn btn-sm ${!uiState.pickedSplitParentBId || uiState.pickedSplitParentBId === unit.parentId ? 'btn-primary' : ''}" data-action="pick-split-parent-b" data-unit-id="${esc(unit.parentId)}">元の親と同じ</button>
                 <button type="button" class="btn btn-sm ${uiState.pickedSplitParentBId === unit.id ? 'btn-primary' : ''}" data-action="pick-split-parent-b" data-unit-id="${esc(unit.id)}">A側の直下</button>
@@ -255,10 +272,10 @@
               excludeIds: Models.getDescendantUnitIds(org, unit.id),
               includePlanned: true,
               actionName: 'pick-split-parent-b',
-              maxHeight: 135
+              maxHeight: 230
             })}
           </div>
-          <input type="text" class="form-input" id="split-memo" placeholder="分割理由メモ（任意）" style="margin-bottom:8px;">
+          <input type="text" class="form-input" id="split-memo" value="${esc(memoVal)}" placeholder="分割理由メモ（任意）" style="margin-bottom:8px;">
           <button class="btn btn-primary" data-action="exec-split-unit" ${!canEdit ? 'disabled' : ''}>📋 2分割案を登録（定例 5Pt ／ 別組織移管 6Pt）</button>
         `;
       }
@@ -270,10 +287,15 @@
         if (!uiState.pickedMoveParentId || exclude.indexOf(uiState.pickedMoveParentId) !== -1) {
           uiState.pickedMoveParentId = unit.parentId;
         }
+        const pickedDest = Models.getProjectedUnitById(org, uiState.pickedMoveParentId);
         formHtml = `
-          ${renderVisualUnitPicker(org, { pickedId: uiState.pickedMoveParentId, excludeIds: exclude, includePlanned: true, actionName: 'pick-move-parent', maxHeight: 220 })}
-          <input type="text" class="form-input" id="reorg-move-memo" placeholder="移管理由メモ（任意）" style="margin:8px 0;">
-          <button class="btn btn-primary" data-action="exec-move-unit" ${!canEdit ? 'disabled' : ''}>📋 移管案を登録（定例 3Pt）</button>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px; font-size:0.86rem;">
+            <div><strong>📦 別の部・課・所へ所属移管（移動）</strong>：選択中の移管先 → <strong style="color:#1d4ed8;">${pickedDest ? esc(pickedDest.name) : '未選択'}</strong></div>
+            <button type="button" class="btn btn-sm" data-action="open-win" data-win-type="org_editor">🧭 D&D構造エディタで移管・並替</button>
+          </div>
+          ${renderVisualUnitPicker(org, { pickedId: uiState.pickedMoveParentId, excludeIds: exclude, includePlanned: true, actionName: 'pick-move-parent', maxHeight: 340 })}
+          <input type="text" class="form-input" id="reorg-move-memo" value="${esc(uiState.moveFormMemo || '')}" placeholder="移管理由メモ（任意）" style="margin:8px 0;">
+          <button class="btn btn-primary" data-action="exec-move-unit" ${!canEdit ? 'disabled' : ''}>📋 所属移管案を登録（定例 3Pt）</button>
         `;
       }
     } else if (tab === 'merge') {
@@ -285,7 +307,7 @@
           if (Models.getDescendantUnitIds(org, u.id).indexOf(unit.id) !== -1) exclude.push(u.id);
         });
         formHtml = `
-          ${renderVisualUnitPicker(org, { pickedId: uiState.pickedMergeTargetId, excludeIds: exclude, disallowRoot: true, actionName: 'pick-merge-target', maxHeight: 190 })}
+          ${renderVisualUnitPicker(org, { pickedId: uiState.pickedMergeTargetId, excludeIds: exclude, disallowRoot: true, actionName: 'pick-merge-target', maxHeight: 260 })}
           <div style="display:grid; grid-template-columns:2fr 1fr; gap:6px; margin-top:6px;">
             <input type="text" class="form-input" id="reorg-merge-name" value="${esc(unit.name)}" placeholder="統合後の名称">
             <select class="form-select" id="reorg-merge-type">${unitTypeOptions(unit.unitType)}</select>
@@ -349,7 +371,7 @@
         <button class="btn btn-sm ${tab === 'edit' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="edit" ${isPlanned ? 'disabled' : ''}>✏️ 編集(2Pt)</button>
         <button class="btn btn-sm ${tab === 'create' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="create">➕ 新設(4〜10Pt)</button>
         <button class="btn btn-sm ${tab === 'split' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="split" ${isPlanned ? 'disabled' : ''}>✂️ 2分割(5Pt)</button>
-        <button class="btn btn-sm ${tab === 'move' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="move" ${isPlanned ? 'disabled' : ''}>🔀 移管(3Pt)</button>
+        <button class="btn btn-sm ${tab === 'move' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="move" ${isPlanned ? 'disabled' : ''}>📦 所属移管(3Pt)</button>
         <button class="btn btn-sm ${tab === 'merge' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="merge" ${isPlanned ? 'disabled' : ''}>🔗 統合(4Pt)</button>
         <button class="btn btn-sm ${tab === 'abolish' ? 'btn-primary' : ''}" data-action="set-reorg-tab" data-tab="abolish" ${isPlanned ? 'disabled' : ''}>🗑️ 廃止(2Pt)</button>
       </div>

@@ -1200,10 +1200,16 @@
             ['地域医療構想', 6, ['medical_hosp']], ['医師看護確保', 6, ['medical_hosp']], ['救急医療薬務', 6, ['medical_hosp']], ['国保医療指導', 5, ['medical_hosp']]
           ]),
           divSpec('感染症保健課', '課', '保健防疫', [
-            ['感染症予防', 6, ['health_infect']], ['疫学保健所統括', 6, ['health_infect']], ['予防接種健康', 5, ['health_infect']], ['食品衛生監視', 5, ['health_infect']]
+            ['感染症企画', 5, ['health_infect']], ['予防接種健康', 5, ['health_infect']]
+          ]),
+          divSpec('中央保健所', '所・支所・事務所', '保健所', [
+            ['感染症疫学調査', 6, ['health_infect']], ['食品生活衛生監視', 6, ['health_infect']], ['地域保健予防', 5, ['health_infect']]
           ]),
           divSpec('長寿介護課', '課', '長寿福祉', [
-            ['介護保険指導', 6, ['elder_welfare']], ['高齢者施設整備', 6, ['elder_welfare']], ['地域福祉保護', 5, ['elder_welfare']], ['障害保健福祉', 5, ['elder_welfare']]
+            ['介護保険指導', 6, ['elder_welfare']], ['高齢者施設整備', 6, ['elder_welfare']]
+          ]),
+          divSpec('中央福祉事務所', '所・支所・事務所', '福祉事務所', [
+            ['生活保護査察指導', 6, ['elder_welfare']], ['障害保健福祉支援', 5, ['elder_welfare']], ['広域福祉相談', 5, ['elder_welfare']]
           ]),
           divSpec('こども家庭課', '課', '児童子育て', [
             ['子育て支援企画', 6, ['child_edu']], ['保育認定施設', 6, ['child_edu']], ['児童相談保護', 5, ['child_edu']]
@@ -1225,13 +1231,13 @@
             ['建設業入札指導', 5, ['legal_audit']], ['都市計画住宅', 6, ['infra_urban']], ['建築指導審査', 5, ['infra_urban']]
           ]),
           divSpec('道路都市課', '課', '道路', [
-            ['道路計画改良', 6, ['infra_urban']], ['橋梁舗装維持', 6, ['infra_urban']], ['高速街路整備', 5, ['infra_urban']]
+            ['道路計画改良', 6, ['infra_urban']], ['高速街路整備', 5, ['infra_urban']]
           ]),
           divSpec('河川砂防課', '課', '河川砂防', [
             ['河川改修治水', 6, ['infra_urban']], ['砂防急傾斜対策', 6, ['infra_urban']]
           ]),
-          divSpec('中央土木事務所', '所・支所・事務所', '工務', [
-            ['用地管理許認可', 5, ['infra_urban']], ['道路河川工務', 6, ['infra_urban']]
+          divSpec('中央土木事務所', '所・支所・事務所', '土木工務', [
+            ['総務用地許認可', 5, ['general_affairs']], ['道路建設改良', 6, ['infra_urban']], ['道路橋梁維持', 6, ['infra_urban']], ['河川砂防工務', 6, ['infra_urban']], ['建築宅地指導', 5, ['infra_urban']]
           ])
         ]),
         grpNode('県営企業局', '公営企業局', [
@@ -1258,9 +1264,9 @@
       positionPreset: 'local',
       icon: '🏘️',
       name: 'ひばりヶ丘市役所',
-      subtitle: '中核市役所（約480名・約82係・年間予算 約1,440億円規模）',
+      subtitle: '中核市役所（約520名・約88係・年間予算 約1,440億円規模）',
       annualBudgetManYen: 14400000, // 1,440億円
-      desc: '住民生活の最前線を担う市役所。1係4〜6名のリアルな窓口・福祉・土木・上下水道の係体制と、1,400億円規模の本格的な自治体一般会計予算を運営します。',
+      desc: '住民生活の最前線を担う中核市役所。福祉事務所・保健所・土木事務所・上下水道局を備えたリアルな係体制と、1,400億円規模の自治体一般会計予算を運営します。',
       domainWeights: {
         civil_reg: 1.40, elder_welfare: 1.30, child_edu: 1.30, env_sanitation: 1.25,
         infra_urban: 1.15, health_infect: 1.15, tax_rev: 1.15, pr_citizen: 1.15,
@@ -1308,14 +1314,14 @@
           ])
         ]),
         grpNode('健康福祉部', '部', [
-          divSpec('社会福祉課', '課', '社会福祉', [
-            ['地域福祉総務', 5, ['elder_welfare']], ['生活保護相談', 6, ['elder_welfare']], ['障害者支援給付', 6, ['elder_welfare']]
+          divSpec('福祉事務所', '所・支所・事務所', '福祉事務所', [
+            ['地域福祉総務', 5, ['elder_welfare']], ['生活保護第一', 6, ['elder_welfare']], ['生活保護第二', 5, ['elder_welfare']], ['障害福祉支援', 6, ['elder_welfare']]
           ]),
           divSpec('高齢介護課', '課', '高齢介護', [
             ['介護保険認定', 6, ['elder_welfare']], ['介護給付指導', 5, ['elder_welfare']], ['地域包括ケア', 5, ['elder_welfare']]
           ]),
-          divSpec('保健予防センター', 'センター・部門', '保健予防', [
-            ['感染症予防接種', 6, ['health_infect']], ['成人健診増進', 5, ['health_infect']], ['母子精神保健', 5, ['health_infect']]
+          divSpec('保健所', '所・支所・事務所', '保健所', [
+            ['感染症予防対策', 6, ['health_infect']], ['保健予防健診', 5, ['health_infect']], ['生活衛生食品監視', 5, ['health_infect']], ['母子精神保健', 5, ['health_infect']]
           ]),
           divSpec('国保医療課', '課', '国保医療', [
             ['国民健康保険', 5, ['medical_hosp']], ['後期高齢医療助成', 5, ['medical_hosp']], ['地域医療救急連携', 5, ['medical_hosp']]
@@ -1334,10 +1340,10 @@
             ['商工融資誘致', 5, ['industry_tour']], ['観光プロモーション', 5, ['industry_tour']], ['農業振興農地', 5, ['agri_region']], ['農村林業整備', 4, ['agri_region']]
           ]),
           divSpec('都市計画建築課', '課', '都市建築', [
-            ['都市計画開発', 5, ['infra_urban']], ['建築住宅', 5, ['infra_urban']], ['公園緑地整備', 5, ['infra_urban']]
+            ['都市計画開発', 5, ['infra_urban']], ['建築住宅指導', 5, ['infra_urban']], ['公園緑地整備', 5, ['infra_urban']]
           ]),
-          divSpec('道路河川維持課', '課', '土木道路', [
-            ['道路建設改良', 6, ['infra_urban']], ['道路橋梁維持', 6, ['infra_urban']], ['河川排水路管理', 5, ['infra_urban']]
+          divSpec('土木事務所', '所・支所・事務所', '土木工務', [
+            ['道路建設改良', 6, ['infra_urban']], ['道路橋梁維持', 6, ['infra_urban']], ['河川水路管理', 5, ['infra_urban']], ['用地管理庶務', 4, ['general_affairs']]
           ])
         ]),
         grpNode('上下水道局', '公営企業局', [

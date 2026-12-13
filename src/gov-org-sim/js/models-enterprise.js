@@ -54,6 +54,26 @@
     return { ok: true, unit, newRank: nextIdx + 1, total: siblings.length };
   }
 
+  function reorderUnitToPositionAction(state, org, unitId, targetSiblingId, position) {
+    const unit = getUnitById(org, unitId);
+    const target = getUnitById(org, targetSiblingId);
+    if (!unit || !target || unit.id === target.id) return { ok: false, error: '並べ替え対象が不正です。' };
+    if (unit.parentId !== target.parentId) return { ok: false, error: '同じ上位組織内の兄弟部署同士でのみ建制順を並べ替えできます。' };
+    ensureUnitSortOrders(org);
+    const siblings = getChildrenUnits(org, unit.parentId);
+    const fromIdx = siblings.findIndex((u) => u.id === unit.id);
+    if (fromIdx === -1) return { ok: false, error: '対象部署が見つかりません。' };
+    siblings.splice(fromIdx, 1);
+    let targetIdx = siblings.findIndex((u) => u.id === target.id);
+    if (targetIdx === -1) return { ok: false, error: '移動先部署が見つかりません。' };
+    if (position === 'after') targetIdx += 1;
+    siblings.splice(targetIdx, 0, unit);
+    siblings.forEach((u, i) => {
+      u.sortOrder = (i + 1) * 10;
+    });
+    return { ok: true, unit, newRank: targetIdx + 1, total: siblings.length };
+  }
+
   function getEnterpriseUnits(org) {
     return (org.units || []).filter((u) => Boolean(u.isEnterprise));
   }
@@ -154,6 +174,7 @@
   Object.assign(Models, {
     ensureUnitSortOrders,
     reorderUnitAction,
+    reorderUnitToPositionAction,
     getEnterpriseUnits,
     getEnterpriseRootForUnit,
     ENTERPRISE_ELIGIBLE_DOMAINS,

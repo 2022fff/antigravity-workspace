@@ -274,6 +274,86 @@ function loadApp() {
     check(c1965 === 0, `1965 easy Day-1 has 0 false budget constraints (got ${c1965})`);
   }
 
+  console.log('\n=== 8. v1.1.0 UX, D&D Editor, HR/Policy, Folded Fulfillment & Real Templates ===');
+  {
+    const st11 = Sim.createNewGameState({ difficulty: 'normal', selectedTier: 'municipality', randomizeStart: false, startYear: 2025 });
+    const muni = Juris.getOrgByTier(st11, 'municipality');
+    const pref = Juris.getOrgByTier(st11, 'prefecture');
+
+    // (1) Realistic Welfare Office, Public Health Center, and substantial Civil Works Office
+    const mWelfare = muni.units.find((u) => u.name === '福祉事務所');
+    const mHealth = muni.units.find((u) => u.name === '保健所');
+    const mCivil = muni.units.find((u) => u.name === '土木事務所');
+    const pHealth = pref.units.find((u) => u.name === '中央保健所');
+    const pWelfare = pref.units.find((u) => u.name === '中央福祉事務所');
+    const pCivil = pref.units.find((u) => u.name === '中央土木事務所');
+    check(Boolean(mWelfare) && Models.getChildrenUnits(muni, mWelfare.id).length >= 4, 'municipality has 福祉事務所 (4+ sections)');
+    check(Boolean(mHealth) && Models.getChildrenUnits(muni, mHealth.id).length >= 4, 'municipality has 保健所 (4+ sections)');
+    check(Boolean(mCivil) && Models.getChildrenUnits(muni, mCivil.id).length >= 4, 'municipality has 土木事務所 (4+ sections)');
+    check(Boolean(pHealth) && Boolean(pWelfare) && Boolean(pCivil) && Models.getChildrenUnits(pref, pCivil.id).length >= 5,
+      'prefecture has 中央保健所, 中央福祉事務所, and expanded 5-section 中央土木事務所');
+
+    // (2) Visual unit picker supports 課・所 (division/office) filter
+    UI.uiState.vtpDeptFilter = 'all';
+    UI.uiState.vtpDivFilter = mWelfare.id;
+    const pickerHtml = UI.renderVisualUnitPicker(muni, { pickedId: mWelfare.id, includePlanned: true, actionName: 'pick-move-parent', maxHeight: 300 });
+    check(pickerHtml.includes('data-action-change="vtp-set-div"') && pickerHtml.includes('福祉事務所') && !pickerHtml.includes('土木事務所</span>'),
+      'visual unit picker filters cleanly by 課・所 (福祉事務所)');
+    UI.uiState.vtpDivFilter = 'all';
+
+    // (3) Split form draft preserved when switching parentIdB
+    const sec0 = muni.units.find((u) => u.unitType === '係');
+    UI.uiState.selectedUnitId = sec0.id;
+    UI.uiState.reorgTab = 'split';
+    UI.uiState.splitFormDraft = {
+      unitId: sec0.id, nameA: '独自カスタムA係', nameB: '独自カスタムB係',
+      typeA: '係', typeB: '係', quotaA: '4', quotaB: '3',
+      domA: sec0.domains, domB: sec0.domains, moveChildren: [], memo: 'ドラフト保持テスト'
+    };
+    UI.uiState.pickedSplitParentBId = mCivil.id;
+    const splitHtml = ctx.GovSim.UIPanes.renderReorgWindowBody(st11, muni);
+    check(splitHtml.includes('独自カスタムA係') && splitHtml.includes('独自カスタムB係') && splitHtml.includes('ドラフト保持テスト'),
+      'split form preserves custom names & memo when parentIdB changes');
+    UI.uiState.splitFormDraft = null;
+
+    // (4) No stale 上位組織へ移管 label + prominent move button in org panel
+    check(!allJs.includes('上位組織へ移管'), 'no stale 上位組織へ移管 wording');
+    const orgWin = UI.openWindow(App, 'org');
+    App.state = st11;
+    UI.uiState.selectedUnitId = mWelfare.id;
+    UI.renderSingleWindow(App, orgWin, false);
+    const orgBodyHtml = elMap[`body-${orgWin.id}`].innerHTML;
+    check(orgBodyHtml.includes('📦 所属移管') && orgBodyHtml.includes('🧭 D&D構造編集'), 'org panel shows prominent 所属移管 & D&D editor buttons');
+
+    // (5) Folded divisions/departments display aggregated subtree fulfillment %
+    const subF = Models.getUnitSubtreeFulfillment(muni, mWelfare.id);
+    check(subF && typeof subF.avgFulfillment === 'number' && orgBodyHtml.includes('subtree-fulfill-chip'),
+      `divisions/depts display subtree fulfillment chip (avg=${subF ? subF.avgFulfillment : '?'}%)`);
+
+    // (6) Dedicated D&D Org Structure Editor & arbitrary-position reorder action
+    const edHtml = ctx.GovSim.UIPanes.renderOrgEditorWindowBody(st11, muni);
+    check(edHtml.includes('org-dnd-row') && edHtml.includes('draggable="true"'), 'D&D Org Structure Editor renders draggable tree rows');
+    const topDepts = Models.getChildrenUnits(muni, muni.rootUnitId);
+    const lastDept = topDepts[topDepts.length - 1];
+    const firstDept = topDepts[0];
+    const reo = Models.reorderUnitToPositionAction(st11, muni, lastDept.id, firstDept.id, 'before');
+    const afterDepts = Models.getChildrenUnits(muni, muni.rootUnitId);
+    check(reo.ok && afterDepts[0].id === lastDept.id, 'reorderUnitToPositionAction moves unit before target sibling');
+
+    // (7) Salary, annual recruitment, and welfare moved from Policy to HR
+    UI.uiState.hrSubTab = 'policy';
+    const hrWin = UI.openWindow(App, 'hr');
+    UI.renderSingleWindow(App, hrWin, false);
+    const hrHtml = elMap[`body-${hrWin.id}`].innerHTML;
+    const polWin = UI.openWindow(App, 'policy');
+    UI.renderSingleWindow(App, polWin, false);
+    const polHtml = elMap[`body-${polWin.id}`].innerHTML;
+    check(hrHtml.includes('職員給与水準') && hrHtml.includes('来春の新卒採用予定数') && hrHtml.includes('福利厚生'),
+      'HR window now hosts salary, annual recruitment, and welfare controls');
+    check(!polHtml.includes('adj-salary') && polHtml.includes('open-hr-policy'),
+      'Policy window no longer hides salary/recruitment and links to HR');
+  }
+
   console.log(fails === 0 ? '\nALL REPOSITORY TESTS PASSED' : `\n${fails} FAILURE(S)`);
   process.exit(fails ? 1 : 0);
 })();
