@@ -137,7 +137,54 @@
     };
   }
 
+  function pickEventEpicenters(state, chosen) {
+    if (!GovSim.GeoMap) return null;
+    const gm = GovSim.GeoMap.ensureMapState(state);
+    if (!gm) return null;
+    const multKeys = chosen && chosen.multipliers ? Object.keys(chosen.multipliers) : [];
+    const hasSpatialDomain = multKeys.some((dId) => {
+      const s = GovSim.GeoMap.FIELD_SENSITIVITY && GovSim.GeoMap.FIELD_SENSITIVITY[dId];
+      return s && s.weight > 0;
+    });
+    if (!hasSpatialDomain) return null;
+    const isDisaster = Boolean(chosen && chosen.multipliers && (chosen.multipliers.disaster || chosen.multipliers.infra_urban));
+    const isHealth = Boolean(chosen && chosen.multipliers && (chosen.multipliers.health_infect || chosen.multipliers.medical_hosp));
+    const out = {};
+    ['national', 'prefecture', 'municipality'].forEach((scale) => {
+      const layer = gm[scale];
+      if (!layer || !Array.isArray(layer.zones) || layer.zones.length === 0) return;
+      const nonHq = layer.zones.filter((z) => !z.isHq);
+      const pool = nonHq.length > 0 ? nonHq : layer.zones;
+      const scored = pool.map((z) => {
+        let score = 0.4 + Math.random() * 0.6;
+        if (isDisaster) score += (z.disasterRisk || 0.5) * 1.1;
+        else if (isHealth) score += (z.agingPct || 28) / 45 + (z.population > 0 ? 0.25 : 0);
+        else {
+          let wSum = 0;
+          multKeys.forEach((dId) => {
+            if (z.domainWeights && z.domainWeights[dId]) wSum += z.domainWeights[dId];
+          });
+          score += wSum / Math.max(1, multKeys.length);
+        }
+        return { id: z.id, score };
+      });
+      scored.sort((a, b) => b.score - a.score);
+      out[scale] = [scored[0].id];
+    });
+    return Object.keys(out).length > 0 ? out : null;
+  }
+
   function createEventInstance(state, chosen) {
+    const regionIdsByScale = pickEventEpicenters(state, chosen);
+    let epicenterZoneIds = undefined;
+    if (regionIdsByScale) {
+      epicenterZoneIds = {};
+      Object.keys(regionIdsByScale).forEach((sc) => {
+        if (Array.isArray(regionIdsByScale[sc]) && regionIdsByScale[sc].length > 0) {
+          epicenterZoneIds[sc] = regionIdsByScale[sc][0];
+        }
+      });
+    }
     return {
       uid: Models.nextId(state, 'ev'),
       id: chosen.id,
@@ -148,6 +195,8 @@
       hint: chosen.hint,
       multipliers: Object.assign({}, chosen.multipliers),
       grantMod: chosen.grantMod || 1.0,
+      regionIdsByScale: regionIdsByScale || undefined,
+      epicenterZoneIds,
       startedDate: Models.formatDateFull(state.date),
       remainingDays: chosen.durationDays,
       totalDays: chosen.durationDays
@@ -177,9 +226,10 @@
     return curVal;
   }
 
-  // 1組織の高速一括再計算（O(U + N) 管理職統率効果＋公会計人件費集計つき）
+  // 1組織の高速一括再計算（O(U + N) 管理職統率効果＋公会計人件費集計＋空間カバレッジ連動つき）
   function recalculateOrg(state, org, options) {
     options = options || {};
+    if (GovSim.GeoMap) GovSim.GeoMap.ensureMapState(state);
     const year = state.date.year;
     const era = Data.getEraForYear(year);
     const welfareEff = getWelfareEffects(org, year);
@@ -738,11 +788,14 @@
     const orgFiscalRatio = org.staff.length > 0 ? (org.fiscalStaff || []).length / org.staff.length : 0;
     const orgFiscalDrag = orgFiscalRatio > 0.18 ? Models.clamp(1.0 - (orgFiscalRatio - 0.18) * 0.9, 0.82, 1.0) : 1.0;
 
+    const fiscalTypes = Models.FISCAL_TYPES || {};
+    const defaultFiscalType = fiscalTypes.part_time || { outputMult: 0.60, welfareRate: 0.10 };
     const fiscalByDomain = {};
     (org.fiscalStaff || []).forEach((fs) => {
       if (!fiscalByDomain[fs.domainId]) fiscalByDomain[fs.domainId] = { count: 0, partCount: 0, fullCount: 0, rawPower: 0, entRawPower: 0 };
       const bucket = fiscalByDomain[fs.domainId];
-      const baseMult = fs.fiscalType === 'full_time' ? 0.82 : 0.56;
+      const ft = Object.prototype.hasOwnProperty.call(fiscalTypes, fs.fiscalType) ? fiscalTypes[fs.fiscalType] : defaultFiscalType;
+      const baseMult = typeof ft.outputMult === 'number' ? ft.outputMult : 0.60;
       const pwr = 15.0 * baseMult;
       bucket.count++;
       if (fs.fiscalType === 'full_time') bucket.fullCount++;
@@ -750,6 +803,41 @@
       bucket.rawPower += pwr;
       if (unitEntMap[fs.unitId]) bucket.entRawPower += pwr;
     });
+
+    // 空間カバレッジ算出前に本庁系分野 digital_dx の最新充足率を反映（同tick内のDX増強を即座に窓口距離減衰緩和へ反映）
+    if (Data.DOMAIN_MAP && Data.DOMAIN_MAP.digital_dx) {
+      const dxD = Data.DOMAIN_MAP.digital_dx;
+      const dxDem = demands.digital_dx || 0;
+      const dxBucket = fiscalByDomain.digital_dx || { count: 0, rawPower: 0, entRawPower: 0 };
+      const dxBgKey = dxD.budgetGroup || 'industry_dx';
+      const dxBMult = budgetGroupMult[dxBgKey] || 1.0;
+      const dxReg = regStaffByDomain.digital_dx || 0;
+      const dxFiscalEff =
+        dxBucket.count > Math.max(2, dxReg * 0.35)
+          ? Models.clamp(1.0 - (dxBucket.count - Math.max(2, dxReg * 0.35)) * 0.045, 0.72, 1.0)
+          : 1.0;
+      const dxCommon = dxBMult * dxOrgBonus * welfareEff.outputMult * interGovEffMult * affairsBottleneckMult * orgFiscalDrag * dxFiscalEff;
+      const dxFiscalOut = dxBucket.count > 0 ? Math.round(dxBucket.rawPower * dxCommon) : 0;
+      let dxCapNow = Math.round((capacities.digital_dx || 0) + dxFiscalOut);
+      const dxGCon = budgetConstraints && budgetConstraints.groups[dxBgKey];
+      if (dxGCon && dxGCon.constrained && dxCapNow > 0) {
+        const dxLimit = Math.max(8, Math.round(dxDem * Models.clamp(dxGCon.fundingRatio * 1.0, 0.3, 1.0) + dxCapNow * 0.12));
+        if (dxCapNow > dxLimit) dxCapNow = dxLimit;
+      }
+      const dxFreshFulfill = dxDem > 0 ? Math.round((dxCapNow / dxDem) * 100) : 100;
+      if (!org.domainStats.digital_dx) org.domainStats.digital_dx = { backlog: 0 };
+      org.domainStats.digital_dx.fulfillment = dxFreshFulfill;
+    }
+
+    // 空間カバレッジ算出（地方機関の配置と配置職員・処理力に基づく距離減衰・カバレッジ補正）
+    const unitOutputsByUnitId = {};
+    org.units.forEach((u) => {
+      unitOutputsByUnitId[u.id] = u.diagnostics ? u.diagnostics.unitTotalOutput || 0 : 0;
+    });
+    const spatialSummary = GovSim.GeoMap
+      ? GovSim.GeoMap.computeSpatialCoverage(state, org, unitOutputsByUnitId)
+      : null;
+    org.spatialSummary = spatialSummary;
 
     org.domainBreakdowns = {};
     Data.DOMAINS.forEach((d) => {
@@ -768,8 +856,12 @@
       const commonMult = bMult * dxOrgBonus * welfareEff.outputMult * interGovEffMult * gaFlow * orgFiscalDrag * domFiscalEff;
       const fiscalOutput = fiscalCount > 0 ? Math.round(fBucket.rawPower * commonMult) : 0;
       const entFiscalOutput = fBucket.entRawPower > 0 ? Math.round(fBucket.entRawPower * commonMult) : 0;
-      const staffCap = Math.round(capacities[d.id] + fiscalOutput);
-      const entCap = Math.round((enterpriseCapacities[d.id] || 0) + entFiscalOutput);
+      const spatialMult =
+        spatialSummary && spatialSummary.domainSpatialMult && typeof spatialSummary.domainSpatialMult[d.id] === 'number'
+          ? spatialSummary.domainSpatialMult[d.id]
+          : 1.0;
+      const staffCap = Math.round((capacities[d.id] + fiscalOutput) * spatialMult);
+      const entCap = Math.round(((enterpriseCapacities[d.id] || 0) + entFiscalOutput) * spatialMult);
       const bgKey = d.budgetGroup || 'admin';
       const gConstraint = budgetConstraints && budgetConstraints.groups[bgKey];
 
@@ -797,6 +889,7 @@
         eventTrend: evMeta.eventTrend,
         capacity: cap,
         staffCapacity: staffCap,
+        spatialMult: Math.round(spatialMult * 100) / 100,
         fiscalCount,
         fiscalPartCount: fBucket.partCount,
         fiscalFullCount: fBucket.fullCount,
@@ -816,6 +909,7 @@
         capacity: {
           totalCapacity: cap,
           staffCapacity: staffCap,
+          spatialMult: Math.round(spatialMult * 100) / 100,
           fiscalCount,
           fiscalPartCount: fBucket.partCount,
           fiscalFullCount: fBucket.fullCount,
@@ -849,8 +943,11 @@
     const items = [];
     let totalEntSalary = 0;
     let totalEntFiscalCost = 0;
+    let totalEntFiscalWelfare = 0;
     let netGeneralTransfer = 0;
     let feeDissatDelta = 0;
+    const fiscalTypes = Models.FISCAL_TYPES || {};
+    const defaultFiscalType = fiscalTypes.part_time || { outputMult: 0.60, welfareRate: 0.10 };
 
     entUnits.forEach((ent) => {
       if (!ent.enterpriseConfig) {
@@ -867,15 +964,20 @@
       const agg = Models.getUnitAggregate(org, ent.id);
       const regSalary = agg ? agg.totalSalaryCost : 0;
       let entFiscalCost = 0;
+      let entFiscalWelfare = 0;
       let entFiscalCount = 0;
       (org.fiscalStaff || []).forEach((f) => {
         if (descSet[f.unitId]) {
           entFiscalCount++;
-          entFiscalCost += Models.getFiscalStaffMonthlyWageFor(org, f.fiscalType);
+          const ft = Object.prototype.hasOwnProperty.call(fiscalTypes, f.fiscalType) ? fiscalTypes[f.fiscalType] : defaultFiscalType;
+          const w = Models.getFiscalStaffMonthlyWageFor(org, f.fiscalType);
+          const rate = typeof ft.welfareRate === 'number' ? ft.welfareRate : 0.10;
+          entFiscalCost += w;
+          entFiscalWelfare += Math.max(1, Math.round(w * rate));
         }
       });
 
-      const entWelfareCost = Math.round(regSalary * 0.06 + entFiscalCost * 0.11);
+      const entWelfareCost = Math.round(regSalary * 0.06) + entFiscalWelfare;
       const facilityMaint = Math.round((regSalary + entFiscalCost) * 0.55);
       const totalExpense = Math.max(100, regSalary + entFiscalCost + entWelfareCost + facilityMaint);
       const feeIndex = cfg.feeIndex || 100;
@@ -934,6 +1036,7 @@
 
       totalEntSalary += regSalary;
       totalEntFiscalCost += entFiscalCost;
+      totalEntFiscalWelfare += entFiscalWelfare;
       netGeneralTransfer += transferToGeneral;
 
       items.push({
@@ -954,7 +1057,7 @@
       });
     });
 
-    return { items, totalEntSalary, totalEntFiscalCost, netGeneralTransfer, feeDissatDelta };
+    return { items, totalEntSalary, totalEntFiscalCost, totalEntFiscalWelfare, netGeneralTransfer, feeDissatDelta };
   }
 
   function computeMonthlyFinance(state, org) {
@@ -1004,15 +1107,19 @@
     const entFin = computeEnterprisesFinance(state, org);
     salaryTotal = Math.max(0, salaryTotal - entFin.totalEntSalary);
 
+    const fiscalTypes = Models.FISCAL_TYPES || {};
+    const defaultFiscalType = fiscalTypes.part_time || { outputMult: 0.60, welfareRate: 0.10 };
     let allFiscalCost = 0;
     let allFiscalWelfare = 0;
     (org.fiscalStaff || []).forEach((f) => {
+      const ft = Object.prototype.hasOwnProperty.call(fiscalTypes, f.fiscalType) ? fiscalTypes[f.fiscalType] : defaultFiscalType;
       const w = Models.getFiscalStaffMonthlyWageFor(org, f.fiscalType);
+      const rate = typeof ft.welfareRate === 'number' ? ft.welfareRate : 0.10;
       allFiscalCost += w;
-      allFiscalWelfare += Math.round(w * (f.fiscalType === 'full_time' ? 0.14 : 0.10));
+      allFiscalWelfare += Math.max(1, Math.round(w * rate));
     });
     const fiscalStaffCost = Math.max(0, allFiscalCost - entFin.totalEntFiscalCost);
-    const fiscalWelfareCost = Math.max(0, allFiscalWelfare - Math.round(entFin.totalEntFiscalCost * 0.11));
+    const fiscalWelfareCost = Math.max(0, allFiscalWelfare - (entFin.totalEntFiscalWelfare || 0));
     const welfareTotal = Math.round(salaryTotal * (0.06 + welfareEff.welfarePctAdd)) + fiscalWelfareCost;
 
     // 2. 政策事業予算3本柱（公共事業費 ／ 社会保障・医療扶助費 ／ 産業・環境・DX推進費）
@@ -1024,18 +1131,24 @@
     // 所掌業務の増減に伴う事業費差分 ＋ 他機関への交付金
     const jurisdictionTotal = Math.round(juris.extraCost + juris.grantsOut);
 
-    // 3. 公債費・庁舎部局維持費（約11%ベース＋部局数比例）
+    // 3. 公債費・庁舎部局維持費（約11%ベース＋部局数比例＋地方機関の拠点維持費）
     let largeCount = 0;
     let mediumCount = 0;
+    let remoteOfficeCount = 0;
+    const hqZoneIdNow = org.spatialSummary ? org.spatialSummary.hqZoneId : null;
     org.units.forEach((u) => {
       if (u.parentId === null) return;
       if (u.overheadTier === 'large') largeCount++;
       else if (u.overheadTier === 'medium') mediumCount++;
+      if ((u.isRegionalOffice || u.regionId) && u.regionId && u.regionId !== hqZoneIdNow) {
+        remoteOfficeCount++;
+      }
     });
     const deptFactor = 0.082 + largeCount * 0.0022 + mediumCount * 0.0007;
     const prLvl = (org.recruitPlan && org.recruitPlan.prLevel) || 0;
     const recruitPrCost = prLvl === 2 ? Math.round(unitScale * 2.2) : prLvl === 1 ? Math.round(unitScale * 0.9) : 0;
-    const overheadTotal = Math.round(baseMonthly * deptFactor * overheadSave) + recruitPrCost;
+    const regionalOfficeOverhead = remoteOfficeCount > 0 ? Math.round(baseMonthly * remoteOfficeCount * 0.0018 * overheadSave) : 0;
+    const overheadTotal = Math.round(baseMonthly * deptFactor * overheadSave) + recruitPrCost + regionalOfficeOverhead;
 
     const enterpriseSubsidyOut = entFin.netGeneralTransfer < 0 ? -entFin.netGeneralTransfer : 0;
     const enterpriseProfitIn = entFin.netGeneralTransfer > 0 ? entFin.netGeneralTransfer : 0;
@@ -1063,6 +1176,7 @@
       socialWelfareTotal,
       industryDxTotal,
       overheadTotal,
+      regionalOfficeOverhead,
       jurisdictionTotal,
       jurisdictionExtraCost: Math.round(juris.extraCost),
       grantsIn: juris.grantsIn,
@@ -1513,6 +1627,7 @@
 
   function stepDay(state) {
     const notifications = [];
+    if (GovSim.GeoMap) GovSim.GeoMap.ensureMapState(state);
     advanceCalendarOneDay(state.date);
     state.totalDays = (state.totalDays || 0) + 1;
 
@@ -1619,6 +1734,9 @@
       let deltaDissat =
         weightedShortage > 0.4 ? (weightedShortage - 0.4) * 0.045 * prCushion : -(0.06 + (surplusCount / Data.DOMAINS.length) * 0.07);
       if (org.finance.fund < 0) deltaDissat += 0.12;
+      if (org.spatialSummary && typeof org.spatialSummary.regionalNeglectPenalty === 'number' && org.spatialSummary.regionalNeglectPenalty > 0) {
+        deltaDissat += org.spatialSummary.regionalNeglectPenalty;
+      }
       const entUnitsNow = Models.getEnterpriseUnits ? Models.getEnterpriseUnits(org) : [];
       entUnitsNow.forEach((eu) => {
         const fi = (eu.enterpriseConfig && eu.enterpriseConfig.feeIndex) || 100;
@@ -1779,7 +1897,7 @@
     const era = Data.getEraForYear(startYear);
 
     const state = {
-      version: '1.3.0',
+      version: '1.4.0',
       difficulty: Juris && Juris.DIFFICULTY_MAP[config.difficulty] ? config.difficulty : 'normal',
       seq: 100,
       startYear,
@@ -1812,6 +1930,20 @@
     });
 
     if (Juris) Juris.ensureJurisdictionState(state);
+    if (GovSim.GeoMap) {
+      GovSim.GeoMap.ensureMapState(state, config.mapSeed);
+      state.organizations.forEach((org) => {
+        const layer = GovSim.GeoMap.getMapLayerForOrg(state, org);
+        const hqZone = layer && Array.isArray(layer.zones) ? layer.zones.find((z) => z.isHq) || layer.zones[0] : null;
+        if (!hqZone) return;
+        org.units.forEach((u) => {
+          if (u.parentId !== null && u.unitType === '所・支所・事務所' && !u.regionId) {
+            u.regionId = hqZone.id;
+            u.isRegionalOffice = true;
+          }
+        });
+      });
+    }
     if (Parliament) state.organizations.forEach((org) => Parliament.ensureParliamentState(state, org));
     computeInterGovEffects(state);
     state.organizations.forEach((org) => {

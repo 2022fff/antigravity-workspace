@@ -550,6 +550,318 @@ function loadApp() {
       'HR window renders recruitment popularity, exam ratios, and job/grade slot controls');
   }
 
+  // ── 11. v1.4.0 (M1): Fiscal Staff Monthly Cost Overhaul ──
+  console.log('\n=== 11. v1.4.0 (M1): Fiscal Staff Monthly Cost Overhaul ===');
+  {
+    const ptDef = Models.FISCAL_TYPES && Models.FISCAL_TYPES.part_time;
+    const ftDef = Models.FISCAL_TYPES && Models.FISCAL_TYPES.full_time;
+    check(
+      Boolean(ptDef && ftDef) &&
+        ptDef.baseMonthlyWage === 16 && ptDef.outputMult === 0.60 && ptDef.welfareRate === 0.10 && ptDef.workHours === 29 &&
+        ptDef.color === '#0284c7' && ptDef.wageMult === undefined &&
+        ftDef.baseMonthlyWage === 24 && ftDef.outputMult === 0.85 && ftDef.welfareRate === 0.14 && ftDef.workHours === 38.75 &&
+        ftDef.color === '#0d9488' && ftDef.wageMult === undefined &&
+        ptDef.desc.includes('16万円') && ptDef.desc.includes('60%') &&
+        ftDef.desc.includes('24万円') && ftDef.desc.includes('85%'),
+      'FISCAL_TYPES defines Contract 1 baseMonthlyWage (16/24), outputMult (0.60/0.85), welfareRate (0.10/0.14), color & updated desc'
+    );
+
+    const stF = Sim.createNewGameState({ difficulty: 'normal', selectedTier: 'municipality', randomizeStart: false, startYear: 2025 });
+    const tiers = ['ministry', 'prefecture', 'municipality', 'agency'];
+    const tierWagesOk = tiers.every((t) => {
+      const o = Juris.getOrgByTier(stF, t);
+      return (
+        o &&
+        Models.getFiscalStaffMonthlyWageFor(o, 'part_time') === 16 &&
+        Models.getFiscalStaffMonthlyWageFor(o, 'full_time') === 24 &&
+        Models.getFiscalStaffMonthlyWage(o) === 16 &&
+        Models.getFiscalStaffMonthlyWageFor(o, 'unknown_type') === 16 &&
+        Models.getFiscalStaffMonthlyWageFor(o, 'constructor') === 16
+      );
+    });
+    const minF = Juris.getOrgByTier(stF, 'ministry');
+    const muniF = Juris.getOrgByTier(stF, 'municipality');
+    check(
+      tierWagesOk && minF.personnelBudgetUnitScale > 1000 && muniF.personnelBudgetUnitScale > 100,
+      'all 4 tiers return realistic monthly fiscal wages (16/24万円/月 at salaryIndex=100) while keeping regular macro unitScale intact'
+    );
+
+    // salaryIndex scaling + low-end floor (8万円/月)
+    muniF.hrPolicy.salaryIndex = 40;
+    const w40p = Models.getFiscalStaffMonthlyWageFor(muniF, 'part_time');
+    const w40f = Models.getFiscalStaffMonthlyWageFor(muniF, 'full_time');
+    muniF.hrPolicy.salaryIndex = 20;
+    const w20f = Models.getFiscalStaffMonthlyWageFor(muniF, 'full_time');
+    muniF.hrPolicy.salaryIndex = 80;
+    const w80p = Models.getFiscalStaffMonthlyWageFor(muniF, 'part_time');
+    const w80f = Models.getFiscalStaffMonthlyWageFor(muniF, 'full_time');
+    muniF.hrPolicy.salaryIndex = 125;
+    const w125p = Models.getFiscalStaffMonthlyWageFor(muniF, 'part_time');
+    const w125f = Models.getFiscalStaffMonthlyWageFor(muniF, 'full_time');
+    muniF.hrPolicy.salaryIndex = 100;
+    const wFallback = Models.getFiscalStaffMonthlyWageFor({ hrPolicy: null }, 'part_time');
+    const wZeroFallback = Models.getFiscalStaffMonthlyWageFor({ hrPolicy: { salaryIndex: 0 } }, 'full_time');
+    check(
+      w40p === 8 && w40f === 10 && w20f === 8 && w80p === 13 && w80f === 19 && w125p === 20 && w125f === 30 &&
+        wFallback === 16 && wZeroFallback === 24,
+      `salaryIndex scaling & 8万円 floor verified (40%:${w40p}/${w40f}, 20%full:${w20f}, 80%:${w80p}/${w80f}, 125%:${w125p}/${w125f})`
+    );
+
+    // outputMult alignment (0.60 / 0.85) in actual Sim.recalculateOrg on HQ-category domain budget_fin (M3-proof)
+    muniF.fiscalStaff = [];
+    Sim.recalculateOrg(stF, muniF);
+    const bd0 = muniF.domainBreakdowns.budget_fin.capacity;
+    const approxCommon = bd0.budgetGroupMult * bd0.dxOrgBonus * bd0.welfareOutputMult * bd0.interGovMult * bd0.affairsBottleneckMult;
+    Models.hireFiscalStaffAction(stF, muniF, 'budget_fin', 5, 'test-part', { fiscalType: 'part_time' });
+    const outPart = muniF.domainStats.budget_fin.fiscalOutput;
+    let outDoubled = 0;
+    try {
+      Models.FISCAL_TYPES.part_time.outputMult = 1.20;
+      Sim.recalculateOrg(stF, muniF);
+      outDoubled = muniF.domainStats.budget_fin.fiscalOutput;
+    } finally {
+      Models.FISCAL_TYPES.part_time.outputMult = 0.60;
+      Sim.recalculateOrg(stF, muniF);
+    }
+    muniF.fiscalStaff = [];
+    Models.hireFiscalStaffAction(stF, muniF, 'budget_fin', 5, 'test-full', { fiscalType: 'full_time' });
+    const outFull = muniF.domainStats.budget_fin.fiscalOutput;
+    check(
+      outPart > 0 && outFull > outPart &&
+        Math.abs(outPart - Math.round(5 * 15 * 0.60 * approxCommon)) <= 2 &&
+        Math.abs(outFull - Math.round(5 * 15 * 0.85 * approxCommon)) <= 2 &&
+        Math.abs(outFull / outPart - 0.85 / 0.60) < 0.05 &&
+        outDoubled >= Math.round(outPart * 1.90),
+      `recalculateOrg uses FISCAL_TYPES.outputMult dynamically (part=${outPart}, full=${outFull}, 2xProbe=${outDoubled})`
+    );
+
+    // Exact welfareRate (0.10 / 0.14) and fiscalStaffCost accounting (explicit general-account unit)
+    const entUnitIds = new Set();
+    (Models.getEnterpriseUnits(muniF) || []).forEach((e) => {
+      entUnitIds.add(e.id);
+      Models.getDescendantUnitIds(muniF, e.id).forEach((id) => entUnitIds.add(id));
+    });
+    const genBudgetUnit = muniF.units.find(
+      (u) => u.parentId !== null && !entUnitIds.has(u.id) && (u.domains || []).includes('budget_fin')
+    );
+    muniF.fiscalStaff = [];
+    Sim.recalculateOrg(stF, muniF);
+    const finBase = Sim.computeMonthlyFinance(stF, muniF);
+    Models.hireFiscalStaffAction(stF, muniF, 'budget_fin', 5, 'test-wel-p', { unitId: genBudgetUnit.id, fiscalType: 'part_time' });
+    const finPart = Sim.computeMonthlyFinance(stF, muniF);
+    muniF.fiscalStaff = [];
+    Models.hireFiscalStaffAction(stF, muniF, 'budget_fin', 5, 'test-wel-f', { unitId: genBudgetUnit.id, fiscalType: 'full_time' });
+    const finFull = Sim.computeMonthlyFinance(stF, muniF);
+    const dWelP = finPart.welfareTotal - finBase.welfareTotal;
+    const dWelF = finFull.welfareTotal - finBase.welfareTotal;
+    check(
+      finPart.fiscalStaffCost === 80 && dWelP === 10 &&
+        finFull.fiscalStaffCost === 120 && dWelF === 15,
+      `fiscalStaffCost & welfareRate exact (part: ${finPart.fiscalStaffCost}万/+${dWelP}万, full: ${finFull.fiscalStaffCost}万/+${dWelF}万)`
+    );
+
+    // Enterprise + general statutory welfare non-drift at salaryIndex=80 (no 0.11 over-subtraction wipeout)
+    muniF.fiscalStaff = [];
+    muniF.hrPolicy.salaryIndex = 80;
+    const entUnitF = Models.getEnterpriseUnits(muniF)[0];
+    const entSecF = Models.getDescendantUnitIds(muniF, entUnitF.id)
+      .map((id) => Models.getUnitById(muniF, id))
+      .find((u) => u && u.domains && u.domains.length > 0);
+    Models.hireFiscalStaffAction(stF, muniF, entSecF.domains[0], 10, 'test-ent-drift', { unitId: entSecF.id, fiscalType: 'part_time' });
+    const finEntOnly = Sim.computeMonthlyFinance(stF, muniF);
+    Models.hireFiscalStaffAction(stF, muniF, 'budget_fin', 1, 'test-gen-drift', { unitId: genBudgetUnit.id, fiscalType: 'part_time' });
+    const finEntPlusGen = Sim.computeMonthlyFinance(stF, muniF);
+    muniF.hrPolicy.salaryIndex = 100;
+    check(
+      finEntPlusGen.welfareTotal > finEntOnly.welfareTotal &&
+        finEntPlusGen.welfareTotal - finEntOnly.welfareTotal === 1 &&
+        finEntPlusGen.fiscalStaffCost === 13,
+      `enterprise+general fiscal statutory welfare has zero drift at salaryIndex=80 (${finEntOnly.welfareTotal} -> ${finEntPlusGen.welfareTotal})`
+    );
+
+    // hireFee >= 5 floor & bankruptcy guard
+    const origFund = muniF.finance.fund;
+    muniF.fiscalStaff = [];
+    muniF.hrPolicy.salaryIndex = 30;
+    muniF.finance.fund = 100;
+    const resFloor = Models.hireFiscalStaffAction(stF, muniF, 'budget_fin', 1, 'test-floor', { fiscalType: 'part_time' });
+    muniF.finance.fund = 4;
+    const resJustShort = Models.hireFiscalStaffAction(stF, muniF, 'budget_fin', 1, 'test-short', { fiscalType: 'part_time' });
+    muniF.hrPolicy.salaryIndex = 100;
+    muniF.finance.fund = -1000;
+    const resBankrupt = Models.hireFiscalStaffAction(stF, muniF, 'budget_fin', 2, 'test-bankrupt', { fiscalType: 'part_time' });
+    muniF.finance.fund = origFund;
+    check(
+      resFloor.ok && resFloor.wage === 8 && resFloor.hireFee === 5 &&
+        !resJustShort.ok && resJustShort.error.includes('財政調整基金が不足') &&
+        !resBankrupt.ok && resBankrupt.error.includes('11万円'),
+      `hireFee >= 5 floor & bankruptcy guard verified (floorFee=${resFloor.hireFee}万, bankrupt=${resBankrupt.error})`
+    );
+
+    // Static source lint: zero stale fiscal 48%/72%/65%/90% strings & no hardcoded 0.82/0.56
+    const staleFiscalRe = /(正職員(の約|比)|報酬)(48|72)%|(48|72)%報酬|処理(力|能力は約)\s?(65|90)%|(65|90)%出力/;
+    check(
+      !staleFiscalRe.test(allJs) && !allJs.includes("fs.fiscalType === 'full_time' ? 0.82 : 0.56"),
+      'no stale 48%/72%/65%/90% fiscal strings or hardcoded 0.82/0.56 in JS sources'
+    );
+
+    // Rendered UI consistency: HR fiscal tab (salaryIndex=100, salaryIndex=120, ministry tier), Org detail, Demand panel & Budget chart
+    muniF.fiscalStaff = [];
+    Models.hireFiscalStaffAction(stF, muniF, 'civil_reg', 1, 'ui-test-p', { fiscalType: 'part_time' });
+    Models.hireFiscalStaffAction(stF, muniF, 'civil_reg', 1, 'ui-test-f', { fiscalType: 'full_time' });
+    const prevState = App.state;
+    const prevHrTab = UI.uiState.hrSubTab;
+    const prevSelUnit = UI.uiState.selectedUnitId;
+    const prevPlayerOrgId = stF.playerOrgId;
+    App.state = stF;
+
+    UI.uiState.hrSubTab = 'fiscal';
+    const hrWinF = UI.openWindow(App, 'hr');
+    UI.renderSingleWindow(App, hrWinF, false);
+    const hrFiscalHtml = elMap[`body-${hrWinF.id}`].innerHTML;
+
+    // Dynamic salaryIndex=120 rendering check (19万円/月 & 29万円/月)
+    muniF.hrPolicy.salaryIndex = 120;
+    UI.renderSingleWindow(App, hrWinF, false);
+    const hrFiscal120Html = elMap[`body-${hrWinF.id}`].innerHTML;
+    muniF.hrPolicy.salaryIndex = 100;
+
+    // Ministry tier HR fiscal rendering check (still 16万円/月 & 24万円/月)
+    stF.playerOrgId = minF.id;
+    UI.renderSingleWindow(App, hrWinF, false);
+    const hrMinHtml = elMap[`body-${hrWinF.id}`].innerHTML;
+    stF.playerOrgId = prevPlayerOrgId;
+
+    check(
+      hrFiscalHtml.includes('16万円/月') && hrFiscalHtml.includes('24万円/月') && hrFiscalHtml.includes('40万円/月') &&
+        hrFiscalHtml.includes('60%') && hrFiscalHtml.includes('85%') && !staleFiscalRe.test(hrFiscalHtml) &&
+        hrFiscal120Html.includes('19万円/月') && hrFiscal120Html.includes('29万円/月') &&
+        hrMinHtml.includes('16万円/月') && hrMinHtml.includes('24万円/月'),
+      'HR fiscal sub-tab renders realistic wages at salaryIndex=100 (16/24/40万円/月), scales at 120 (19/29万円/月) & holds on ministry tier'
+    );
+
+    UI.uiState.selectedUnitId = muniF.fiscalStaff[0].unitId;
+    const orgWinF = UI.openWindow(App, 'org');
+    UI.renderSingleWindow(App, orgWinF, false);
+    const orgFiscalHtml = elMap[`body-${orgWinF.id}`].innerHTML;
+    const demPanelHtml = ctx.GovSim.UIPanes.renderDemandBreakdownPanel(stF, muniF, 'civil_reg');
+    check(
+      orgFiscalHtml.includes('報酬 16万円/月') && !orgFiscalHtml.includes('undefined') &&
+        orgFiscalHtml.includes('60%') && orgFiscalHtml.includes('85%') &&
+        demPanelHtml.includes('60%') && demPanelHtml.includes('85%') &&
+        !staleFiscalRe.test(orgFiscalHtml) && !staleFiscalRe.test(demPanelHtml),
+      'Org detail panel & Demand breakdown panel render realistic fiscal wages/outputMult with zero stale tooltips or undefined styles'
+    );
+
+    const budChartHtml = Charts.renderBudgetBreakdownHtml(stF, muniF);
+    check(
+      budChartHtml.includes('会計年度任用職員報酬（定員外') &&
+        budChartHtml.includes('月額40万円') &&
+        budChartHtml.includes('480万円/年') &&
+        budChartHtml.includes('<0.1%') &&
+        !budChartHtml.includes('NaN%'),
+      'Budget breakdown chart matches annual fiscal staff cost (月額40万円 -> 480万円/年, <0.1%, no NaN%)'
+    );
+
+    UI.uiState.hrSubTab = prevHrTab;
+    UI.uiState.selectedUnitId = prevSelUnit;
+    App.state = prevState;
+  }
+
+  console.log('\n=== 11b. v1.4.0 (M2-M4): 3-Scale Random Map, Spatial Coverage & Regional Office UI ===');
+  {
+    const GeoMap = ctx.GovSim.GeoMap;
+    check(Boolean(GeoMap && typeof GeoMap.generateWorldMap === 'function'), 'GovSim.GeoMap loaded with public API');
+    const stM = Sim.createNewGameState({ selectedTier: 'municipality', difficulty: 'normal', randomizeStart: false, mapSeed: 20260401 });
+    const muniM = Juris.getOrgByTier(stM, 'municipality');
+    const prefM = Juris.getOrgByTier(stM, 'prefecture');
+    const minM = Juris.getOrgByTier(stM, 'ministry');
+    check(
+      stM.version === '1.4.0' &&
+        stM.geoMap &&
+        stM.geoMap.national.zones.length >= 16 &&
+        stM.geoMap.prefecture.zones.length >= 8 &&
+        stM.geoMap.municipality.zones.length >= 6,
+      `3-scale geoMap initialized on new game (nat=${stM.geoMap.national.zones.length}, pref=${stM.geoMap.prefecture.zones.length}, muni=${stM.geoMap.municipality.zones.length})`
+    );
+
+    // HQ-only vs staffed remote regional office & anti-exploit check
+    const baseCov = muniM.spatialSummary.avgCoveragePct;
+    const baseUncov = muniM.spatialSummary.uncoveredZoneCount;
+    const baseFieldMult = muniM.spatialSummary.domainSpatialMult.disaster;
+    const baseHqMult = muniM.spatialSummary.domainSpatialMult.budget_fin;
+    const baseOverhead = Sim.computeMonthlyFinance(stM, muniM).regionalOfficeOverhead || 0;
+    check(
+      baseFieldMult < 1.0 && baseHqMult === 1.0 && baseUncov > 0,
+      `HQ-only baseline shows field decay (disaster=${baseFieldMult}, hq budget_fin=${baseHqMult}, uncov=${baseUncov})`
+    );
+
+    const targetZoneId = muniM.spatialSummary.uncoveredZoneIds[0];
+    const muniLayer = GeoMap.getMapLayerForOrg(stM, muniM);
+    const targetZone = GeoMap.getZoneById(muniLayer, targetZoneId);
+    const preset = GeoMap.suggestRegionalOfficePreset(muniM, targetZone);
+    const cr = Models.createUnitAction(stM, muniM, {
+      parentId: preset.parentId || muniM.rootUnitId,
+      name: preset.name,
+      unitType: preset.unitType,
+      quota: 5,
+      domains: ['disaster', 'infra_urban', 'civil_reg', 'elder_welfare'],
+      regionId: targetZone.id,
+      isRegionalOffice: true,
+      skipSnapshot: true
+    });
+    Sim.recalculateOrg(stM, muniM);
+    const emptyCov = muniM.spatialSummary.avgCoveragePct;
+    check(cr.ok && emptyCov === baseCov, `empty 0-staff regional office yields 0 coverage lift (${baseCov}% -> ${emptyCov}%)`);
+
+    // Staff the remote office and verify coverage lift + overhead tradeoff
+    const donors = muniM.staff.filter((s) => s.unitId && s.unitId !== cr.unit.id).slice(0, 4);
+    donors.forEach((s) => { s.unitId = cr.unit.id; });
+    Sim.recalculateOrg(stM, muniM);
+    const staffedCov = muniM.spatialSummary.avgCoveragePct;
+    const staffedMult = muniM.spatialSummary.domainSpatialMult.disaster;
+    const staffedOverhead = Sim.computeMonthlyFinance(stM, muniM).regionalOfficeOverhead || 0;
+    check(
+      staffedCov > baseCov && staffedMult > baseFieldMult && staffedOverhead > baseOverhead,
+      `staffed remote office lifts coverage (${baseCov}%->${staffedCov}%), field mult (${baseFieldMult}->${staffedMult}) & adds hub overhead (${baseOverhead}->${staffedOverhead})`
+    );
+
+    // Event epicenter attachment
+    const disEv = Data.EVENTS.find((e) => e.multipliers && e.multipliers.disaster) || Data.EVENTS[0];
+    const evInst = Sim.createEventInstance(stM, disEv);
+    check(
+      Boolean(evInst.regionIdsByScale && evInst.regionIdsByScale.municipality && evInst.regionIdsByScale.municipality.length === 1),
+      `spatial event binds epicenters across 3 scales (${JSON.stringify(evInst.regionIdsByScale)})`
+    );
+
+    // Map UI window rendering & Contract 3 hooks
+    const prevSt2 = App.state;
+    App.state = stM;
+    UI.renderChrome(App);
+    const dockHtmlNow = elMap['chrome-dock-launchers'] ? elMap['chrome-dock-launchers'].innerHTML : '';
+    const mapWin = UI.openWindow(App, 'map');
+    UI.renderSingleWindow(App, mapWin, false);
+    const mapHtml = elMap[`body-${mapWin.id}`].innerHTML || '';
+    check(
+      dockHtmlNow.includes('data-win-type="map"') &&
+        mapHtml.includes('<svg class="geo-map-svg"') &&
+        mapHtml.includes('data-action="map-set-scale"') &&
+        mapHtml.includes('data-action="map-set-layer"') &&
+        mapHtml.includes('data-map-domain-filter') &&
+        mapHtml.includes('data-action="map-create-regional-office"') &&
+        mapHtml.includes('data-action="map-regenerate"'),
+      'Map window & dock launcher render SVG choropleth and all Contract 3 controls'
+    );
+    App.state = prevSt2;
+
+    // Preserve pref & min spatial summaries without NaN
+    check(
+      Number.isFinite(prefM.spatialSummary.avgCoveragePct) && Number.isFinite(minM.spatialSummary.avgCoveragePct),
+      `all tiers maintain finite spatial summaries (pref=${prefM.spatialSummary.avgCoveragePct}%, min=${minM.spatialSummary.avgCoveragePct}%)`
+    );
+  }
+
   console.log(fails === 0 ? '\nALL REPOSITORY TESTS PASSED' : `\n${fails} FAILURE(S)`);
   process.exit(fails ? 1 : 0);
 })();
+

@@ -66,7 +66,7 @@
       { label: '公共事業・道路河川・防災整備費', value: fin.publicWorksTotal * 12, color: '#ea580c' },
       { label: '産業振興・環境衛生・DX事業費', value: fin.industryDxTotal * 12, color: '#0284c7' },
       { label: '人件費（正規職員給与・共済・福利費）', value: (fin.salaryTotal + fin.welfareTotal) * 12, color: '#2563eb' },
-      ...(fin.fiscalStaffCost > 0 ? [{ label: '会計年度任用職員報酬（定員外）', value: fin.fiscalStaffCost * 12, color: '#0ea5e9' }] : []),
+      ...(fin.fiscalStaffCost > 0 ? [{ label: `会計年度任用職員報酬（定員外・月額${Data.formatMoney(fin.fiscalStaffCost)}）`, value: fin.fiscalStaffCost * 12, color: '#0ea5e9' }] : []),
       { label: '公債費・庁舎及び部局維持管理費', value: fin.overheadTotal * 12, color: '#ca8a04' }
     ];
     if (fin.jurisdictionTotal && fin.jurisdictionTotal > 0) {
@@ -83,7 +83,8 @@
 
     const legendRows = slices
       .map((s) => {
-        const pct = baseTotal > 0 ? ((s.value / baseTotal) * 100).toFixed(1) : '0.0';
+        const rawPct = baseTotal > 0 ? (s.value / baseTotal) * 100 : 0;
+        const pctStr = s.value > 0 && rawPct < 0.05 ? '<0.1%' : `${rawPct.toFixed(1)}%`;
         return `
           <div style="display:flex; align-items:center; justify-content:space-between; gap:0.55rem; padding:0.3rem 0; border-bottom:1px dashed #e2e8f0; font-size:0.88rem;">
             <div style="display:flex; align-items:center; gap:0.45rem;">
@@ -91,7 +92,7 @@
               <span>${esc(s.label)}</span>
             </div>
             <div style="font-variant-numeric:tabular-nums; font-weight:700; white-space:nowrap;">
-              ${esc(Data.formatMoney(s.value))}/年 <span style="color:#64748b;">(${pct}%)</span>
+              ${esc(Data.formatMoney(s.value))}/年 <span style="color:#64748b;">(${pctStr})</span>
             </div>
           </div>
         `;

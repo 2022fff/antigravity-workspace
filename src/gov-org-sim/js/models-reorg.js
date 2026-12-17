@@ -198,13 +198,15 @@
       if (!parent) return { ok: false, error: '上位部署が見つかりません。' };
       const name = String(params.name || '').trim();
       if (!name) return { ok: false, error: '新設する部署名を入力してください。' };
-      if (getProjectedUnitDepth(org, parent.id) >= 8) return { ok: false, error: '階層が深すぎます（最大8階層まで）。' };
+      if (getProjectedUnitDepth(org, parent.id) >= 7) return { ok: false, error: '階層が深すぎます（最大8階層まで）。' };
       const unitType = String(params.customUnitType || params.unitType || '係').trim() || '係';
       const meta = Data.getUnitTypeMeta(unitType);
       const domains = Array.isArray(params.domains) ? params.domains.slice() : [];
       const quota = clamp(parseInt(params.quota, 10) >= 0 ? parseInt(params.quota, 10) : (domains.length > 0 ? 5 : 2), 0, 50);
       const plannedId = nextId(state, 'u');
       params.plannedId = plannedId;
+      const plannedRegionId = params.regionId ? String(params.regionId).trim() : null;
+      const plannedIsRegional = Boolean(params.isRegionalOffice || plannedRegionId);
       createdUnits.push({
         id: plannedId,
         parentId: parent.id,
@@ -212,11 +214,19 @@
         unitType,
         overheadTier: meta.overheadTier || 'small',
         quota,
-        domains
+        domains,
+        regionId: plannedRegionId,
+        isRegionalOffice: plannedIsRegional
       });
       targetUnitId = parent.id;
       targetUnitName = parent.name;
-      summary = `➕ 新設：「${parent.name}${parent.isPlanned ? '(予定)' : ''}」の下に「${name}」（${unitType}・定員${quota}名）`;
+      let regionTag = '';
+      if (plannedRegionId && GovSim.GeoMap) {
+        const layer = GovSim.GeoMap.getMapLayerForOrg(state, org);
+        const zone = layer && GovSim.GeoMap.getZoneById(layer, plannedRegionId);
+        if (zone) regionTag = `・📍${zone.name}`;
+      }
+      summary = `➕ 新設：「${parent.name}${parent.isPlanned ? '(予定)' : ''}」の下に「${name}」（${unitType}・定員${quota}名${regionTag}）`;
     } else if (opType === 'edit') {
       const unit = getUnitById(org, params.unitId);
       if (!unit) return { ok: false, error: '対象の部署が見つかりません。' };
@@ -235,12 +245,25 @@
           const newK = params.domains.slice().sort().join(',');
           if (oldK !== newK) parts.push('所掌変更');
         }
+        if (params.regionId !== undefined) {
+          const nextRegionId = params.regionId ? String(params.regionId).trim() : null;
+          const prevRegionId = unit.regionId || null;
+          if (nextRegionId !== prevRegionId) {
+            let zName = '本庁(全域)';
+            if (nextRegionId && GovSim.GeoMap) {
+              const layer = GovSim.GeoMap.getMapLayerForOrg(state, org);
+              const zone = layer && GovSim.GeoMap.getZoneById(layer, nextRegionId);
+              if (zone) zName = zone.name;
+            }
+            parts.push(`所管地域→${zName}`);
+          }
+        }
       }
       if (params.customDutiesText !== undefined) {
         const oldText = (unit.customDuties || []).join('\n').trim();
         if (String(params.customDutiesText).trim() !== oldText) parts.push('分掌更新');
       }
-      if (parts.length === 0) return { ok: false, error: '変更内容がありません。名称・区分・定員・所掌・分掌のいずれかを変更してください。' };
+      if (parts.length === 0) return { ok: false, error: '変更内容がありません。名称・区分・定員・所掌・所管地域・分掌のいずれかを変更してください。' };
       summary = `✏️ 改定：「${unit.name}」（${parts.join('・')}）`;
     } else if (opType === 'split') {
       const unitA = getUnitById(org, params.unitId);
@@ -259,7 +282,7 @@
       if (params.parentIdB) {
         const pB = getProjectedUnitById(org, params.parentIdB);
         if (!pB) return { ok: false, error: 'B側の設置先（移管先）部署が見つかりません。' };
-        if (getProjectedUnitDepth(org, pB.id) >= 8) return { ok: false, error: '移管先の階層が深すぎます（最大8階層まで）。' };
+        if (getProjectedUnitDepth(org, pB.id) >= 7) return { ok: false, error: '移管先の階層が深すぎます（最大8階層まで）。' };
         parentBId = pB.id;
         if (pB.id !== unitA.parentId) parentBNote = `（B→「${pB.name}${pB.isPlanned ? '(予定)' : ''}」傘下）`;
       }
@@ -610,11 +633,13 @@
           unitType: uType,
           quota: typeof p.quota === 'number' ? p.quota : 5,
           domains: Array.isArray(p.domains) ? p.domains.slice() : [],
+          regionId: p.regionId || null,
+          isRegionalOffice: Boolean(p.isRegionalOffice || p.regionId),
           sortOrder: 9000 + afterList.length,
           isPlanned: true,
           sourcePlanId: plan.id,
           afterTag: 'new',
-          afterNote: '新設予定'
+          afterNote: p.regionId ? '地方機関新設予定' : '新設予定'
         };
         afterMap[node.id] = node;
         afterList.push(node);
@@ -627,6 +652,10 @@
           if (nt) u.unitType = nt;
           if (typeof p.quota === 'number' && !isNaN(p.quota)) u.quota = p.quota;
           if (Array.isArray(p.domains)) u.domains = p.domains.slice();
+          if (p.regionId !== undefined) {
+            u.regionId = p.regionId || null;
+            u.isRegionalOffice = Boolean(p.isRegionalOffice || u.regionId);
+          }
           u.afterTag = u.afterTag || 'edited';
           u.afterNote = prevName !== u.name ? `改称（旧:${prevName}）` : '区分/定員/業務変更';
           u.lastPlanId = plan.id;

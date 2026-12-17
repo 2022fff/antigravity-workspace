@@ -567,6 +567,8 @@
       enterpriseConfig: isEnt
         ? { kind: entKind || 'general', feeIndex: 100, reserveFund: 0, lastRevenue: 0, lastExpense: 0, lastBalance: 0, lastTransferToGeneral: 0 }
         : null,
+      regionId: node.regionId || null,
+      isRegionalOffice: Boolean(node.isRegionalOffice || node.regionId),
       quota,
       domains: node.domains ? node.domains.slice() : [],
       customDuties: [],
@@ -939,7 +941,7 @@
     if (!parent) return { ok: false, error: '上位部署が見つかりません。' };
     const name = String(params.name || '').trim();
     if (!name) return { ok: false, error: '部署名を入力してください。' };
-    if (getUnitDepth(org, parent.id) >= 8) return { ok: false, error: '階層が深すぎます（最大8階層まで）。' };
+    if (getUnitDepth(org, parent.id) >= 7) return { ok: false, error: '階層が深すぎます（最大8階層まで）。' };
 
     const customType = String(params.customUnitType || '').trim();
     const unitType = customType || String(params.unitType || '係').trim() || '係';
@@ -952,6 +954,13 @@
     const siblings = getChildrenUnits(org, parent.id);
     const maxOrder = siblings.reduce((m, u) => Math.max(m, typeof u.sortOrder === 'number' ? u.sortOrder : 0), 0);
     const isEnt = Boolean(params.isEnterprise || unitType === '公営企業局' || meta.isEnterprise);
+    const regionId = params.regionId ? String(params.regionId).trim() : null;
+    const isRegionalOffice = Boolean(params.isRegionalOffice || regionId);
+    const regionZone =
+      regionId && GovSim.GeoMap && state
+        ? GovSim.GeoMap.getZoneById(GovSim.GeoMap.getMapLayerForOrg(state, org), regionId)
+        : null;
+    const regionNote = regionZone ? ` ／ 所管地域:${regionZone.name}` : regionId ? ` ／ 所管地域:${regionId}` : '';
     const newUnit = {
       id: params.plannedId || nextId(state, 'u'),
       name,
@@ -963,6 +972,8 @@
       enterpriseConfig: isEnt
         ? { kind: params.enterpriseKind || 'general', feeIndex: 100, reserveFund: 0, lastRevenue: 0, lastExpense: 0, lastBalance: 0, lastTransferToGeneral: 0 }
         : null,
+      regionId,
+      isRegionalOffice,
       quota,
       domains,
       customDuties: [],
@@ -971,7 +982,7 @@
         {
           dateStr: formatYearMonth(state.date),
           type: 'create',
-          text: `「${parent.name}」傘下に新設（区分:${unitType} ／ 定員:${quota}名）${memo ? ' ― ' + memo : ''}`
+          text: `「${parent.name}」傘下に新設（区分:${unitType} ／ 定員:${quota}名${regionNote}）${memo ? ' ― ' + memo : ''}`
         }
       ]
     };
@@ -981,8 +992,8 @@
     addHistory(state, org, {
       category: 'reorg',
       subType: 'create',
-      title: `【新設】${parent.name}の下に「${name}」（${unitType}・定員${quota}名）を設置`,
-      detail: domainNames ? `所掌分野：${domainNames}` : '中間統括・管理部署として設置',
+      title: `【新設】${parent.name}の下に「${name}」（${unitType}・定員${quota}名${regionNote}）を設置`,
+      detail: domainNames ? `所掌分野：${domainNames}` : isRegionalOffice ? '地方機関（出先拠点）として設置' : '中間統括・管理部署として設置',
       memo
     });
 
@@ -1046,6 +1057,19 @@
             ? newDomains.map((d) => (Data.DOMAIN_MAP[d] ? Data.DOMAIN_MAP[d].shortName : d)).join('・')
             : '所掌なし';
           changes.push(`所掌業務を［${label}］へ変更`);
+        }
+      }
+
+      if (params.regionId !== undefined) {
+        const nextRegion = params.regionId ? String(params.regionId).trim() : null;
+        if ((unit.regionId || null) !== nextRegion) {
+          unit.regionId = nextRegion;
+          unit.isRegionalOffice = Boolean(params.isRegionalOffice || nextRegion);
+          const z =
+            nextRegion && GovSim.GeoMap && state
+              ? GovSim.GeoMap.getZoneById(GovSim.GeoMap.getMapLayerForOrg(state, org), nextRegion)
+              : null;
+          changes.push(`管轄地域を［${z ? z.name : nextRegion || '本庁（指定なし）'}］へ変更`);
         }
       }
     }

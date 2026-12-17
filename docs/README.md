@@ -1,3 +1,13 @@
 # ドキュメント・成果物一覧 (docs/)
 
 調査レポート、仕様書、設計メモなどの成果物をこのフォルダ配下に保存します。
+
+- `game-design.md` — 『庁舎の系譜』企画・基本設計書（v1.4.0）
+- `how-to-play.md` — 遊び方・操作ガイド（v1.4.0）
+- `design-v1.4-map-regional-fiscal.md` — v1.4.0 会計年度任用職員の月次人件費適正化・3階層ランダム地図・地方機関カバレッジ連動 設計仕様書
+- `design-v0.8-enterprise-fiscal-protocol.md` — v0.8 地方公営企業・実名1号/2号会計年度任用・建制順 設計書
+- `design-v0.7-fiscal-proposals-random.md` — v0.7 会計年度任用・現状提案・分割移管・133細目 設計書
+- `design-v0.6-parliament-affairs.md` — v0.6 議会・選挙・予算制約・庶務経理・連鎖改編 設計書
+- `design-v0.5-jurisdiction.md` — v0.5 所掌・権限・難易度・UI刷新 設計書
+- `review-v0.8-director-critique.md` — 外部批評レポート
+

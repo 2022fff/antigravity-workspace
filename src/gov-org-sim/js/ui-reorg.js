@@ -145,6 +145,25 @@
                 <label class="form-label">所掌する行政分野（末端の係・班に設定）</label>
                 ${domainChecks('reorg-edit-domain', unit.domains)}
               </div>
+              ${(() => {
+                if (!GovSim.GeoMap) return '';
+                const layer = GovSim.GeoMap.getMapLayerForOrg(state, org);
+                if (!layer || !Array.isArray(layer.zones)) return '';
+                const opts = ['<option value="">本庁（全域統括・地域指定なし）</option>']
+                  .concat(
+                    layer.zones.map(
+                      (z) =>
+                        `<option value="${esc(z.id)}" ${unit.regionId === z.id ? 'selected' : ''}>${z.isHq ? '★ ' : '📍 '}${esc(z.name)}（人口${Math.round((z.population || 0) / 1000) / 10}万）</option>`
+                    )
+                  )
+                  .join('');
+                return `
+                  <div class="form-group">
+                    <label class="form-label">所管地域（地方機関・出先機関として配置する場合に選択）</label>
+                    <select class="form-select" id="reorg-edit-region">${opts}</select>
+                  </div>
+                `;
+              })()}
             `
             : ''
         }
@@ -195,6 +214,25 @@
           <label class="form-label">所掌業務（中間統括部課なら未選択でOK）</label>
           ${domainChecks('reorg-create-domain', [])}
         </div>
+        ${(() => {
+          if (!GovSim.GeoMap) return '';
+          const layer = GovSim.GeoMap.getMapLayerForOrg(state, org);
+          if (!layer || !Array.isArray(layer.zones)) return '';
+          const opts = ['<option value="">本庁（地域指定なし）</option>']
+            .concat(
+              layer.zones.map(
+                (z) =>
+                  `<option value="${esc(z.id)}">${z.isHq ? '★ ' : '📍 '}${esc(z.name)}（人口${Math.round((z.population || 0) / 1000) / 10}万）</option>`
+              )
+            )
+            .join('');
+          return `
+            <div class="form-group">
+              <label class="form-label">所管地域（地方機関・出先機関として設置する場合に選択）</label>
+              <select class="form-select" id="reorg-create-region">${opts}</select>
+            </div>
+          `;
+        })()}
         <div class="form-group">
           <label class="form-label">改編理由メモ</label>
           <input type="text" class="form-input" id="reorg-create-memo" placeholder="例：感染症拡大に対応する専門係の増設">

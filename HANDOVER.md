@@ -1,13 +1,24 @@
 # 作業引き継ぎメモ (HANDOVER.md)
 
-最終更新日: 2026-12-12
+最終更新日: 2026-12-17
 
 ## 現在のステータス
-- **役所組織運営ゲーム『庁舎の系譜』v1.3.0** を実装・公開（`v1.2.0` に加え、福祉名称是正・改編前後シームレス対照D&D編集・連続追加区分保持・中間管理課の職種適性修正・一般行政職比率適正化・機関別専門職細分化カスタマイズ・職種/級指定＆試験倍率/人気度/競合定員割れ付き採用試験システムの7項目を反映）。
-- 常設回帰テスト `tests/run_all.js`（全10セクション・80項目）に **全項目合格（0 failures）** し、`origin/main` へプッシュ済み。
-- ※ `src/launcher/Program.cs` にセキュリティ＆安定化修正（パストラバーサル厳密化・20MB制限・アトミック保存・65秒ハートビート）を反映済みのため、Windows実機で **`src/launcher/build-exe.bat`** を1回実行すると `src/gov-org-sim/庁舎の系譜.exe` にも最新版ランチャーが反映されます（Web本体は既存 `.exe` からも即座に `v1.3.0` で動作します）。
+- **役所組織運営ゲーム『庁舎の系譜』v1.4.0** を実装・公開（`v1.3.0` に加え、会計年度任用職員の月次人件費適正化・3階層ランダム自動生成地図〔国土全図・県域図・市町村域図〕・地図連動の地方機関カバレッジと必要性創出の3本柱を反映）。
+- 単体地図テスト `tests/unit_map.js`（89項目）、常設回帰テスト `tests/run_all.js`（全11セクション・98項目）、および4階層E2Eテスト `tests/e2e/run_e2e.js`（Node VM + Playwright Headless Chromium）を検証し、`origin/main` へプッシュ済み。
+- ※ `src/launcher/Program.cs` にセキュリティ＆安定化修正（パストラバーサル厳密化・20MB制限・アトミック保存・65秒ハートビート）を反映済みのため、Windows実機で **`src/launcher/build-exe.bat`** を1回実行すると `src/gov-org-sim/庁舎の系譜.exe` にも最新版ランチャーが反映されます（Web本体は既存 `.exe` からも即座に `v1.4.0` で動作します）。
 
 ## 完了したこと（関連ファイルパス付き）
+- **v1.4.0 改善（ユーザー要望3件への対応）**:
+  - `src/gov-org-sim/js/models-fiscal.js`・`src/gov-org-sim/js/simulation.js`・`src/gov-org-sim/js/ui.js`・`src/gov-org-sim/js/ui-demand.js`・`src/gov-org-sim/js/charts.js`・`src/gov-org-sim/js/main.js`
+    - 会計年度任用職員の月次人件費をマクロ係数依存から現実の自治体水準へ刷新（**第1号パート 16万円/月・出力60%・法定福利10%** ／ **第2号フルタイム 24万円/月・出力85%・法定福利14%**、給与水準連動・下限8万円/月、全4階層共通）。UI・予算グラフ・ツールチップから旧48%/72%/65%/90%表記を一掃
+  - `src/gov-org-sim/js/models-map.js`（新規）・`tests/unit_map.js`（新規）
+    - ゼロ依存の決定論的シード PRNG（`mulberry32`）による **3階層ランダム自動生成地図エンジン（`GovSim.GeoMap`）** を実装（`国土全図` 16〜20都道府県 / `県域図` 8〜12市町村 / `市町村域図` 6〜9地区）。Zipf人口・高齢化率・災害リスク・地形・17分野需要分布（保存誤差 `< 1e-5`）・コンパクト整数ポリゴン（3階層合計 `< 28 KB`）
+  - `src/gov-org-sim/js/simulation.js`・`src/gov-org-sim/js/models.js`・`src/gov-org-sim/js/models-reorg.js`・`src/gov-org-sim/js/models-proposals.js`・`src/gov-org-sim/js/parliament.js`・`src/gov-org-sim/js/main.js`
+    - **地図連動の地方機関（出先機関）カバレッジシステム**を統合：17分野を `field`/`moderate`/`hq` に分類し、本庁のみでは遠隔地の現場分野に距離減衰が発生、職員配属済みの地方機関配置で当地域＋隣接地域をカバーして空間効率回復（職員0名の空箱は0効果、窓口分野は高DXで最大40%緩和、本庁外拠点は月次施設維持費を計上）
+    - 未カバー地域の放置不満（`regionalNeglectPenalty`）・定期選挙の🟠地域・環境派伸長（`electionRegionalBoost`）・時事イベントの3階層震源紐付け（`regionIdsByScale` / `epicenterZoneIds`）・未カバー地域への地方機関自動提案・旧セーブ移行＆派生キャッシュ除外を実装
+  - `src/gov-org-sim/js/ui-map.js`（新規）・`src/gov-org-sim/js/ui.js`・`src/gov-org-sim/js/ui-demand.js`・`src/gov-org-sim/js/ui-reorg.js`・`src/gov-org-sim/css/style.css`・`src/gov-org-sim/index.html`
+    - **`🗾 行政地図・地域需要`** ウィンドウとドックボタン（未カバー赤バッジ付き）を新設：3階層切替・ドリルダウン・4種コロプレス（行政需要／人口分布／機関カバレッジ／未カバー不足）・17分野フィルター・ズーム・ランダム地形再生成・右ペイン地域詳細ドシエ・**1クリック地方機関設置予約**・組織図の `📍地域名` バッジ・需要内訳の `🗾空間` ピル・改編フォームの所管地域選択を実装
+  - `docs/design-v1.4-map-regional-fiscal.md`（新規）・`docs/game-design.md`・`docs/how-to-play.md`・`docs/README.md`・`README.md` を v1.4.0 へ更新
 - **v1.3.0 改善（ユーザー要望7件への対応）**:
   - `src/gov-org-sim/js/data.js`・`src/gov-org-sim/js/jurisdiction.js`
     - 福祉分野（`elder_welfare`）を **`社会福祉・生活支援`（略称：`社会福祉`・アイコン `🤝`）** へ改称し、生活保護・母子/生活困窮・障害・介護を包含
@@ -139,7 +150,7 @@
 - チャット履歴は各PCローカル保持のため、仕様変更やフィードバック対応時は必ず `docs/` と本 `HANDOVER.md` を更新してコミット＆自動プッシュする（ユーザーより今後の自動プッシュ承認済み）。
 
 ## 次回やるべきタスク
-1. Windows実機で `src/launcher/build-exe.bat` を実行し、セキュリティ＆安定化対応済みの `src/launcher/Program.cs` を `src/gov-org-sim/庁舎の系譜.exe` へ反映する（Web本体は既存 `.exe` からも v1.0.0 で起動可能）。
-2. 実機プレイで v1.0.0 の新要素（`🏆 任期・実績` のS〜D評価と実績8種、議会の付帯要求＆接戦揺らぎ、不信任＆財政再生団体危機、1965年昭和開始の時代考証ネーミング＆年代解禁、初回3ステップガイド）のプレイ感を確認する。
-3. 機能追加や調整時は `node tests/run_all.js` を必ず実行して全回帰テスト合格を確認する。
+1. Windows実機で `src/launcher/build-exe.bat` を実行し、セキュリティ＆安定化対応済みの `src/launcher/Program.cs` を `src/gov-org-sim/庁舎の系譜.exe` へ反映する（Web本体は既存 `.exe` からも v1.4.0 で起動可能）。
+2. 実機プレイで v1.4.0 の新要素（会計年度任用職員の16万/24万円月次人件費、`🗾 地図・地域` ウィンドウの国土全図・県域図・市町村域図＆ドリルダウン＆再生成、遠隔地への地方機関設置によるカバレッジ改善・地域不満抑制・維持費トレードオフ）のプレイ感を確認する。
+3. 機能追加や調整時は `node tests/unit_map.js`・`node tests/run_all.js`・`node tests/e2e/run_e2e.js --tier all` を実行して全テスト合格を確認する。
 

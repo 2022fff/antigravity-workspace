@@ -43,6 +43,8 @@
         if (!u.unitType) u.unitType = u.parentId === null ? '本省・本庁' : u.domains && u.domains.length > 0 ? '係' : '課';
         if (!u.overheadTier) u.overheadTier = u.parentId === null ? 'root' : Data.getUnitTypeMeta(u.unitType).overheadTier;
         if (!u.customDuties) u.customDuties = [];
+        if (u.regionId === undefined) u.regionId = null;
+        if (u.isRegionalOffice === undefined) u.isRegionalOffice = Boolean(u.regionId);
       });
       const fallbackPos = org.positions[org.positions.length - 2] || org.positions[0];
       org.staff.forEach((s) => {
@@ -53,6 +55,7 @@
     });
     if (!parsed.difficulty) parsed.difficulty = 'legacy';
     Juris.ensureJurisdictionState(parsed);
+    if (GovSim.GeoMap) GovSim.GeoMap.ensureMapState(parsed);
     parsed.organizations.forEach((o) => {
       if (o.domainWeights && o.domainWeights.general_affairs === undefined) o.domainWeights.general_affairs = 1.05;
       if (o.domainStats && !o.domainStats.general_affairs) {
@@ -67,7 +70,7 @@
     return parsed;
   }
 
-  // セーブ容量削減：ロード時に完全再計算できる派生キャッシュ（domainBreakdowns / agg / diagnostics等）を除外
+  // セーブ容量削減：ロード時に完全再計算できる派生キャッシュ（domainBreakdowns / agg / diagnostics / spatialSummary等）を除外
   function serializeStateForSave(state) {
     return JSON.stringify(state, (key, value) => {
       if (
@@ -76,7 +79,10 @@
         key === 'affairsSummary' ||
         key === 'agg' ||
         key === 'diagnostics' ||
-        key === 'interGovEffects'
+        key === 'interGovEffects' ||
+        key === 'spatialSummary' ||
+        key === 'zoneDemands' ||
+        key === 'mapRuntime'
       ) {
         return undefined;
       }
@@ -1059,6 +1065,8 @@
           UI.uiState.selectedUnitId = null;
           UI.uiState.boardSelectedStaffIds = {};
           UI.uiState.jurisTargetTier = null;
+          UI.uiState.mapScale = null;
+          UI.uiState.mapSelectedRegionId = null;
           UI.renderAll(app, false);
           break;
         case 'set-speed':
@@ -1491,7 +1499,11 @@
             const r = Models.hireFiscalStaffAction(app.state, org, pr.domainId, pr.count || 2, '現状提案から任用', { fiscalType: pr.fiscalType || 'part_time' });
             if (!r.ok) return UI.showToast('任用エラー', r.error, 'warn');
             UI.renderAll(app, false);
-            UI.showToast('🕒 会計年度任用職員を任用', `「${r.domainName}」へ定員外 ${r.count}名を即日配置しました（0Pt）。`, 'info');
+            UI.showToast(
+              `🕒 ${r.fiscalTypeLabel}を任用`,
+              `「${r.domainName}」へ定員外 ${r.count}名を即日配置しました（月額 ${Data.formatMoney(r.wage * r.count)}／初期費 ${Data.formatMoney(r.hireFee)}・0Pt）。`,
+              'info'
+            );
             break;
           }
           const res = Models.queueReorgPlanAction(app.state, org, pr.opType, pr.params);
@@ -1509,7 +1521,11 @@
           if (!res.ok) return UI.showToast('会計年度任用エラー', res.error, 'warn');
           const names = (res.hiredPeople || []).map((x) => x.name).slice(0, 2).join('・');
           UI.renderAll(app, false);
-          UI.showToast(`🕒 ${res.fiscalTypeLabel}を任用`, `${names}${res.count > 2 ? ' ほか' : ''}（${res.count}名）を配置しました（月額 ${Data.formatMoney(res.wage * res.count)}）。`, 'info');
+          UI.showToast(
+            `🕒 ${res.fiscalTypeLabel}を任用`,
+            `${names}${res.count > 2 ? ' ほか' : ''}（${res.count}名）を配置しました（月額 ${Data.formatMoney(res.wage * res.count)}／初期費 ${Data.formatMoney(res.hireFee)}）。`,
+            'info'
+          );
           break;
         }
         case 'release-single-fiscal': {
@@ -1522,7 +1538,7 @@
         case 'set-auto-fiscal-type': {
           Models.ensureFiscalStaffState(org);
           const ft = target.getAttribute('data-fiscal-type');
-          if (Models.FISCAL_TYPES && Models.FISCAL_TYPES[ft]) org.automation.autoFiscalType = ft;
+          if (Models.FISCAL_TYPES && Object.prototype.hasOwnProperty.call(Models.FISCAL_TYPES, ft)) org.automation.autoFiscalType = ft;
           UI.renderAll(app, false);
           break;
         }
@@ -1579,12 +1595,147 @@
           break;
         }
 
+        // ====== v1.4 3階層行政地図・地域需要・地方機関配置アクション ======
+        case 'map-set-scale': {
+          const nextScale = target.getAttribute('data-scale');
+          if (nextScale === 'national' || nextScale === 'prefecture' || nextScale === 'municipality') {
+            UI.uiState.mapScale = nextScale;
+            UI.uiState.mapSelectedRegionId = null;
+            UI.uiState.mapZoom = 1.0;
+            UI.uiState.windows.forEach((w) => {
+              if (w.type === 'map') UI.renderSingleWindow(app, w, false);
+            });
+          }
+          break;
+        }
+        case 'map-set-layer': {
+          const nextLayer = target.getAttribute('data-layer');
+          if (nextLayer) {
+            UI.uiState.mapLayer = nextLayer;
+            UI.uiState.windows.forEach((w) => {
+              if (w.type === 'map') UI.renderSingleWindow(app, w, false);
+            });
+          }
+          break;
+        }
+        case 'map-zoom': {
+          const dir = target.getAttribute('data-dir');
+          const cur = Number(UI.uiState.mapZoom) || 1.0;
+          if (dir === 'in') UI.uiState.mapZoom = Math.min(2.6, Math.round((cur + 0.3) * 10) / 10);
+          else if (dir === 'out') UI.uiState.mapZoom = Math.max(1.0, Math.round((cur - 0.3) * 10) / 10);
+          else UI.uiState.mapZoom = 1.0;
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'map') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        }
+        case 'map-regenerate': {
+          if (GovSim.GeoMap) {
+            const newSeed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
+            app.state.geoMap = null;
+            GovSim.GeoMap.ensureMapState(app.state, newSeed || 123456);
+            // 既存の地方機関のregionIdが新マップに存在しない場合は新マップの対応位置/最遠・本庁へ再バインド
+            app.state.organizations.forEach((o) => {
+              const layer = GovSim.GeoMap.getMapLayerForOrg(app.state, o);
+              if (!layer || !layer.zones || layer.zones.length === 0) return;
+              const hqZ = layer.zones.find((z) => z.isHq) || layer.zones[0];
+              const nonHq = layer.zones.filter((z) => !z.isHq);
+              let rrIdx = 0;
+              o.units.forEach((u) => {
+                if (!u.regionId) return;
+                if (!GovSim.GeoMap.getZoneById(layer, u.regionId)) {
+                  if (u.unitType === '所・支所・事務所' && /中央/.test(u.name)) {
+                    u.regionId = hqZ.id;
+                  } else if (nonHq.length > 0) {
+                    u.regionId = nonHq[rrIdx % nonHq.length].id;
+                    rrIdx++;
+                  } else {
+                    u.regionId = hqZ.id;
+                  }
+                }
+              });
+              Sim.recalculateOrg(app.state, o);
+            });
+            UI.uiState.mapSelectedRegionId = null;
+            UI.uiState.mapZoom = 1.0;
+            UI.renderAll(app, false);
+            UI.showToast('🗾 ランダム地図を再生成', `新しい国土・県域・市町村マップ（Seed: ${app.state.geoMap.seed}）を生成しました。`, 'info');
+          }
+          break;
+        }
+        case 'map-select-region': {
+          const rId = target.getAttribute('data-region-id');
+          if (rId) {
+            UI.uiState.mapSelectedRegionId = rId;
+            UI.uiState.windows.forEach((w) => {
+              if (w.type === 'map') UI.renderSingleWindow(app, w, false);
+            });
+          }
+          break;
+        }
+        case 'map-drill-down': {
+          const toScale = target.getAttribute('data-scale');
+          if (toScale === 'prefecture' || toScale === 'municipality') {
+            UI.uiState.mapScale = toScale;
+            UI.uiState.mapSelectedRegionId = null;
+            UI.uiState.mapZoom = 1.0;
+            UI.uiState.windows.forEach((w) => {
+              if (w.type === 'map') UI.renderSingleWindow(app, w, false);
+            });
+          }
+          break;
+        }
+        case 'map-create-regional-office': {
+          if (org.aiControlled) return UI.showToast('操作不可', 'AI委任中の機関には直接設置できません。', 'warn');
+          if (!GovSim.GeoMap) break;
+          const rId = target.getAttribute('data-region-id');
+          const layer = GovSim.GeoMap.getMapLayerForOrg(app.state, org);
+          const zone = layer && rId ? GovSim.GeoMap.getZoneById(layer, rId) : null;
+          if (!zone) return UI.showToast('地域未選択', '設置対象の地域が見つかりません。', 'warn');
+          const preset = GovSim.GeoMap.suggestRegionalOfficePreset(org, zone);
+          const res = Models.queueReorgPlanAction(app.state, org, 'create', {
+            parentId: preset.parentId || org.rootUnitId,
+            unitType: preset.unitType || '所・支所・事務所',
+            name: preset.name,
+            quota: preset.quota || 5,
+            domains: preset.domains || ['civil_reg', 'elder_welfare'],
+            regionId: zone.id,
+            isRegionalOffice: true,
+            memo: `行政地図より「${zone.name}」の現場カバー強化のため地方機関を設置`
+          });
+          if (!res.ok) return UI.showToast('地方機関の設置予約エラー', res.error, 'warn');
+          const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
+          UI.renderAll(app, false);
+          UI.showToast(
+            '🏢 地方機関の設置を予約しました',
+            `${res.plan.summary}（-${res.cost}Pt確保・${nextInfo.shortLabel}一斉発令／「改編案」から即時発令も可）`,
+            'info'
+          );
+          break;
+        }
+        case 'focus-unit-in-org': {
+          const uId = target.getAttribute('data-unit-id');
+          if (uId) {
+            UI.uiState.selectedUnitId = uId;
+            // 親階層が折りたたまれていたら展開
+            let cur = Models.getUnitById(org, uId);
+            while (cur && cur.parentId) {
+              UI.uiState.collapsedUnits[cur.parentId] = false;
+              cur = Models.getUnitById(org, cur.parentId);
+            }
+            UI.openWindow(app, 'org');
+            UI.renderAll(app, false);
+          }
+          break;
+        }
+
         case 'exec-edit-unit': {
           const uId = UI.uiState.selectedUnitId;
           const name = document.getElementById('reorg-edit-name').value;
           const typeEl = document.getElementById('reorg-edit-type');
           const customTypeEl = document.getElementById('reorg-edit-custom-type');
           const quotaEl = document.getElementById('reorg-edit-quota');
+          const regionEl = document.getElementById('reorg-edit-region');
           const dutiesEl = document.getElementById('reorg-edit-duties');
           const memo = document.getElementById('reorg-edit-memo').value;
           const params = { unitId: uId, name, memo, customDutiesText: dutiesEl ? dutiesEl.value : undefined };
@@ -1593,6 +1744,10 @@
             params.customUnitType = customTypeEl ? customTypeEl.value : '';
             params.quota = parseInt(quotaEl.value, 10);
             params.domains = getCheckedValues('reorg-edit-domain');
+          }
+          if (regionEl) {
+            params.regionId = regionEl.value || null;
+            params.isRegionalOffice = Boolean(regionEl.value);
           }
           const res = Models.queueReorgPlanAction(app.state, org, 'edit', params);
           if (!res.ok) return UI.showToast('改編案登録エラー', res.error, 'warn');
@@ -1605,6 +1760,7 @@
           const parentId = UI.uiState.selectedUnitId || org.rootUnitId;
           const uType = document.getElementById('reorg-create-type').value;
           const qVal = parseInt(document.getElementById('reorg-create-quota').value, 10);
+          const regionEl = document.getElementById('reorg-create-region');
           UI.uiState.lastCreateUnitType = uType;
           if (!isNaN(qVal)) UI.uiState.lastCreateQuota = qVal;
           const res = Models.queueReorgPlanAction(app.state, org, 'create', {
@@ -1614,6 +1770,8 @@
             name: document.getElementById('reorg-create-name').value,
             quota: qVal,
             domains: getCheckedValues('reorg-create-domain'),
+            regionId: regionEl && regionEl.value ? regionEl.value : null,
+            isRegionalOffice: Boolean(regionEl && regionEl.value),
             memo: document.getElementById('reorg-create-memo').value
           });
           if (!res.ok) return UI.showToast('新設案登録エラー', res.error, 'warn');
@@ -2041,6 +2199,13 @@
         UI.uiState.boardSelectedStaffIds[e.target.value] = e.target.checked;
         UI.uiState.windows.forEach((w) => {
           if (w.type === 'hr') UI.renderSingleWindow(app, w, false);
+        });
+        return;
+      }
+      if (e.target.hasAttribute && e.target.hasAttribute('data-map-domain-filter')) {
+        UI.uiState.mapDomainFilter = e.target.value || 'all';
+        UI.uiState.windows.forEach((w) => {
+          if (w.type === 'map') UI.renderSingleWindow(app, w, false);
         });
         return;
       }

@@ -491,7 +491,7 @@
     weights.infra += shortage(['infra_urban', 'disaster']) * 0.55;
     weights.welfare += shortage(['elder_welfare', 'child_edu', 'medical_hosp', 'health_infect']) * 0.6;
     weights.reform += shortage(['digital_dx', 'industry_tour']) * 0.45 + Math.max(0, (org.finance.personnelRatioPct || 18) - 19) * 2.4;
-    weights.region += shortage(['agri_region', 'env_sanitation']) * 0.5;
+    weights.region += shortage(['agri_region', 'env_sanitation']) * 0.5 + ((org.spatialSummary && org.spatialSummary.electionRegionalBoost) || 0);
     weights.fiscal += (org.finance && org.finance.fund < 0 ? 16 : 0) + (org.finance && org.finance.lastMonthlyBalance < 0 ? 7 : 0);
 
     // 緩やかな政治スイング（±14%）

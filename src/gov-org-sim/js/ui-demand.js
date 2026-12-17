@@ -72,6 +72,15 @@
             })
             .join('');
 
+    const ftPart = (Models.FISCAL_TYPES && Models.FISCAL_TYPES.part_time) || { label: '第1号（パート）', workHours: 29, baseMonthlyWage: 16, outputMult: 0.60 };
+    const ftFull = (Models.FISCAL_TYPES && Models.FISCAL_TYPES.full_time) || { label: '第2号（フル）', workHours: 38.75, baseMonthlyWage: 24, outputMult: 0.85 };
+    const wagePart = Models.getFiscalStaffMonthlyWageFor ? Models.getFiscalStaffMonthlyWageFor(org, 'part_time') : (ftPart.baseMonthlyWage || 16);
+    const wageFull = Models.getFiscalStaffMonthlyWageFor ? Models.getFiscalStaffMonthlyWageFor(org, 'full_time') : (ftFull.baseMonthlyWage || 24);
+    const partOutPct = Math.round((ftPart.outputMult || 0.60) * 100);
+    const fullOutPct = Math.round((ftFull.outputMult || 0.85) * 100);
+    const partHireFee = Math.max(5, Math.round(wagePart * 0.35));
+    const fullHireFee = Math.max(5, Math.round(wageFull * 0.35));
+
     return `
       <div class="breakdown-panel">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; flex-wrap:wrap;">
@@ -81,7 +90,7 @@
             <span class="mini-pill">処理 ${st.capacity.toLocaleString()} ／ 需要 ${st.demand.toLocaleString()}</span>
           </div>
           <div style="display:flex; gap:0.3rem; flex-wrap:wrap;">
-            <button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(domainId)}" data-fiscal-type="part_time" data-count="1" ${org.aiControlled ? 'disabled' : ''} title="第1号(パート・29h・48%報酬/65%出力)">🕒+1号</button><button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(domainId)}" data-fiscal-type="full_time" data-count="1" ${org.aiControlled ? 'disabled' : ''} title="第2号(フル・38.75h・72%報酬/90%出力)">🕒+2号</button>
+            <button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(domainId)}" data-fiscal-type="part_time" data-count="1" ${org.aiControlled ? 'disabled' : ''} title="${esc(ftPart.label)}（週${ftPart.workHours}h・報酬${esc(Data.formatMoney(wagePart))}/月・初期費${esc(Data.formatMoney(partHireFee))}・出力${partOutPct}%）">🕒+1号</button><button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(domainId)}" data-fiscal-type="full_time" data-count="1" ${org.aiControlled ? 'disabled' : ''} title="${esc(ftFull.label)}（週${ftFull.workHours}h・報酬${esc(Data.formatMoney(wageFull))}/月・初期費${esc(Data.formatMoney(fullHireFee))}・出力${fullOutPct}%）">🕒+2号</button>
             ${st.fiscalCount > 0 ? `<button type="button" class="btn btn-sm" data-action="release-fiscal-staff" data-domain-id="${esc(domainId)}" data-count="1" ${org.aiControlled ? 'disabled' : ''}>−1臨任(${st.fiscalCount})</button>` : ''}
             <button type="button" class="btn btn-sm" data-action="ctx-create-domain-unit" data-domain-id="${esc(domainId)}">➕ 係新設</button>
             <button type="button" class="btn btn-sm" data-action="select-demand-domain" data-domain-id="">✕</button>
@@ -126,6 +135,7 @@
                   <span class="formula-pill">${esc(cap.budgetGroupName)} <strong>×${cap.budgetGroupMult.toFixed(2)}</strong></span>
                   <span class="formula-pill">DX <strong>×${cap.dxOrgBonus.toFixed(2)}</strong></span>
                   <span class="formula-pill">福利 <strong>×${cap.welfareOutputMult.toFixed(2)}</strong></span>
+                  ${cap.spatialMult && Math.abs(cap.spatialMult - 1) >= 0.005 ? `<span class="formula-pill ${cap.spatialMult < 0.98 ? 'warn' : 'highlight'}" data-tip="地図上の地方機関配置による現場アクセス補正です。遠隔地に職員を配置した地方機関（出先機関）を設けると改善します。">🗾 空間 <strong>×${cap.spatialMult.toFixed(2)}</strong></span>` : ''}
                   ${cap.siloMult < 0.995 ? `<span class="formula-pill warn">縦割 <strong>×${cap.siloMult.toFixed(2)}</strong></span>` : ''}
                   ${cap.affairsBottleneckMult && cap.affairsBottleneckMult < 0.995 ? `<span class="formula-pill warn">庶務滞り <strong>×${cap.affairsBottleneckMult.toFixed(2)}</strong></span>` : ''}
                 </div>

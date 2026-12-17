@@ -78,7 +78,13 @@
     timelineFilter: 'all',
     compareLeftSnapId: null,
     compareRightSnapId: '__current__',
-    diskSaves: []
+    diskSaves: [],
+    // 3階層行政地図ウィンドウ状態
+    mapScale: null,
+    mapLayer: 'demand',
+    mapDomainFilter: 'all',
+    mapSelectedRegionId: null,
+    mapZoom: 1.0
   };
 
   function getActiveOrg(state) {
@@ -155,6 +161,7 @@
     reorg: { title: '🛠️ 部署改編・改革案', w: 780, h: 720, x: 520, y: 16 },
     bulk: { title: '🔄 一括組織改編', w: 600, h: 540, x: 460, y: 40 },
     juris: { title: '🗺️ 所掌・権限マップ', w: 980, h: 660, x: 160, y: 18 },
+    map: { title: '🗾 行政地図・地域需要', w: 1040, h: 680, x: 100, y: 14 },
     parliament: { title: '🏛️ 議会・予算・選挙', w: 880, h: 650, x: 210, y: 20 },
     demand: { title: '📊 需要・時事', w: 680, h: 560, x: 876, y: 8 },
     stats: { title: '📈 予算・統計', w: 700, h: 600, x: 836, y: 30 },
@@ -579,7 +586,7 @@
     chromeEl.innerHTML = `
       <header class="top-header">
         <div class="brand-area">
-          <span class="brand-title">🏛️ 庁舎の系譜 v1.3.0</span>
+          <span class="brand-title">🏛️ 庁舎の系譜 v1.4.0</span>
           <span class="era-badge" id="chrome-era-badge"></span>
           <button class="speed-btn paused-active" id="chrome-ev-btn" data-action="open-win" data-win-type="demand" style="display:none;"></button>
         </div>
@@ -792,11 +799,18 @@
     const parlNeed = Parliament ? Parliament.needsBudgetApprovalSoon(state, org) : false;
     const parlShort = Parliament ? Parliament.ensureParliamentState(state, org).shortName : '議会';
     const achCount = (org.achievements || []).length;
+    const uncoveredZonesCount =
+      org.spatialSummary && typeof org.spatialSummary.uncoveredZoneCount === 'number'
+        ? org.spatialSummary.uncoveredZoneCount
+        : 0;
     const dockEl = document.getElementById('chrome-dock-launchers');
     if (dockEl) {
       const dockHtml = `
         <button type="button" class="dock-btn ${isWinOpen('org') ? 'open' : ''}" data-action="open-win" data-win-type="org">🗂️ 組織図</button>
         <button type="button" class="dock-btn ${isWinOpen('org_editor') ? 'open' : ''}" data-action="open-win" data-win-type="org_editor" title="ドラッグ＆ドロップで所属移管や建制順（並び順）を直感編集">🧭 構造編集</button>
+        <button type="button" class="dock-btn ${isWinOpen('map') ? 'open' : ''}" data-action="open-win" data-win-type="map" title="国土全図・県域図・市町村域図で人口・行政需要と地方機関カバレッジを確認">
+          🗾 地図・地域 ${uncoveredZonesCount > 0 ? `<span class="badge-count" style="background:#dc2626;">${uncoveredZonesCount}</span>` : ''}
+        </button>
         <button type="button" class="dock-btn ${isWinOpen('juris') ? 'open' : ''}" data-action="open-win" data-win-type="juris">
           🗺️ 所掌・権限 ${inboxBadge > 0 ? `<span class="badge-count" style="background:#d97706;">${inboxBadge}</span>` : ''}
         </button>
@@ -921,6 +935,14 @@
         ? `<span class="pending-reorg-chip" title="次期定期機構改革案に ${pendingUnitCountMap[u.id]}件登録済み">📝改編予定(${pendingUnitCountMap[u.id]})</span>`
         : '';
       const entBadge = u.isEnterprise ? '<span class="enterprise-chip" title="地方公営企業（特別会計・独立採算）">🏭公営企業</span>' : '';
+      let regionBadge = '';
+      if (u.regionId && GovSim.GeoMap) {
+        const zLayer = GovSim.GeoMap.getMapLayerForOrg(state, org);
+        const zObj = zLayer && GovSim.GeoMap.getZoneById(zLayer, u.regionId);
+        if (zObj) {
+          regionBadge = `<span class="map-region-badge" title="地方機関の所管地域：${esc(zObj.name)}">📍${esc(zObj.name)}</span>`;
+        }
+      }
       const unitFiscalCnt = !u.isPlanned && Models.getFiscalStaffByUnit ? Models.getFiscalStaffByUnit(org, u.id).length : 0;
       const fiscalBadge = unitFiscalCnt > 0 ? `<span class="fiscal-unit-chip" title="定員外の会計年度任用職員 ${unitFiscalCnt}名所属">🕒臨${unitFiscalCnt}</span>` : '';
 
@@ -969,6 +991,7 @@
               <span class="lvl-tag" style="background:${meta.color}; color:#fff;">${esc(u.unitType)}</span>
               <strong>${esc(u.name)}</strong>
               ${entBadge}
+              ${regionBadge}
               ${mgrBadgeHtml}
               ${fiscalBadge}
               ${plannedChip}
@@ -1141,22 +1164,32 @@
             const fList = Models.getFiscalStaffByUnit ? Models.getFiscalStaffByUnit(org, sel.id) : [];
             const canHireHere = !org.aiControlled && sel.parentId !== null;
             const firstDom = (sel.domains && sel.domains[0]) || 'general_affairs';
+            const ftPart = (Models.FISCAL_TYPES && Models.FISCAL_TYPES.part_time) || { label: '第1号（パート）', shortLabel: '1号パート', workHours: 29, baseMonthlyWage: 16, outputMult: 0.60, welfareRate: 0.10, color: '#0284c7' };
+            const ftFull = (Models.FISCAL_TYPES && Models.FISCAL_TYPES.full_time) || { label: '第2号（フル）', shortLabel: '2号フル', workHours: 38.75, baseMonthlyWage: 24, outputMult: 0.85, welfareRate: 0.14, color: '#0d9488' };
+            const wagePartUnit = Models.getFiscalStaffMonthlyWageFor ? Models.getFiscalStaffMonthlyWageFor(org, 'part_time') : (ftPart.baseMonthlyWage || 16);
+            const wageFullUnit = Models.getFiscalStaffMonthlyWageFor ? Models.getFiscalStaffMonthlyWageFor(org, 'full_time') : (ftFull.baseMonthlyWage || 24);
+            const partOutPct = Math.round((ftPart.outputMult || 0.60) * 100);
+            const fullOutPct = Math.round((ftFull.outputMult || 0.85) * 100);
+            const partHireFee = Math.max(5, Math.round(wagePartUnit * 0.35));
+            const fullHireFee = Math.max(5, Math.round(wageFullUnit * 0.35));
             const fCards =
               fList.length === 0
                 ? '<div style="font-size:0.82rem; color:#64748b; padding:4px 0;">所属する会計年度任用職員はいません。</div>'
                 : fList
                     .map((fs) => {
-                      const ft = (Models.FISCAL_TYPES && Models.FISCAL_TYPES[fs.fiscalType]) || { shortLabel: '1号パート', workHours: 29, color: '#0284c7' };
+                      const ft = (Models.FISCAL_TYPES && Models.FISCAL_TYPES[fs.fiscalType]) || ftPart;
+                      const ftColor = ft.color || (fs.fiscalType === 'full_time' ? '#0d9488' : '#0284c7');
                       const jt = Data.JOB_TYPE_MAP[fs.jobType] || { clearLabel: '事務職' };
-                      const w = Models.getFiscalStaffMonthlyWageFor ? Models.getFiscalStaffMonthlyWageFor(org, fs.fiscalType) : 25;
+                      const w = Models.getFiscalStaffMonthlyWageFor ? Models.getFiscalStaffMonthlyWageFor(org, fs.fiscalType) : (ft.baseMonthlyWage || 16);
+                      const outPct = Math.round((ft.outputMult || 0.60) * 100);
                       return `
-                        <div style="border:1px solid #bae6fd; border-left:3px solid ${ft.color}; border-radius:5px; padding:4px 8px; background:#f0f9ff; display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px; font-size:0.84rem;">
+                        <div style="border:1px solid #bae6fd; border-left:3px solid ${ftColor}; border-radius:5px; padding:4px 8px; background:#f0f9ff; display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px; font-size:0.84rem;">
                           <div>
-                            <span class="lvl-tag" style="background:${ft.color}; color:#fff;">${esc(ft.shortLabel)} ${ft.workHours}h</span>
+                            <span class="lvl-tag" style="background:${ftColor}; color:#fff;">${esc(ft.shortLabel)} ${ft.workHours}h</span>
                             <strong>${esc(fs.name)}</strong>
                             <span style="color:#64748b;">(${fs.age}歳)</span>
                             <div style="font-size:0.76rem; color:#475569; margin-top:1px;">
-                              ${esc(jt.clearLabel)} ｜ 報酬 ${esc(Data.formatMoney(w))}/月 ｜ 任期 〜${fs.termEndYear}年3月末
+                              ${esc(jt.clearLabel)} ｜ 報酬 ${esc(Data.formatMoney(w))}/月（処理力${outPct}%） ｜ 任期 〜${fs.termEndYear}年3月末
                             </div>
                           </div>
                           <button type="button" class="btn btn-sm btn-danger" data-action="release-single-fiscal" data-fiscal-id="${esc(fs.id)}" ${org.aiControlled ? 'disabled' : ''}>✕ 解除</button>
@@ -1170,8 +1203,8 @@
                   <strong style="font-size:0.9rem; color:#0369a1;">🕒 会計年度任用職員（定員外 ${fList.length}名）</strong>
                   ${canHireHere ? `
                     <div style="display:flex; gap:4px;">
-                      <button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(firstDom)}" data-unit-id="${esc(sel.id)}" data-fiscal-type="part_time" data-count="1" title="第1号（パート・週29h・報酬48%/処理力65%）をこの部署へ任用">＋1号パート</button>
-                      <button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(firstDom)}" data-unit-id="${esc(sel.id)}" data-fiscal-type="full_time" data-count="1" title="第2号（フル・週38.75h・報酬72%/処理力90%）をこの部署へ任用">＋2号フル</button>
+                      <button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(firstDom)}" data-unit-id="${esc(sel.id)}" data-fiscal-type="part_time" data-count="1" title="${esc(ftPart.label)}（週${ftPart.workHours}h・報酬${esc(Data.formatMoney(wagePartUnit))}/月・初期費${esc(Data.formatMoney(partHireFee))}・処理力${partOutPct}%）をこの部署へ任用">＋${esc(ftPart.shortLabel)}</button>
+                      <button type="button" class="btn btn-sm" data-action="hire-fiscal-staff" data-domain-id="${esc(firstDom)}" data-unit-id="${esc(sel.id)}" data-fiscal-type="full_time" data-count="1" title="${esc(ftFull.label)}（週${ftFull.workHours}h・報酬${esc(Data.formatMoney(wageFullUnit))}/月・初期費${esc(Data.formatMoney(fullHireFee))}・処理力${fullOutPct}%）をこの部署へ任用">＋${esc(ftFull.shortLabel)}</button>
                     </div>
                   ` : ''}
                 </div>
@@ -1408,13 +1441,26 @@
       const curTotal = org.fiscalStaff.length;
       const partCnt = org.fiscalStaff.filter((f) => f.fiscalType !== 'full_time').length;
       const fullCnt = curTotal - partCnt;
+      const ftPart = (Models.FISCAL_TYPES && Models.FISCAL_TYPES.part_time) || { label: '第1号（パート）', shortLabel: '1号パート', workHours: 29, baseMonthlyWage: 16, outputMult: 0.60, welfareRate: 0.10 };
+      const ftFull = (Models.FISCAL_TYPES && Models.FISCAL_TYPES.full_time) || { label: '第2号（フル）', shortLabel: '2号フル', workHours: 38.75, baseMonthlyWage: 24, outputMult: 0.85, welfareRate: 0.14 };
       const wagePart = Models.getFiscalStaffMonthlyWageFor(org, 'part_time');
       const wageFull = Models.getFiscalStaffMonthlyWageFor(org, 'full_time');
+      const partOutPct = Math.round((ftPart.outputMult || 0.60) * 100);
+      const fullOutPct = Math.round((ftFull.outputMult || 0.85) * 100);
+      const partWelfarePct = Math.round((ftPart.welfareRate || 0.10) * 100);
+      const fullWelfarePct = Math.round((ftFull.welfareRate || 0.14) * 100);
+      const partHireFee = Math.max(5, Math.round(wagePart * 0.35));
+      const fullHireFee = Math.max(5, Math.round(wageFull * 0.35));
       const totalMonthlyWage = partCnt * wagePart + fullCnt * wageFull;
+      const totalMonthlyWelfare =
+        partCnt * Math.max(1, Math.round(wagePart * (ftPart.welfareRate || 0.10))) +
+        fullCnt * Math.max(1, Math.round(wageFull * (ftFull.welfareRate || 0.14)));
       const autoOn = Boolean(org.automation && org.automation.autoFiscalHire);
       const renewOn = Boolean(org.automation && org.automation.autoFiscalRenew);
       const autoType = (org.automation && org.automation.autoFiscalType) || 'part_time';
       const trigPct = (org.automation && org.automation.fiscalTriggerPct) || 88;
+      const partTip = `${ftPart.label}（週${ftPart.workHours}h・報酬${Data.formatMoney(wagePart)}/月・初期費${Data.formatMoney(partHireFee)}・処理力${partOutPct}%）`;
+      const fullTip = `${ftFull.label}（週${ftFull.workHours}h・報酬${Data.formatMoney(wageFull)}/月・初期費${Data.formatMoney(fullHireFee)}・処理力${fullOutPct}%）`;
       const rowsHtml = Data.DOMAINS.map((d) => {
         const st = org.domainStats[d.id] || { fulfillment: 100, fiscalCount: 0, fiscalPartCount: 0, fiscalFullCount: 0, fiscalOutput: 0 };
         const cnt = Models.getFiscalStaffCountByDomain(org, d.id);
@@ -1426,8 +1472,8 @@
             <td><strong>${cnt}名</strong> <span style="font-size:0.75rem; color:#475569;">(1号${st.fiscalPartCount || 0}・2号${st.fiscalFullCount || 0})</span>${st.fiscalOutput > 0 ? ` <span style="color:#0369a1; font-size:0.76rem;">+${st.fiscalOutput}</span>` : ''}</td>
             <td>
               <div style="display:flex; gap:4px; flex-wrap:wrap;">
-                <button type="button" class="btn btn-sm btn-primary" data-action="hire-fiscal-staff" data-domain-id="${esc(d.id)}" data-fiscal-type="part_time" data-count="1" ${!canEdit || curTotal >= cap ? 'disabled' : ''}>+1号</button>
-                <button type="button" class="btn btn-sm" style="background:#0d9488; color:#fff; border-color:#0f766e;" data-action="hire-fiscal-staff" data-domain-id="${esc(d.id)}" data-fiscal-type="full_time" data-count="1" ${!canEdit || curTotal >= cap ? 'disabled' : ''}>+2号</button>
+                <button type="button" class="btn btn-sm btn-primary" data-action="hire-fiscal-staff" data-domain-id="${esc(d.id)}" data-fiscal-type="part_time" data-count="1" ${!canEdit || curTotal >= cap ? 'disabled' : ''} title="${esc(partTip)}">+1号</button>
+                <button type="button" class="btn btn-sm" style="background:#0d9488; color:#fff; border-color:#0f766e;" data-action="hire-fiscal-staff" data-domain-id="${esc(d.id)}" data-fiscal-type="full_time" data-count="1" ${!canEdit || curTotal >= cap ? 'disabled' : ''} title="${esc(fullTip)}">+2号</button>
                 <button type="button" class="btn btn-sm btn-danger" data-action="release-fiscal-staff" data-domain-id="${esc(d.id)}" data-count="1" ${!canEdit || cnt === 0 ? 'disabled' : ''}>−1</button>
               </div>
             </td>
@@ -1439,7 +1485,7 @@
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:5px;">
             <div>
               <strong>🕒 会計年度任用職員（定員外）：${curTotal} ／ 上限 ${cap}名</strong>
-              <span style="color:#475569; margin-left:6px;">計 ${esc(Data.formatMoney(totalMonthlyWage))}/月（1号パート ${partCnt}名 / 2号フル ${fullCnt}名）</span>
+              <span style="color:#475569; margin-left:6px;">報酬計 ${esc(Data.formatMoney(totalMonthlyWage))}/月${totalMonthlyWelfare > 0 ? `＋法定福利 ${esc(Data.formatMoney(totalMonthlyWelfare))}/月` : ''}（${esc(ftPart.shortLabel)} ${partCnt}名 / ${esc(ftFull.shortLabel)} ${fullCnt}名）</span>
             </div>
             <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
               <label style="display:flex; align-items:center; gap:4px; cursor:pointer; font-weight:700; color:#0369a1;">
@@ -1456,8 +1502,8 @@
             </div>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; font-size:0.78rem; color:#334155;">
-            <span class="mini-pill" style="background:#e0f2fe; color:#0369a1;">第1号(パート・週29h)：報酬 ${esc(Data.formatMoney(wagePart))}/月（正職員比48%）／ 処理力 65%</span>
-            <span class="mini-pill" style="background:#ccfbf1; color:#115e59;">第2号(フル・週38.75h)：報酬 ${esc(Data.formatMoney(wageFull))}/月（正職員比72%）／ 処理力 90%</span>
+            <span class="mini-pill" style="background:#e0f2fe; color:#0369a1;">${esc(ftPart.label)}・週${ftPart.workHours}h：報酬 ${esc(Data.formatMoney(wagePart))}/月（法定福利+${partWelfarePct}%・初期費${esc(Data.formatMoney(partHireFee))}）／ 処理力 ${partOutPct}%</span>
+            <span class="mini-pill" style="background:#ccfbf1; color:#115e59;">${esc(ftFull.label)}・週${ftFull.workHours}h：報酬 ${esc(Data.formatMoney(wageFull))}/月（法定福利+${fullWelfarePct}%・初期費${esc(Data.formatMoney(fullHireFee))}）／ 処理力 ${fullOutPct}%</span>
           </div>
           <div class="hint-text">各職員は実名で担当係に配属され、組織図の部署パネルから個別に確認・解除できます。第1号・第2号を継続任用することで正職員より人件費を抑える運用も可能です。</div>
         </div>
@@ -2307,6 +2353,7 @@
         win.type === 'staff_card' ||
         (win.type === 'org' && d !== 1 && d % 5 !== 0) ||
         (win.type === 'stats' && d !== 1 && d % 5 !== 0) ||
+        (win.type === 'map' && d !== 1 && d % 5 !== 0) ||
         (win.type === 'hr' && d !== 1) ||
         (win.type === 'policy' && d !== 1) ||
         (win.type === 'archive' && d !== 1) ||
@@ -2317,7 +2364,7 @@
       }
     }
 
-    // ウィンドウ本体および内部スクロール領域（所掌マップ・組織図・ピッカー・議会等）のスクロール位置を完全保持
+    // ウィンドウ本体および内部スクロール領域（所掌マップ・組織図・ピッカー・議会・地図等）のスクロール位置を完全保持
     const prevBodyTop = bodyEl.scrollTop;
     const prevBodyLeft = bodyEl.scrollLeft;
     const scrollSelectors = [
@@ -2331,7 +2378,9 @@
       '.reorg-plan-list',
       '.parl-scroll',
       '.sub-chip-row',
-      '.org-duty-box'
+      '.org-duty-box',
+      '.map-inspector-scroll',
+      '.map-zone-list'
     ];
     const savedScrolls = {};
     scrollSelectors.forEach((sel) => {
@@ -2346,6 +2395,7 @@
     else if (win.type === 'reorg') html = GovSim.UIPanes.renderReorgWindowBody(app.state, org);
     else if (win.type === 'bulk') html = GovSim.UIPanes.renderBulkWindowBody(app.state, org);
     else if (win.type === 'juris') html = GovSim.UIPanes.renderJurisWindowBody(app.state, org);
+    else if (win.type === 'map') html = GovSim.UIPanes.renderMapWindowBody(app.state, org, uiState);
     else if (win.type === 'parliament') html = GovSim.UIPanes.renderParliamentWindowBody(app.state, org);
     else if (win.type === 'demand') html = GovSim.UIPanes.renderDemandWindowBody(app.state, org);
     else if (win.type === 'stats') html = renderStatsWindowBody(app.state, org);

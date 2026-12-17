@@ -10,25 +10,33 @@
   const FISCAL_TYPES = {
     part_time: {
       id: 'part_time',
-      label: '第1号(パート)',
+      label: '第1号（パート）',
       shortLabel: '1号パート',
       workHours: 29,
-      wageMult: 0.48,
-      outputMult: 0.65,
+      baseMonthlyWage: 16,
+      outputMult: 0.60,
+      welfareRate: 0.10,
       color: '#0284c7',
-      desc: '週29時間勤務。報酬は正職員の約48%と安いが、短時間のため処理能力は約65%。'
+      desc: '週29時間勤務。月額報酬の目安は約16万円（給与水準連動）、処理能力は正職員の約60%。'
     },
     full_time: {
       id: 'full_time',
-      label: '第2号(フル)',
+      label: '第2号（フル）',
       shortLabel: '2号フル',
       workHours: 38.75,
-      wageMult: 0.72,
-      outputMult: 0.9,
+      baseMonthlyWage: 24,
+      outputMult: 0.85,
+      welfareRate: 0.14,
       color: '#0d9488',
-      desc: '週38.75時間勤務。報酬は正職員の約72%、処理能力は約90%の即戦力。'
+      desc: '週38.75時間勤務。月額報酬の目安は約24万円（給与水準連動）、処理能力は正職員の約85%。'
     }
   };
+
+  function getFiscalTypeDef(fiscalType) {
+    return Object.prototype.hasOwnProperty.call(FISCAL_TYPES, fiscalType)
+      ? FISCAL_TYPES[fiscalType]
+      : FISCAL_TYPES.part_time;
+  }
 
   function generateFiscalPersonIdentity(domainId) {
     const age = randInt(23, 64);
@@ -67,16 +75,21 @@
 
   function ensureFiscalStaffState(org) {
     if (!Array.isArray(org.fiscalStaff)) org.fiscalStaff = [];
+    else org.fiscalStaff = org.fiscalStaff.filter((f) => f && typeof f === 'object');
     if (!org.automation) org.automation = { autoStaffAssign: true, autoAnnualRecruit: true, autoPromote: true, autoQuotaTune: false };
     if (typeof org.automation.autoFiscalHire !== 'boolean') org.automation.autoFiscalHire = false;
     if (typeof org.automation.autoFiscalRenew !== 'boolean') org.automation.autoFiscalRenew = true;
-    if (!org.automation.autoFiscalType || !FISCAL_TYPES[org.automation.autoFiscalType]) org.automation.autoFiscalType = 'part_time';
+    if (!org.automation.autoFiscalType || !Object.prototype.hasOwnProperty.call(FISCAL_TYPES, org.automation.autoFiscalType)) {
+      org.automation.autoFiscalType = 'part_time';
+    }
     if (typeof org.automation.fiscalTriggerPct !== 'number') org.automation.fiscalTriggerPct = 88;
 
     // 旧v0.7の数字データがあれば、実名・所属部署・1号/2号区分を自動補完する
-    org.fiscalStaff.forEach((f) => {
-      if (!f.fiscalType || !FISCAL_TYPES[f.fiscalType]) f.fiscalType = 'part_time';
+    org.fiscalStaff.forEach((f, idx) => {
+      if (!f.id) f.id = `fs_legacy_${idx}`;
+      if (!f.fiscalType || !Object.prototype.hasOwnProperty.call(FISCAL_TYPES, f.fiscalType)) f.fiscalType = 'part_time';
       const ft = FISCAL_TYPES[f.fiscalType];
+      if (!f.domainId || !Data.DOMAIN_MAP[f.domainId]) f.domainId = (Data.DOMAINS[0] && Data.DOMAINS[0].id) || 'civil_reg';
       if (!f.workHours) f.workHours = ft.workHours;
       if (!f.name) {
         const ident = generateFiscalPersonIdentity(f.domainId);
@@ -85,6 +98,8 @@
         f.age = ident.age;
         f.jobType = ident.jobType;
       }
+      if (typeof f.age !== 'number' || isNaN(f.age)) f.age = 35;
+      if (!f.jobType) f.jobType = 'admin';
       if (!f.unitId || !getUnitById(org, f.unitId)) {
         const u = pickTargetUnitForFiscal(org, f.domainId, null);
         f.unitId = u ? u.id : org.rootUnitId;
@@ -98,10 +113,10 @@
   }
 
   function getFiscalStaffMonthlyWageFor(org, fiscalType) {
-    const ft = FISCAL_TYPES[fiscalType] || FISCAL_TYPES.part_time;
-    const unitScale = org.personnelBudgetUnitScale || 45;
-    const salaryRatio = ((org.hrPolicy && org.hrPolicy.salaryIndex) || 100) / 100;
-    return Math.max(10, Math.round(unitScale * ft.wageMult * salaryRatio));
+    const ft = getFiscalTypeDef(fiscalType);
+    const rawIdx = org && org.hrPolicy ? Number(org.hrPolicy.salaryIndex) : NaN;
+    const salaryRatio = (Number.isFinite(rawIdx) && rawIdx !== 0 ? rawIdx : 100) / 100;
+    return Math.max(8, Math.round(ft.baseMonthlyWage * salaryRatio));
   }
 
   function getFiscalStaffMonthlyWage(org) {
@@ -133,7 +148,11 @@
     const dom = Data.DOMAIN_MAP[targetDomainId] || Data.DOMAINS[0];
     if (!dom) return { ok: false, error: '対象分野が見つかりません。' };
 
-    const fiscalType = FISCAL_TYPES[opts.fiscalType] ? opts.fiscalType : (org.automation && org.automation.autoFiscalType) || 'part_time';
+    const fiscalType = Object.prototype.hasOwnProperty.call(FISCAL_TYPES, opts.fiscalType)
+      ? opts.fiscalType
+      : (org.automation && Object.prototype.hasOwnProperty.call(FISCAL_TYPES, org.automation.autoFiscalType)
+        ? org.automation.autoFiscalType
+        : 'part_time');
     const ft = FISCAL_TYPES[fiscalType];
     const n = clamp(parseInt(count, 10) || 1, 1, 20);
     const cap = getFiscalStaffCap(org);
@@ -143,7 +162,7 @@
     }
     const actual = Math.min(n, avail);
     const wage = getFiscalStaffMonthlyWageFor(org, fiscalType);
-    const hireFee = Math.round(wage * 0.35 * actual);
+    const hireFee = Math.max(5, Math.round(wage * 0.35 * actual));
     if (org.finance && org.finance.fund < hireFee) {
       return { ok: false, error: `財政調整基金が不足しているため任用できません（必要初期費: ${Data.formatMoney(hireFee)}）。` };
     }
@@ -170,7 +189,7 @@
       org.fiscalStaff.push(person);
       hiredPeople.push(person);
     }
-    org.finance.fund -= hireFee;
+    if (org.finance) org.finance.fund -= hireFee;
     if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
     if (GovSim.Campaigns && !org.aiControlled) GovSim.Campaigns.markOnboardingStep(state, 'stepReorgOrFiscal');
     return { ok: true, count: actual, hireFee, wage, domainName: dom.shortName, fiscalTypeLabel: ft.label, hiredPeople };

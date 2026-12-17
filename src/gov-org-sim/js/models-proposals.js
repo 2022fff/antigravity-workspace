@@ -200,6 +200,43 @@
       }
     }
 
+    // 5b. 地図連動：カバレッジ不足の遠隔地域へ地方機関（出先拠点）を設置する提案
+    const spatial = org.spatialSummary;
+    if (spatial && spatial.uncoveredZoneIds && spatial.uncoveredZoneIds.length > 0 && GovSim.GeoMap) {
+      const layer = GovSim.GeoMap.getMapLayerForOrg(state, org);
+      const targetZoneId = spatial.uncoveredZoneIds[0];
+      const targetZone = layer ? GovSim.GeoMap.getZoneById(layer, targetZoneId) : null;
+      const alreadyPlannedForZone = (org.pendingReorgs || []).some(
+        (pr) => pr.opType === 'create' && pr.params && pr.params.regionId === targetZoneId
+      );
+      if (targetZone && !alreadyPlannedForZone) {
+        const preset = GovSim.GeoMap.suggestRegionalOfficePreset(org, targetZone);
+        const zInfo = spatial.zones && spatial.zones[targetZoneId];
+        const covPct = zInfo ? zInfo.coveragePct : 50;
+        const params = {
+          parentId: preset.parentId || org.rootUnitId,
+          unitType: preset.unitType,
+          name: preset.name,
+          quota: preset.quota || 5,
+          domains: preset.domains,
+          regionId: preset.regionId,
+          isRegionalOffice: true,
+          memo: `提案採用：行政サービス希薄地域「${targetZone.name}」の現場対応強化`
+        };
+        pushProp({
+          key: `regional_office_${targetZoneId}`,
+          priority: covPct < 58 ? 'critical' : 'high',
+          badge: '🗾 地方機関設置',
+          title: `「${targetZone.name}」に地方機関「${preset.name}」を設置`,
+          reason: `「${targetZone.name}」（人口${(targetZone.population || 0).toLocaleString()}人）のカバレッジが ${covPct}% と低く、遠隔地域の現場処理力・不満度に影響しています。`,
+          actionType: 'queue_reorg',
+          opType: 'create',
+          params,
+          cost: calcReorgCost(org, 'create', params)
+        });
+      }
+    }
+
     // 6. 庶務・契約・経理の不足対策（集中 vs 現場分散）
     const gaSt = org.domainStats && org.domainStats.general_affairs;
     if (gaSt && gaSt.fulfillment < 92) {
