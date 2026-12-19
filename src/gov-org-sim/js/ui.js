@@ -79,11 +79,17 @@
     compareLeftSnapId: null,
     compareRightSnapId: '__current__',
     diskSaves: [],
-    // 3階層行政地図ウィンドウ状態
+    // シームレス行政地図・SLGレイアウト状態 (v2.0)
+    activeNavCategory: 'map', // 'map' | 'org' | 'demand' | 'parliament' | 'hr' | 'archive'
+    activeDrawerTab: null, // null (地図全画面) | 'org' | 'org_editor' | ...
+    drawerWide: false,
+    activeModal: null, // { id, type, title, payload } | null
     mapScale: null,
     mapLayer: 'demand',
     mapDomainFilter: 'all',
     mapSelectedRegionId: null,
+    mapDossierCollapsed: false,
+    mapZoneListClosed: false,
     mapZoom: 1.0,
     mapPanX: 0,
     mapPanY: 0,
@@ -206,258 +212,354 @@
     });
   }
 
-  // ====== マルチウィンドウ管理 ======
-  const WINDOW_DEFS = {
-    org: { title: '🗂️ 組織図・部署', w: 880, h: 660, x: 8, y: 8 },
-    org_editor: { title: '🧭 組織構造エディタ（D&D・改編前後比較）', w: 1080, h: 740, x: 120, y: 12 },
-    reorg: { title: '🛠️ 部署改編・改革案', w: 780, h: 720, x: 520, y: 16 },
-    bulk: { title: '🔄 一括組織改編', w: 600, h: 540, x: 460, y: 40 },
-    juris: { title: '🗺️ 所掌・権限マップ', w: 980, h: 660, x: 160, y: 18 },
-    map: { title: '🗾 行政地図・地域需要', w: 1040, h: 680, x: 100, y: 14 },
-    parliament: { title: '🏛️ 議会・予算・選挙', w: 880, h: 650, x: 210, y: 20 },
-    demand: { title: '📊 需要・時事', w: 680, h: 560, x: 876, y: 8 },
-    stats: { title: '📈 予算・統計', w: 700, h: 600, x: 836, y: 30 },
-    hr: { title: '👥 人事・採用試験・名簿', w: 980, h: 700, x: 260, y: 18 },
-    positions: { title: '🎖️ 職制・職名・専門職区分', w: 820, h: 650, x: 320, y: 26 },
-    policy: { title: '⚙️ 政策・自動化', w: 720, h: 610, x: 350, y: 35 },
-    archive: { title: '📜 改編史', w: 860, h: 620, x: 290, y: 32 },
-    awards: { title: '🏆 任期評価・実績・危機状況', w: 860, h: 620, x: 260, y: 26 },
-    help: { title: '❓ ガイド', w: 680, h: 600, x: 380, y: 40 },
-    saveload: { title: '💾 保存・読込', w: 560, h: 480, x: 420, y: 70 },
-    newgame: { title: '🏛️ 新規スタート', w: 900, h: 660, x: 240, y: 14 }
+  // ====== v2.0 現代SLGレイアウト：6カテゴリ統合ドロワー＆モーダル管理 ======
+  const NAV_CATEGORIES = [
+    {
+      id: 'map',
+      icon: '🗺️',
+      label: '地図',
+      shortcut: 'M',
+      title: 'シームレス行政地図へフォーカス (M)',
+      tabs: []
+    },
+    {
+      id: 'org',
+      icon: '🏛️',
+      label: '組織',
+      shortcut: 'O',
+      title: '組織図・構造D&D編集・改編案・一括改編 (O)',
+      tabs: [
+        { type: 'org', label: '🗂️ 組織図', wideDefault: true },
+        { type: 'org_editor', label: '🧭 対照D&D', wideDefault: true },
+        { type: 'reorg', label: '🛠️ 改編案', wideDefault: false },
+        { type: 'bulk', label: '🔄 一括改編', wideDefault: false }
+      ]
+    },
+    {
+      id: 'demand',
+      icon: '📊',
+      label: '需要',
+      shortcut: 'D',
+      title: '行政需要・時事イベント・所掌権限マップ (D)',
+      tabs: [
+        { type: 'demand', label: '📊 需要・時事', wideDefault: false },
+        { type: 'juris', label: '🗺️ 所掌・権限', wideDefault: true }
+      ]
+    },
+    {
+      id: 'parliament',
+      icon: '⚖️',
+      label: '財政',
+      shortcut: 'B',
+      title: '議会・予算採決・選挙・公会計統計 (B / S)',
+      tabs: [
+        { type: 'parliament', label: '🏛️ 議会・選挙', wideDefault: false },
+        { type: 'stats', label: '📈 公会計・統計', wideDefault: false }
+      ]
+    },
+    {
+      id: 'hr',
+      icon: '👥',
+      label: '人事',
+      shortcut: 'H',
+      title: '人事異動・採用試験・会計年度任用・職制・政策 (H)',
+      tabs: [
+        { type: 'hr', label: '👥 人事・採用・臨任', wideDefault: true },
+        { type: 'positions', label: '🎖️ 職制・専門職', wideDefault: false },
+        { type: 'policy', label: '⚙️ 政策・自動化', wideDefault: false }
+      ]
+    },
+    {
+      id: 'archive',
+      icon: '📜',
+      label: '記録',
+      shortcut: 'A',
+      title: '改編史・過去組織比較・任期評価・実績',
+      tabs: [
+        { type: 'archive', label: '📜 改編史・比較', wideDefault: false },
+        { type: 'awards', label: '🏆 任期・実績・危機', wideDefault: false }
+      ]
+    }
+  ];
+
+  const MODAL_TYPES = {
+    staff_card: true,
+    saveload: true,
+    newgame: true,
+    help: true
   };
 
-  function getViewportWindowScale(stageW) {
-    const base = stageW >= 2200 ? 1.28 : stageW >= 1800 ? 1.14 : 1.0;
-    return base * Math.max(0.9, uiState.uiScale || 1.0);
+  const WINDOW_DEFS = {
+    org: { title: '🗂️ 組織図・部署詳細', nav: 'org', wideDefault: true },
+    org_editor: { title: '🧭 組織構造エディタ（対照D&D・建制順）', nav: 'org', wideDefault: true },
+    reorg: { title: '🛠️ 部署改編・改革案', nav: 'org', wideDefault: false },
+    bulk: { title: '🔄 一括組織改編', nav: 'org', wideDefault: false },
+    juris: { title: '🗺️ 所掌・権限マップ', nav: 'demand', wideDefault: true },
+    map: { title: '🗾 シームレス行政地図', nav: 'map', wideDefault: false },
+    parliament: { title: '🏛️ 議会・予算・選挙', nav: 'parliament', wideDefault: false },
+    demand: { title: '📊 行政需要・時事イベント', nav: 'demand', wideDefault: false },
+    stats: { title: '📈 公会計・予算配分・統計', nav: 'parliament', wideDefault: false },
+    hr: { title: '👥 人事・採用試験・名簿・臨任', nav: 'hr', wideDefault: true },
+    positions: { title: '🎖️ 職制・役職名・専門職区分', nav: 'hr', wideDefault: false },
+    policy: { title: '⚙️ 政策・自動化設定', nav: 'hr', wideDefault: false },
+    archive: { title: '📜 組織改編史・年表・過去比較', nav: 'archive', wideDefault: false },
+    awards: { title: '🏆 任期評価・実績・危機状況', nav: 'archive', wideDefault: false },
+    staff_card: { title: '🪪 職員経歴カード', modal: true },
+    help: { title: '❓ 操作ガイド・ショートカット', modal: true },
+    saveload: { title: '💾 セーブデータの保存・読込（PCローカル）', modal: true },
+    newgame: { title: '🏛️ 新規スタート設定', modal: true }
+  };
+
+  function getNavCategoryById(catId) {
+    return NAV_CATEGORIES.find((c) => c.id === catId) || NAV_CATEGORIES[0];
+  }
+
+  function getNavCategoryForType(type) {
+    const def = WINDOW_DEFS[type];
+    return (def && def.nav) || 'org';
+  }
+
+  function syncLegacyWindowsArray() {
+    const list = [];
+    if (uiState.activeDrawerTab) {
+      const t = uiState.activeDrawerTab;
+      const def = WINDOW_DEFS[t] || { title: t };
+      list.push({
+        id: `win_${t}`,
+        type: t,
+        title: def.title,
+        z: 30,
+        minimized: false,
+        maximized: Boolean(uiState.drawerWide),
+        payload: {}
+      });
+    }
+    if (uiState.activeModal) {
+      list.push(uiState.activeModal);
+    }
+    uiState.windows = list;
+    uiState.focusedWinId = uiState.activeModal
+      ? uiState.activeModal.id
+      : uiState.activeDrawerTab
+      ? `win_${uiState.activeDrawerTab}`
+      : null;
+  }
+
+  function mountDrawerChrome(app) {
+    const drawerEl = document.getElementById('slg-drawer');
+    if (!drawerEl) return;
+
+    if (!uiState.activeDrawerTab) {
+      drawerEl.classList.remove('open', 'wide');
+      drawerEl.setAttribute('aria-hidden', 'true');
+      drawerEl.innerHTML = '';
+      return;
+    }
+
+    const activeType = uiState.activeDrawerTab;
+    const cat = getNavCategoryById(uiState.activeNavCategory);
+    const tabsHtml = (cat.tabs || [])
+      .map(
+        (tb) => `
+          <button type="button" class="slg-drawer-tab ${tb.type === activeType ? 'active' : ''}" data-action="drawer-switch-tab" data-win-type="${esc(tb.type)}">
+            ${esc(tb.label)}
+          </button>
+        `
+      )
+      .join('');
+
+    drawerEl.classList.add('open');
+    drawerEl.classList.toggle('wide', Boolean(uiState.drawerWide));
+    drawerEl.setAttribute('aria-hidden', 'false');
+
+    const desiredBodyId = `body-win_${activeType}`;
+    const existingBody = document.getElementById(desiredBodyId);
+    if (!existingBody || drawerEl.getAttribute('data-cat') !== cat.id || drawerEl.getAttribute('data-tab') !== activeType) {
+      drawerEl.setAttribute('data-cat', cat.id);
+      drawerEl.setAttribute('data-tab', activeType);
+      const bodyCls = activeType === 'org' ? 'win-body org-win-body slg-drawer-body' : 'win-body slg-drawer-body';
+      drawerEl.innerHTML = `
+        <header class="slg-drawer-header">
+          <div class="slg-drawer-tabs" role="tablist">${tabsHtml}</div>
+          <div class="slg-drawer-controls">
+            <button type="button" class="win-ctrl-btn" data-action="drawer-toggle-wide" title="${uiState.drawerWide ? '標準幅に戻す' : 'ワイド表示へ切替'}">${uiState.drawerWide ? '⤡' : '⤢'}</button>
+            <button type="button" class="win-ctrl-btn close" data-action="drawer-close" title="閉じて地図へ戻る (Esc)">✕</button>
+          </div>
+        </header>
+        <div class="${bodyCls}" id="${esc(desiredBodyId)}"></div>
+      `;
+    } else {
+      const wideBtn = drawerEl.querySelector('[data-action="drawer-toggle-wide"]');
+      if (wideBtn) {
+        wideBtn.textContent = uiState.drawerWide ? '⤡' : '⤢';
+        wideBtn.title = uiState.drawerWide ? '標準幅に戻す' : 'ワイド表示へ切替';
+      }
+    }
+  }
+
+  function mountModalChrome(app) {
+    const root = document.getElementById('slg-modal-root');
+    if (!root) return;
+    if (!uiState.activeModal) {
+      root.innerHTML = '';
+      root.classList.remove('open');
+      return;
+    }
+    const win = uiState.activeModal;
+    root.classList.add('open');
+    const desiredBodyId = `body-${win.id}`;
+    if (!document.getElementById(desiredBodyId) || root.getAttribute('data-modal-id') !== win.id) {
+      root.setAttribute('data-modal-id', win.id);
+      const sizeCls = win.type === 'newgame' ? 'large' : win.type === 'saveload' ? 'compact' : 'medium';
+      root.innerHTML = `
+        <div class="slg-modal-backdrop" data-action="modal-close">
+          <section class="slg-modal-dialog ${sizeCls}" role="dialog" aria-modal="true" aria-label="${esc(win.title)}" data-stop-modal-close="1">
+            <header class="slg-modal-header">
+              <span class="slg-modal-title">${esc(win.title)}</span>
+              <button type="button" class="win-ctrl-btn close" data-action="modal-close" title="閉じる (Esc)">✕</button>
+            </header>
+            <div class="win-body slg-modal-body" id="${esc(desiredBodyId)}"></div>
+          </section>
+        </div>
+      `;
+    }
+  }
+
+  function closeDrawer(app) {
+    uiState.activeDrawerTab = null;
+    uiState.activeNavCategory = 'map';
+    syncLegacyWindowsArray();
+    mountDrawerChrome(app);
+    renderChrome(app);
+    if (GovSim.SeamlessMap) GovSim.SeamlessMap.scheduleRender();
+  }
+
+  function closeModal(app) {
+    uiState.activeModal = null;
+    syncLegacyWindowsArray();
+    mountModalChrome(app);
+    renderChrome(app);
+  }
+
+  function openNavCategory(app, catId) {
+    if (catId === 'map') {
+      closeDrawer(app);
+      uiState.mapDossierCollapsed = false;
+      if (GovSim.SeamlessMap) GovSim.SeamlessMap.syncState(app, false);
+      return;
+    }
+    const cat = getNavCategoryById(catId);
+    if (!cat || !cat.tabs || cat.tabs.length === 0) return;
+    // Clicking the already-open category toggles drawer closed to return cleanly to the map
+    if (uiState.activeNavCategory === catId && uiState.activeDrawerTab) {
+      closeDrawer(app);
+      return;
+    }
+    const firstTab = cat.tabs[0];
+    openWindow(app, firstTab.type);
   }
 
   function openWindow(app, type, opts) {
     opts = opts || {};
-    const winId = opts.id || `win_${type}`;
-    let existing = uiState.windows.find((w) => w.id === winId);
-    const stage = document.getElementById('desktop-stage');
-    const stageW = stage ? stage.clientWidth : 1400;
-    const stageH = stage ? stage.clientHeight : 720;
-
-    if (existing) {
-      existing.minimized = false;
-      if (opts.payload) existing.payload = Object.assign(existing.payload || {}, opts.payload);
-      focusWindow(winId);
-      renderSingleWindow(app, existing, false);
-      renderChrome(app);
-      return existing;
+    if (type === 'map') {
+      closeDrawer(app);
+      uiState.mapDossierCollapsed = false;
+      if (GovSim.SeamlessMap) GovSim.SeamlessMap.syncState(app, false);
+      return { id: 'win_map', type: 'map', title: WINDOW_DEFS.map.title, z: 10, minimized: false, maximized: true, payload: opts.payload || {} };
     }
 
-    const def = WINDOW_DEFS[type] || { title: opts.title || 'ウィンドウ', w: 560, h: 540, x: 180, y: 40 };
-    const winScale = getViewportWindowScale(stageW);
-    const desiredW = Math.round((opts.w || def.w) * winScale);
-    const desiredH = Math.round((opts.h || def.h) * winScale);
-    const offset = (uiState.windows.length % 5) * 24;
-    const w = Math.min(desiredW, Math.max(360, stageW - 18));
-    const h = Math.min(desiredH, Math.max(240, stageH - 18));
-    const defaultX = type === 'newgame' ? Math.round((stageW - w) / 2) : def.x + offset;
-    const defaultY = type === 'newgame' ? Math.max(12, Math.round((stageH - h) / 2)) : def.y + offset;
-    const x = Models.clamp(opts.x !== undefined ? opts.x : defaultX, 6, Math.max(6, stageW - w - 6));
-    const y = Models.clamp(opts.y !== undefined ? opts.y : defaultY, 6, Math.max(6, stageH - h - 6));
+    const def = WINDOW_DEFS[type] || { title: opts.title || 'パネル', nav: 'org', wideDefault: false };
+    const winId = opts.id || `win_${type}`;
 
-    const win = {
+    if (MODAL_TYPES[type] || def.modal) {
+      const win = {
+        id: winId,
+        type,
+        title: opts.title || def.title,
+        z: 60,
+        minimized: false,
+        maximized: false,
+        payload: opts.payload || {}
+      };
+      uiState.activeModal = win;
+      syncLegacyWindowsArray();
+      mountModalChrome(app);
+      renderSingleWindow(app, win, false);
+      renderChrome(app);
+      return win;
+    }
+
+    // Drawer-hosted panel
+    const navCat = getNavCategoryForType(type);
+    const isSameTab = uiState.activeDrawerTab === type;
+    uiState.activeNavCategory = navCat;
+    uiState.activeDrawerTab = type;
+    if (!isSameTab) {
+      uiState.drawerWide = Boolean(def.wideDefault);
+    }
+    syncLegacyWindowsArray();
+
+    // Headless legacy fallback if #slg-drawer is absent (e.g. legacy mock DOM)
+    if (typeof document !== 'undefined' && !document.getElementById('slg-drawer') && document.getElementById('desktop-stage')) {
+      mountLegacyStageDom(app, uiState.windows[0]);
+    } else {
+      mountDrawerChrome(app);
+    }
+    const activeWin = uiState.windows.find((w) => w.type === type) || {
       id: winId,
       type,
       title: opts.title || def.title,
-      x,
-      y,
-      w,
-      h,
-      z: ++uiState.topZ,
+      z: 30,
       minimized: false,
-      maximized: false,
+      maximized: Boolean(uiState.drawerWide),
       payload: opts.payload || {}
     };
-    uiState.windows.push(win);
-    uiState.focusedWinId = win.id;
-    mountWindowDom(app, win);
-    syncFocusClasses();
+    renderSingleWindow(app, activeWin, false);
     renderChrome(app);
-    return win;
+    return activeWin;
   }
 
   function closeWindow(app, winId) {
-    uiState.windows = uiState.windows.filter((w) => w.id !== winId);
-    const el = document.getElementById(`dom-${winId}`);
-    if (el && el.parentNode) el.parentNode.removeChild(el);
-    if (uiState.focusedWinId === winId) {
-      const top = uiState.windows.slice().sort((a, b) => b.z - a.z)[0];
-      uiState.focusedWinId = top ? top.id : null;
-      syncFocusClasses();
+    if (uiState.activeModal && (!winId || uiState.activeModal.id === winId)) {
+      closeModal(app);
+      return;
     }
+    if (uiState.activeDrawerTab && (!winId || `win_${uiState.activeDrawerTab}` === winId)) {
+      closeDrawer(app);
+      return;
+    }
+    const el = typeof document !== 'undefined' && document.getElementById(`dom-${winId}`);
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+    syncLegacyWindowsArray();
     renderChrome(app);
   }
 
   function focusWindow(winId) {
-    const win = uiState.windows.find((w) => w.id === winId);
-    if (!win) return;
-    win.z = ++uiState.topZ;
     uiState.focusedWinId = winId;
-    const el = document.getElementById(`dom-${winId}`);
-    if (el) el.style.zIndex = String(win.z);
-    syncFocusClasses();
-  }
-
-  function syncFocusClasses() {
-    uiState.windows.forEach((w) => {
-      const el = document.getElementById(`dom-${w.id}`);
-      if (!el) return;
-      el.classList.toggle('focused', w.id === uiState.focusedWinId);
-      el.classList.toggle('minimized', Boolean(w.minimized));
-      el.classList.toggle('maximized', Boolean(w.maximized));
-    });
-  }
-
-  function setWinRect(win, x, y, w, h) {
-    win.maximized = false;
-    win.minimized = false;
-    win.x = x;
-    win.y = y;
-    win.w = w;
-    win.h = h;
-    const el = document.getElementById(`dom-${win.id}`);
-    if (el) {
-      el.classList.remove('maximized', 'minimized');
-      el.style.left = `${x}px`;
-      el.style.top = `${y}px`;
-      el.style.width = `${w}px`;
-      el.style.height = `${h}px`;
-    }
   }
 
   function clampAllWindowsToStage() {
-    const stage = document.getElementById('desktop-stage');
-    if (!stage) return;
-    const sw = stage.clientWidth;
-    const sh = stage.clientHeight;
-    uiState.windows.forEach((win) => {
-      if (win.maximized) return;
-      win.w = Math.min(win.w, Math.max(360, sw - 12));
-      win.h = Math.min(win.h, Math.max(220, sh - 12));
-      win.x = Models.clamp(win.x, 4, Math.max(4, sw - win.w - 4));
-      win.y = Models.clamp(win.y, 4, Math.max(4, sh - win.h - 4));
-      const el = document.getElementById(`dom-${win.id}`);
-      if (el) {
-        el.style.left = `${win.x}px`;
-        el.style.top = `${win.y}px`;
-        el.style.width = `${win.w}px`;
-        el.style.height = `${win.h}px`;
-      }
-    });
+    if (GovSim.SeamlessMap) GovSim.SeamlessMap.scheduleRender();
   }
 
   function tileWindows(app, mode) {
-    const stage = document.getElementById('desktop-stage');
-    if (!stage) return;
-    const sw = stage.clientWidth;
-    const sh = stage.clientHeight;
-    const pad = sw >= 2000 ? 10 : 6;
-
-    const actualMode = mode === 'auto' ? (sw >= 1850 ? '3col' : '3pane') : mode;
-    uiState.lastTileMode = actualMode;
-
-    let visible = uiState.windows.filter((w) => !w.minimized && w.type !== 'newgame');
-    if (visible.length === 0) {
-      openWindow(app, 'org');
-      openWindow(app, 'demand');
-      openWindow(app, 'stats');
-      visible = uiState.windows.filter((w) => !w.minimized && w.type !== 'newgame');
-    }
-    visible.sort((a, b) => b.z - a.z);
-
-    // 組織図があれば先頭（左主ペイン）に配置し、需要・統計を見やすい順に整える
-    const priorityOrder = { org: 0, demand: 1, stats: 2 };
-    visible.sort((a, b) => {
-      const pa = priorityOrder[a.type] !== undefined ? priorityOrder[a.type] : 10;
-      const pb = priorityOrder[b.type] !== undefined ? priorityOrder[b.type] : 10;
-      if (pa !== pb) return pa - pb;
-      return b.z - a.z;
-    });
-
-    if (actualMode === '2col') {
-      if (visible.length === 1) {
-        openWindow(app, visible[0].type === 'org' ? 'stats' : 'org');
-        visible = uiState.windows.filter((w) => !w.minimized && w.type !== 'newgame');
-      }
-      const leftW = Math.floor((sw - pad * 3) * 0.54);
-      const rightW = sw - pad * 3 - leftW;
-      const fullH = sh - pad * 2;
-      setWinRect(visible[0], pad, pad, leftW, fullH);
-      setWinRect(visible[1], pad * 2 + leftW, pad, rightW, fullH);
-    } else if (actualMode === '3col') {
-      // WQHD(2560x1440)など広画面向け：横3列フル高さ整列（組織図46% / 需要27% / 統計27%）
-      if (visible.length < 2) openWindow(app, 'demand');
-      if (visible.length < 3) openWindow(app, 'stats');
-      visible = uiState.windows.filter((w) => !w.minimized && w.type !== 'newgame');
-      visible.sort((a, b) => {
-        const pa = priorityOrder[a.type] !== undefined ? priorityOrder[a.type] : 10;
-        const pb = priorityOrder[b.type] !== undefined ? priorityOrder[b.type] : 10;
-        if (pa !== pb) return pa - pb;
-        return b.z - a.z;
-      });
-      const usableW = sw - pad * 4;
-      const col1W = Math.floor(usableW * 0.44);
-      const col2W = Math.floor(usableW * 0.28);
-      const col3W = usableW - col1W - col2W;
-      const fullH = sh - pad * 2;
-      setWinRect(visible[0], pad, pad, col1W, fullH);
-      if (visible[1]) setWinRect(visible[1], pad * 2 + col1W, pad, col2W, fullH);
-      if (visible[2]) setWinRect(visible[2], pad * 3 + col1W + col2W, pad, col3W, fullH);
-    } else if (actualMode === '3pane') {
-      if (visible.length < 2) openWindow(app, 'demand');
-      if (visible.length < 3) openWindow(app, 'stats');
-      visible = uiState.windows.filter((w) => !w.minimized && w.type !== 'newgame');
-      visible.sort((a, b) => {
-        const pa = priorityOrder[a.type] !== undefined ? priorityOrder[a.type] : 10;
-        const pb = priorityOrder[b.type] !== undefined ? priorityOrder[b.type] : 10;
-        if (pa !== pb) return pa - pb;
-        return b.z - a.z;
-      });
-      const leftW = Math.floor((sw - pad * 3) * 0.54);
-      const rightW = sw - pad * 3 - leftW;
-      const halfH = Math.floor((sh - pad * 3) / 2);
-      setWinRect(visible[0], pad, pad, leftW, sh - pad * 2);
-      if (visible[1]) setWinRect(visible[1], pad * 2 + leftW, pad, rightW, halfH);
-      if (visible[2]) setWinRect(visible[2], pad * 2 + leftW, pad * 2 + halfH, rightW, sh - pad * 3 - halfH);
-    }
+    uiState.lastTileMode = mode || 'wide';
+    uiState.drawerWide = mode === '3col' || mode === 'wide';
+    mountDrawerChrome(app);
+    if (GovSim.SeamlessMap) GovSim.SeamlessMap.scheduleRender();
   }
 
-  function mountWindowDom(app, win) {
+  function mountLegacyStageDom(app, win) {
     const stage = document.getElementById('desktop-stage');
-    if (!stage) return;
+    if (!stage || !win) return;
     let el = document.getElementById(`dom-${win.id}`);
     if (!el) {
       el = document.createElement('section');
       el.className = 'slg-window';
       el.id = `dom-${win.id}`;
-      el.setAttribute('data-win-id', win.id);
-      const bodyCls = win.type === 'org' ? 'win-body org-win-body' : 'win-body';
-      el.innerHTML = `
-        <header class="win-titlebar" data-drag-win="${esc(win.id)}">
-          <span class="win-title-text" id="title-${esc(win.id)}">${esc(win.title)}</span>
-          <div class="win-controls">
-            <button class="win-ctrl-btn" data-action="win-min" data-win-id="${esc(win.id)}" title="最小化">_</button>
-            <button class="win-ctrl-btn" data-action="win-max" data-win-id="${esc(win.id)}" title="最大化/元に戻す">□</button>
-            <button class="win-ctrl-btn close" data-action="win-close" data-win-id="${esc(win.id)}" title="閉じる">✕</button>
-          </div>
-        </header>
-        <div class="${bodyCls}" id="body-${esc(win.id)}"></div>
-        <div class="win-resize-handle" data-resize-win="${esc(win.id)}"></div>
-      `;
+      el.innerHTML = `<div class="win-body" id="body-${esc(win.id)}"></div>`;
       stage.appendChild(el);
     }
-    el.style.left = `${win.x}px`;
-    el.style.top = `${win.y}px`;
-    el.style.width = `${win.w}px`;
-    el.style.height = `${win.h}px`;
-    el.style.zIndex = String(win.z);
-    renderSingleWindow(app, win, false);
   }
 
   // ビジュアル組織ツリーピッカー（全庁・部/局・課/所/事務所の2段フィルター対応）
@@ -631,40 +733,40 @@
     `;
   }
 
-  // ====== 上部4段固定バー描画（DOM骨格再利用＋差分更新で速度切替クリックの消失を完全防止） ======
+  // ====== 上部2段スリムHUD描画（DOM骨格再利用＋差分更新でクリック消失を完全防止） ======
   function ensureChromeSkeleton(chromeEl) {
     if (chromeEl.getAttribute('data-chrome-mounted') === '1') return;
     chromeEl.setAttribute('data-chrome-mounted', '1');
     chromeEl.innerHTML = `
       <header class="top-header">
         <div class="brand-area">
-          <span class="brand-title">🏛️ 庁舎の系譜 v1.5.0</span>
+          <span class="brand-title">🏛️ 庁舎の系譜 <small class="brand-ver">v2.0.0</small></span>
           <span class="era-badge" id="chrome-era-badge"></span>
-          <button class="speed-btn paused-active" id="chrome-ev-btn" data-action="open-win" data-win-type="demand" style="display:none;"></button>
+          <button type="button" class="speed-btn paused-active" id="chrome-ev-btn" data-action="open-win" data-win-type="demand" style="display:none;"></button>
         </div>
 
         <div class="clock-controls">
           <span class="date-display" id="chrome-date-display"></span>
-          <button type="button" class="speed-btn" id="chrome-speed-0" data-action="set-speed" data-speed="0" title="停止 (0 / Space)">⏸ 停止</button>
-          <button type="button" class="speed-btn" id="chrome-speed-1" data-action="set-speed" data-speed="1" title="標準速度 (1)">▶ 1x</button>
-          <button type="button" class="speed-btn" id="chrome-speed-2" data-action="set-speed" data-speed="2" title="2倍速 (2)">▶▶ 2x</button>
-          <button type="button" class="speed-btn" id="chrome-speed-4" data-action="set-speed" data-speed="4" title="4倍速 (3 / 4)">⏩ 4x</button>
-          <button type="button" class="speed-btn" id="chrome-step-once" data-action="step-once">＋1日</button>
+          <button type="button" class="speed-btn" id="chrome-speed-0" data-action="set-speed" data-speed="0" title="停止 (0 / Space)">⏸</button>
+          <button type="button" class="speed-btn" id="chrome-speed-1" data-action="set-speed" data-speed="1" title="標準速度 (1)">1x</button>
+          <button type="button" class="speed-btn" id="chrome-speed-2" data-action="set-speed" data-speed="2" title="2倍速 (2)">2x</button>
+          <button type="button" class="speed-btn" id="chrome-speed-4" data-action="set-speed" data-speed="4" title="4倍速 (3 / 4)">4x</button>
+          <button type="button" class="speed-btn" id="chrome-step-once" data-action="step-once" title="1日進める">+1日</button>
         </div>
 
-        <div style="display:flex; align-items:center; gap:0.4rem; flex-shrink:0;">
-          <div class="ui-scale-controls" data-tip="文字・UIの表示倍率を調整します（27型WQHDなど高解像度画面で自動最適化された基準からさらに微調整できます）">
+        <div class="sys-controls">
+          <div class="ui-scale-controls" data-tip="文字・UIの表示倍率を調整します（27型WQHDなど高解像度画面で微調整可能）">
             <button type="button" class="sys-btn" data-action="adj-ui-scale" data-delta="-0.1" title="文字を小さく">A-</button>
             <button type="button" class="sys-btn ui-scale-label" id="chrome-scale-label" data-action="reset-ui-scale" title="標準倍率(100%)へ戻す">100%</button>
             <button type="button" class="sys-btn" data-action="adj-ui-scale" data-delta="0.1" title="文字を大きく">A+</button>
           </div>
-          <label style="font-size:0.8rem; display:flex; align-items:center; gap:0.22rem; cursor:pointer; color:#cbd5e1; white-space:nowrap;">
+          <label class="sys-chk-label" title="重大な時事イベント発生時に自動で一時停止">
             <input type="checkbox" id="chrome-pause-event-chk" data-action="toggle-pause-event">有事停止
           </label>
-          <button type="button" class="sys-btn" id="chrome-hints-btn" data-action="toggle-hints" title="画面内の説明文の表示/非表示を切替">💬 解説</button>
-          <button type="button" class="sys-btn" data-action="open-win" data-win-type="help" title="操作・ルール早見表・ショートカット">❓</button>
-          <button type="button" class="sys-btn" data-action="open-win" data-win-type="saveload">💾 保存</button>
-          <button type="button" class="sys-btn" data-action="open-win" data-win-type="newgame">🆕 新規</button>
+          <button type="button" class="sys-btn" id="chrome-hints-btn" data-action="toggle-hints" title="解説文の表示切替">💬</button>
+          <button type="button" class="sys-btn" data-action="open-win" data-win-type="help" title="操作・ショートカットガイド">❓</button>
+          <button type="button" class="sys-btn" data-action="open-win" data-win-type="saveload" title="ローカル saves/ 保存・読込">💾 保存</button>
+          <button type="button" class="sys-btn" data-action="open-win" data-win-type="newgame" title="新規ゲーム設定">🆕 新規</button>
         </div>
       </header>
 
@@ -674,15 +776,6 @@
           <button type="button" class="sys-btn" id="chrome-ai-toggle" data-action="toggle-org-ai"></button>
         </div>
         <div class="kpi-status-row" id="chrome-kpi-row"></div>
-      </div>
-
-      <div class="window-dock">
-        <div class="dock-launchers" id="chrome-dock-launchers"></div>
-        <div style="display:flex; gap:0.28rem; flex-shrink:0;" id="chrome-tile-btns">
-          <button type="button" class="btn btn-sm" id="chrome-tile-2col" data-action="tile-wins" data-mode="2col">📐 2分割</button>
-          <button type="button" class="btn btn-sm" id="chrome-tile-3col" data-action="tile-wins" data-mode="3col" title="27型WQHDなど広画面におすすめの横3列フル高さ整列">📐 ワイド3列</button>
-          <button type="button" class="btn btn-sm" id="chrome-tile-3pane" data-action="tile-wins" data-mode="3pane">📐 3画面</button>
-        </div>
       </div>
       <div class="onboarding-strip" id="chrome-onboarding-bar" style="display:none;"></div>
     `;
@@ -865,66 +958,45 @@
       }
     }
 
-    // 3段目：5業務ドメインに分類したウィンドウランチャー＆整列ボタン（差分比較）
-    function isWinOpen(type) {
-      return uiState.windows.some((w) => w.type === type && !w.minimized);
-    }
+    // 左ナビゲーションレール（6大カテゴリ統合SLGメニュー・差分更新）
     const inboxBadge = (state.juriInbox || []).length;
     const parlNeed = Parliament ? Parliament.needsBudgetApprovalSoon(state, org) : false;
-    const parlShort = Parliament ? Parliament.ensureParliamentState(state, org).shortName : '議会';
     const achCount = (org.achievements || []).length;
     const uncoveredZonesCount =
       org.spatialSummary && typeof org.spatialSummary.uncoveredZoneCount === 'number'
         ? org.spatialSummary.uncoveredZoneCount
         : 0;
-    const dockEl = document.getElementById('chrome-dock-launchers');
-    if (dockEl) {
-      const dockHtml = `
-        <div class="dock-group" role="group" aria-label="組織・改編">
-          <span class="dock-group-label">組織</span>
-          <button type="button" class="dock-btn ${isWinOpen('org') ? 'open' : ''}" data-action="open-win" data-win-type="org" title="組織図・部署詳細を開く (O)">🗂️ 組織図</button>
-          <button type="button" class="dock-btn ${isWinOpen('org_editor') ? 'open' : ''}" data-action="open-win" data-win-type="org_editor" title="ドラッグ＆ドロップで所属移管や建制順を直感編集">🧭 構造編集</button>
-          <button type="button" class="dock-btn ${isWinOpen('reorg') ? 'open' : ''}" data-action="open-win" data-win-type="reorg" title="部署改編・定期改革案の確認と発令">
-            🛠️ 改編案 ${pendingCount > 0 ? `<span class="badge-count" style="background:#2563eb;">${pendingCount}</span>` : ''}
+    const navEl = document.getElementById('slg-nav-rail');
+    if (navEl) {
+      const badgeByCat = {
+        map: uncoveredZonesCount > 0 ? { text: String(uncoveredZonesCount), cls: 'danger' } : null,
+        org: pendingCount > 0 ? { text: String(pendingCount), cls: 'info' } : null,
+        demand: shortageDomains + inboxBadge > 0 ? { text: String(shortageDomains + inboxBadge), cls: 'warn' } : null,
+        parliament: parlNeed ? { text: '!', cls: 'danger' } : null,
+        hr: org.idleStaffCount > 0 ? { text: String(org.idleStaffCount), cls: 'warn' } : null,
+        archive: achCount > 0 ? { text: String(achCount), cls: 'gold' } : null
+      };
+      const navHtml = NAV_CATEGORIES.map((cat) => {
+        const isActive =
+          cat.id === 'map'
+            ? !uiState.activeDrawerTab
+            : uiState.activeNavCategory === cat.id && Boolean(uiState.activeDrawerTab);
+        const badge = badgeByCat[cat.id];
+        return `
+          <button type="button" class="slg-nav-btn ${isActive ? 'active' : ''}" data-action="nav-select" data-nav="${esc(cat.id)}" title="${esc(cat.title)}" aria-pressed="${isActive ? 'true' : 'false'}">
+            <span class="slg-nav-icon">${cat.icon}</span>
+            <span class="slg-nav-label">${esc(cat.label)}</span>
+            <span class="slg-nav-key">${esc(cat.shortcut)}</span>
+            ${badge ? `<span class="slg-nav-badge ${badge.cls}">${esc(badge.text)}</span>` : ''}
           </button>
-          <button type="button" class="dock-btn ${isWinOpen('bulk') ? 'open' : ''}" data-action="open-win" data-win-type="bulk" title="全庁・部局単位の一括組織改編">🔄 一括</button>
-        </div>
-        <div class="dock-group" role="group" aria-label="地域・需要・所掌">
-          <span class="dock-group-label">地域</span>
-          <button type="button" class="dock-btn ${isWinOpen('map') ? 'open' : ''}" data-action="open-win" data-win-type="map" title="国土全図・県域図・市町村域図と地方機関カバレッジ (M)">
-            🗾 地図・地域 ${uncoveredZonesCount > 0 ? `<span class="badge-count" style="background:#dc2626;">${uncoveredZonesCount}</span>` : ''}
-          </button>
-          <button type="button" class="dock-btn ${isWinOpen('demand') ? 'open' : ''}" data-action="open-win" data-win-type="demand" title="17分野の行政需要・時事イベント分析 (D)">
-            📊 需要・時事 ${shortageDomains > 0 ? `<span class="badge-count">${shortageDomains}</span>` : ''}
-          </button>
-          <button type="button" class="dock-btn ${isWinOpen('juris') ? 'open' : ''}" data-action="open-win" data-win-type="juris" title="国・県・市・公社の業務移管・権限マップ">
-            🗺️ 所掌・権限 ${inboxBadge > 0 ? `<span class="badge-count" style="background:#d97706;">${inboxBadge}</span>` : ''}
-          </button>
-        </div>
-        <div class="dock-group" role="group" aria-label="財政・議会">
-          <span class="dock-group-label">財政</span>
-          <button type="button" class="dock-btn ${isWinOpen('parliament') ? 'open' : ''}" data-action="open-win" data-win-type="parliament" title="議会・予算採決・定期選挙 (B)">
-            🏛️ ${esc(parlShort)}・予算 ${parlNeed ? '<span class="badge-count" style="background:#dc2626;">!</span>' : ''}
-          </button>
-          <button type="button" class="dock-btn ${isWinOpen('stats') ? 'open' : ''}" data-action="open-win" data-win-type="stats" title="公会計予算・収支推移・統計グラフ (S)">📈 予算・統計</button>
-        </div>
-        <div class="dock-group" role="group" aria-label="人事・制度">
-          <span class="dock-group-label">人事</span>
-          <button type="button" class="dock-btn ${isWinOpen('hr') ? 'open' : ''}" data-action="open-win" data-win-type="hr" title="異動ボード・名簿・採用試験・会計年度任用 (H)">👥 人事</button>
-          <button type="button" class="dock-btn ${isWinOpen('positions') ? 'open' : ''}" data-action="open-win" data-win-type="positions" title="職制・役職名・機関別専門職細分化">🎖️ 職制</button>
-          <button type="button" class="dock-btn ${isWinOpen('policy') ? 'open' : ''}" data-action="open-win" data-win-type="policy" title="自動化設定・定期機構改革サイクル">⚙️ 政策</button>
-        </div>
-        <div class="dock-group" role="group" aria-label="記録・評価">
-          <span class="dock-group-label">記録</span>
-          <button type="button" class="dock-btn ${isWinOpen('archive') ? 'open' : ''}" data-action="open-win" data-win-type="archive" title="組織改編史・年表・過去比較">📜 改編史</button>
-          <button type="button" class="dock-btn ${isWinOpen('awards') ? 'open' : ''}" data-action="open-win" data-win-type="awards" title="4年任期評価・実績・危機状況">🏆 任期・実績 ${achCount > 0 ? `<span class="badge-count" style="background:#ca8a04;">${achCount}</span>` : ''}</button>
-        </div>
-      `;
-      if (dockEl._lastHtml !== dockHtml) {
-        dockEl.innerHTML = dockHtml;
-        dockEl._lastHtml = dockHtml;
+        `;
+      }).join('');
+      if (navEl._lastHtml !== navHtml) {
+        navEl.innerHTML = navHtml;
+        navEl._lastHtml = navHtml;
       }
     }
+
     const obBar = document.getElementById('chrome-onboarding-bar');
     if (obBar) {
       if (GovSim.Campaigns) GovSim.Campaigns.ensureCampaignState(state, org);
@@ -948,12 +1020,6 @@
         obBar.style.display = 'none';
       }
     }
-    const t2 = document.getElementById('chrome-tile-2col');
-    const t3c = document.getElementById('chrome-tile-3col');
-    const t3p = document.getElementById('chrome-tile-3pane');
-    if (t2) t2.classList.toggle('btn-primary', uiState.lastTileMode === '2col');
-    if (t3c) t3c.classList.toggle('btn-primary', uiState.lastTileMode === '3col');
-    if (t3p) t3p.classList.toggle('btn-primary', uiState.lastTileMode === '3pane');
   }
 
   // ====== [1] 組織図 ＆ 右側「部署の生き物感（分掌・職員・沿革）パネル」 ======
@@ -2213,64 +2279,35 @@
     `;
   }
 
-  // [9] 用語・パラメータ早見ガイドウィンドウ
+  // [9] 用語・パラメータ早見ガイドモーダル (v2.0.0)
   function renderHelpWindowBody() {
     return `
-      <div style="font-size:0.92rem; line-height:1.65; color:#1e293b;">
-        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">🖱️ 便利な基本操作（右クリック・マルチウィンドウ・高解像度対応）</h4>
+      <div style="font-size:0.9rem; line-height:1.65; color:#1e293b;">
+        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">🗾 v2.0.0 シームレス行政地図 ＆ 現代SLGレイアウト</h4>
         <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
-          <li><strong>右クリックメニュー</strong>：組織図の部署、職員名、需要テーブルの行、背景のどこでも右クリックで即座に操作できます。</li>
-          <li><strong>速度ショートカット</strong>：<code>Space</code>（停止/再開）、<code>0</code>（停止）、<code>1</code>（1x）、<code>2</code>（2x）、<code>3</code>または<code>4</code>（4x）。</li>
-          <li><strong>WQHDなど広画面向け表示</strong>：画面解像度に合わせて文字サイズが自動最適化されます。右上の<strong>「A- / 100% / A+」</strong>で好みの倍率へ微調整でき、ドック右の<strong>「📐 ワイド3列」</strong>で組織図・需要・予算統計を横3列フル高さに整頓できます。</li>
+          <li><strong>1枚の連続空間シームレス地図</strong>：マウスホイールで <strong>全国（16〜20都道府県）→ 広域（全県の約120〜160市町村）→ 詳細（自市の管内地区）</strong> を途切れなく拡大縮小（LOD自動切替）できます。ドラッグで自由移動、ダブルクリックで対象地域へ拡大します。</li>
+          <li><strong>他県・他市町村との比較</strong>：自県以外の都道府県や市町村をクリックすると、右側の地域ドシエに<strong>自県／自市との人口比・高齢化率差・災害リスク差・推定歳出規模</strong>が表示されます。</li>
+          <li><strong>左ナビゲーション（6カテゴリ統合ドロワー）</strong>：左のアイコンレール（<code>M</code>地図 / <code>O</code>組織 / <code>D</code>需要 / <code>B</code>財政 / <code>H</code>人事 / <code>A</code>記録）からスライドインで全機能にアクセスでき、<code>Esc</code>でいつでも地図画面へ戻れます。</li>
+          <li><strong>基本ショートカット</strong>：<code>Space</code>（停止/再開）、<code>0〜4</code>（速度）、<code>S</code>（予算統計）、<code>/</code>（組織検索）、<code>Esc</code>（モーダル・ドロワーを閉じる）。</li>
         </ul>
 
-        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">✨ v0.7 の新機能（会計年度任用・現状提案・分割移管・細目133種）</h4>
+        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">🏢 地方機関の必要性 ＆ 現場カバレッジ</h4>
         <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
-          <li><strong>定例改編のポイント減額</strong>：4月（・10月）定例改編のコストを約半減（係新設4Pt・編集2Pt・分割5Pt等）。臨時即時発令は+100%割増になります。</li>
-          <li><strong>分割＋別組織への直接移管</strong>：2分割エディタでB側の設置先に別の課・部・予定部署を指定できます。</li>
-          <li><strong>💡 現状提案機能</strong>：改編ウィンドウの「💡 現状提案」タブから、過密・不足・庶務滞り・余剰に合わせたおすすめ改編案をワンクリック採用できます。</li>
-          <li><strong>🕒 会計年度任用職員（定員外）</strong>：繁忙期や時事イベント時に行革Pt不要で即日任用可能（年度末満了）。自動任用ONで人手不足の分野へ自動配置・回復後自動解除できます。</li>
-          <li><strong>所掌細目133項目＆ランダム開始</strong>：所掌・権限マップが133項目へ拡充（検索・カテゴリ絞込対応）。新規開始時に省庁名・係名・組織構造が毎回変化します。</li>
+          <li>本庁から遠い地域ほど土木・防災・医療・福祉などの現場効率が低下し、未カバー地域（斜線表示）が残ると地域放置不満・選挙反発が発生します。</li>
+          <li>地図上で地域を選び「🏢 この地域に地方機関を設置予約」→ 職員を配属することで、域内および隣接地域のカバレッジを大幅に改善できます（職員0名の空拠点は効果なし）。</li>
         </ul>
 
-        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">🏛️ 議会・選挙・予算制約 ＆ 庶務経理（v0.6）</h4>
+        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">⚡ 行革ポイント・4月定期機構改革 ＆ 議会・予算制約</h4>
         <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
-          <li><strong>予算制約ジレンマ</strong>：公共事業・社会保障・産業DXの配分予算が不足すると、職員が足りていても処理力が予算上限で頭打ち（<code>💸予算</code>）になり、DX効率化も伸びません。</li>
-          <li><strong>議会と定期選挙</strong>：予算変更には国会・県議会・市議会・理事会の過半数承認が必要です（3月末までに未承認だと暫定予算 −12%）。4年ごと（公社は2年ごと）の選挙で、不足分野や財政状況に応じて5政党の議席が変動します。</li>
-          <li><strong>庶務・契約・経理（集中 vs 分散）</strong>：管理部門（総務・官房等）に集約すると庶務効率 <strong>+18%</strong>、事業部局へ分散配置するとその部局の事業係に <strong>+7%</strong> の支援効果が付きます。</li>
-          <li><strong>連鎖改編</strong>：新設・2分割の予定部署が組織図に <code>🆕新設予定</code> として表示され、そのまま傘下に課や係を連続予約できます。</li>
+          <li><strong>定例改編</strong>：作成した改編案は「組織 → 改編案」に蓄積され、毎年4月1日に一斉発令されます（定例コスト約半減・緊急時は+100%で臨時即時発令も可）。</li>
+          <li><strong>議会と定期選挙</strong>：予算変更には過半数承認が必要（3月末未承認で暫定予算 −12%）。4年ごと（公社は2年ごと）の選挙で5政党の議席が変動します。</li>
+          <li><strong>会計年度任用職員（定員外）</strong>：繁忙期や有事に行革Pt不要で即日任用可能（年度末満了・自動任用ONも対応）。</li>
         </ul>
 
-        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">🗺️ 所掌・権限マップと業務移管（v0.5）</h4>
-        <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
-          <li><strong>業務細目の役割分担</strong>：17分野それぞれに7〜8つの業務細目（計133細目）があり、国・県・市・公社のいずれかが所掌しています。</li>
-          <li><strong>業務移管・権限移譲</strong>：やりたくない／経費を抑えたい業務は下位機関へ移管でき、逆に他機関の業務を引き上げることもできます。<strong>財源（交付金）</strong>を付けると合意しやすく、財源なしの押し付けは関係が悪化します。上位機関なら追加Ptで「法令による義務付け（強行）」も可能です。</li>
-          <li><strong>権限👑のメリット</strong>：業務を抱え込むと経費と需要が増えますが、権限が増して歳入（補助金配分・許認可）と交渉影響力が強まります。</li>
-        </ul>
-
-        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">⚡ 行革ポイント（改編Pt）と 4月定期機構改革（一斉改編）</h4>
-        <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
-          <li><strong>行革ポイントの消費と回復</strong>：新設・改定・2分割・移管・統合・廃止・一括改編には行革ポイントが必要です。毎月1日に自動回復し、世間の不満度が低く総務部門（予算・人事・法務）が充実しているほど多く回復します。</li>
-          <li><strong>定期機構改革での一斉発令</strong>：作成した改編案は「次期定期機構改革案」に蓄積され、<strong>毎年4月1日</strong>（年2回設定時は4月・10月1日）にまとめて一斉発令されます。発令前なら何度でも取り消し（ポイント全額返還）が可能です。</li>
-          <li><strong>緊急時の臨時即時発令</strong>：災害・感染症などで4月まで待てない場合は、追加コスト（+100%）を支払って「⚡ 臨時即時一斉発令」することも可能です（定期発令日当日は追加コスト0）。</li>
-        </ul>
-
-        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">📊 需要・処理力の算出根拠と時事イベント</h4>
-        <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
-          <li><strong>算出内訳の確認</strong>：「📊 需要・時事」ウィンドウで<strong>各行政分野の行をクリック</strong>すると、需要の計算式（基礎需要×機関比重×時代係数×規模×時事補正）と、処理力の担当係別内訳・全庁補正が一目で確認できます。</li>
-          <li><strong>段階的な時事推移</strong>：時事イベントはおおむね1年〜1年半に1回のペースで発生し、<strong>「立ち上がり期 ↗」→「ピーク期 ━」→「収束期 ↘」</strong>と滑らかに推移します。</li>
-        </ul>
-
-        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">🏛️ リアルな組織階層と管理職・係のルール</h4>
-        <ul style="margin:0 0 0.85rem 0; padding-left:1.3rem;">
-          <li><strong>1係の適正人数は 4〜6名（最大7名）</strong>：1つの係に8人以上詰め込むと過密で効率が落ちます。忙しい時は「係の新設」または「✂️ 第一係・第二係への2分割」を次期改編案に組み込みましょう。</li>
-          <li><strong>管理職の配置場所</strong>：5級以上（課長補佐・課長・参事・部長・局長）は係ではなく<strong>「課・室・部・局」に直接配置</strong>され、傘下の全係の効率を統率ブーストします（空席だと決裁停滞ペナルティが発生します）。</li>
-        </ul>
-
-        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">💰 公会計予算と公共事業費・人件費率</h4>
+        <h4 style="margin:0 0 0.4rem 0; color:#1d4ed8;">🗺️ 所掌・権限マップ ＆ 管理職・公会計ルール</h4>
         <ul style="margin:0; padding-left:1.3rem;">
-          <li>歳出予算は<strong>「社会保障・医療扶助費」「公共事業・防災整備費」「産業・環境・DX事業費」「人件費」「公債・施設維持費」</strong>で構成されます。</li>
-          <li>「📈 予算配分・統計」ウィンドウで公共事業費などの割合を増やすと該当分野の処理力が上がります。人件費率は <strong>15〜22%前後</strong> が健全で、増員しすぎて25%を超えると財政硬直化を招きます。</li>
+          <li><strong>133細目の業務移管</strong>：国・県・市・公社間で業務を移管・引き上げ可能。財源を付けると合意しやすく、業務を抱え込むと経費は増えるが権限👑と歳入補正が高まります。</li>
+          <li><strong>1係の適正人数は4〜6名（最大7名）</strong>：5級以上の管理職は「課・室・部・局」に直属配置され傘下の係を統率ブーストします。人件費率は15〜22%前後が健全です。</li>
         </ul>
       </div>
     `;
@@ -2281,42 +2318,42 @@
     const diskRows = (uiState.diskSaves || [])
       .map(
         (f) => `
-          <div style="display:flex; justify-content:space-between; align-items:center; padding:5px 8px; border-bottom:1px solid #e2e8f0; font-size:0.9rem;">
-            <div><strong>📄 ${esc(f.name)}</strong> <span style="color:#64748b; font-size:0.82rem;">${esc(f.updated || '')}</span></div>
-            <button class="btn btn-sm btn-primary" data-action="load-disk-slot" data-slot="${esc(f.name)}">読込</button>
+          <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 9px; border-bottom:1px solid #e2e8f0; font-size:0.88rem;">
+            <div><strong>📄 ${esc(f.name)}</strong> <span style="color:#64748b; font-size:0.8rem;">${esc(f.updated || '')}</span></div>
+            <button type="button" class="btn btn-sm btn-primary" data-action="load-disk-slot" data-slot="${esc(f.name)}">読込</button>
           </div>
         `
       )
       .join('');
 
     return `
-      <div style="background:${isExeHost ? '#ecfdf5' : '#f8fafc'}; border:1px solid ${isExeHost ? '#6ee7b7' : '#cbd5e1'}; border-radius:6px; padding:8px 10px; margin-bottom:10px; font-size:0.86rem;">
+      <div style="background:${isExeHost ? '#ecfdf5' : '#eff6ff'}; border:1px solid ${isExeHost ? '#6ee7b7' : '#bfdbfe'}; border-radius:6px; padding:9px 11px; margin-bottom:10px; font-size:0.85rem; line-height:1.5;">
         ${
           isExeHost
-            ? '💻 <strong>実行ファイル（庁舎の系譜.exe）で稼働中：</strong> フォルダ内の <code>saves/</code> に直接保存されるため、GitHub同期やフォルダ移動で別PCでもそのまま再開できます。'
-            : '🌐 <strong>ブラウザモード：</strong> クイック保存またはJSONファイル書き出し・読込を利用できます。'
+            ? '💻 <strong>PC専用アプリ（庁舎の系譜.exe）ローカル保存モード：</strong> 実行フォルダ直下の <code>saves/</code> に大容量JSON（最大20MB）を直接保存します。GitHub同期やフォルダコピーで別PCでもそのまま再開できます。'
+            : '💾 <strong>ローカル・バックアップ保存モード：</strong> <code>庁舎の系譜.exe</code> から起動すると <code>saves/</code> フォルダへの直接スロット保存が有効になります。現在はクイック保存とJSON書き出し・読込を利用できます。'
         }
       </div>
       ${
         isExeHost
           ? `
             <div class="form-group">
-              <label class="form-label">💾 ローカル <code>saves/</code> へ保存</label>
+              <label class="form-label">💾 ローカル <code>saves/</code> フォルダへ直接保存</label>
               <div style="display:flex; gap:6px;">
                 <input type="text" class="form-input" id="disk-save-name" value="slot1">
-                <button class="btn btn-primary" data-action="save-disk-slot">ローカル保存</button>
+                <button type="button" class="btn btn-primary" data-action="save-disk-slot">ローカル保存</button>
               </div>
             </div>
-            <div style="border:1px solid #cbd5e1; border-radius:5px; max-height:150px; overflow-y:auto; margin-bottom:10px; background:#fff;">
-              ${diskRows || '<div style="padding:10px; color:#64748b; text-align:center;">保存ファイルなし</div>'}
+            <div style="border:1px solid #cbd5e1; border-radius:5px; max-height:175px; overflow-y:auto; margin-bottom:10px; background:#fff;">
+              ${diskRows || '<div style="padding:12px; color:#64748b; text-align:center;">saves/ 内に保存ファイルはありません</div>'}
             </div>
           `
           : ''
       }
       <div style="display:flex; gap:6px; flex-wrap:wrap;">
-        <button class="btn btn-primary" data-action="save-browser">💾 クイック保存</button>
-        <button class="btn" data-action="export-save">📥 JSONファイル出力</button>
-        <button class="btn" data-action="import-save">📤 JSONファイル読込</button>
+        <button type="button" class="btn btn-primary" data-action="save-browser">⚡ オートセーブ更新</button>
+        <button type="button" class="btn" data-action="export-save">📥 JSONバックアップ出力</button>
+        <button type="button" class="btn" data-action="import-save">📤 JSONバックアップ読込</button>
       </div>
     `;
   }
@@ -2413,14 +2450,18 @@
         </div>
 
         <div style="text-align:right; margin-top:6px;">
-          <button class="btn btn-primary" data-action="start-newgame-confirm" style="padding:0.55rem 1.4rem; font-size:1rem;">🚀 この設定で行政運営を開始する</button>
+          <button type="button" class="btn btn-primary" data-action="start-newgame-confirm" style="padding:0.55rem 1.4rem; font-size:1rem;">🚀 この設定で行政運営を開始する</button>
         </div>
       </div>
     `;
   }
 
   function renderSingleWindow(app, win, isBackgroundTick) {
-    if (!app.state || win.minimized) return;
+    if (!app.state || !win || win.minimized) return;
+    if (win.type === 'map') {
+      if (GovSim.SeamlessMap) GovSim.SeamlessMap.syncState(app, isBackgroundTick);
+      return;
+    }
     const bodyEl = document.getElementById(`body-${win.id}`);
     if (!bodyEl) return;
 
@@ -2442,7 +2483,6 @@
         win.type === 'staff_card' ||
         (win.type === 'org' && d !== 1 && d % 5 !== 0) ||
         (win.type === 'stats' && d !== 1 && d % 5 !== 0) ||
-        (win.type === 'map' && d !== 1 && d % 5 !== 0) ||
         (win.type === 'hr' && d !== 1) ||
         (win.type === 'policy' && d !== 1) ||
         (win.type === 'archive' && d !== 1) ||
@@ -2453,7 +2493,7 @@
       }
     }
 
-    // ウィンドウ本体および内部スクロール領域（所掌マップ・組織図・ピッカー・議会・地図等）のスクロール位置を完全保持
+    // ドロワー・モーダル本体および内部スクロール領域の位置を完全保持
     const prevBodyTop = bodyEl.scrollTop;
     const prevBodyLeft = bodyEl.scrollLeft;
     const scrollSelectors = [
@@ -2484,7 +2524,6 @@
     else if (win.type === 'reorg') html = GovSim.UIPanes.renderReorgWindowBody(app.state, org);
     else if (win.type === 'bulk') html = GovSim.UIPanes.renderBulkWindowBody(app.state, org);
     else if (win.type === 'juris') html = GovSim.UIPanes.renderJurisWindowBody(app.state, org);
-    else if (win.type === 'map') html = GovSim.UIPanes.renderMapWindowBody(app.state, org, uiState);
     else if (win.type === 'parliament') html = GovSim.UIPanes.renderParliamentWindowBody(app.state, org);
     else if (win.type === 'demand') html = GovSim.UIPanes.renderDemandWindowBody(app.state, org);
     else if (win.type === 'stats') html = renderStatsWindowBody(app.state, org);
@@ -2513,13 +2552,27 @@
 
   function renderAll(app, isBackgroundTick) {
     renderChrome(app);
-    uiState.windows.forEach((win) => {
-      if (!document.getElementById(`dom-${win.id}`)) {
-        mountWindowDom(app, win);
+    if (GovSim.SeamlessMap) {
+      GovSim.SeamlessMap.syncState(app, isBackgroundTick);
+    }
+    syncLegacyWindowsArray();
+    if (uiState.activeDrawerTab) {
+      if (typeof document !== 'undefined' && !document.getElementById('slg-drawer') && document.getElementById('desktop-stage')) {
+        mountLegacyStageDom(app, uiState.windows[0]);
       } else {
-        renderSingleWindow(app, win, isBackgroundTick);
+        mountDrawerChrome(app);
       }
-    });
+      const dWin = uiState.windows.find((w) => w.type === uiState.activeDrawerTab);
+      if (dWin) renderSingleWindow(app, dWin, isBackgroundTick);
+    } else {
+      mountDrawerChrome(app);
+    }
+    if (uiState.activeModal) {
+      mountModalChrome(app);
+      renderSingleWindow(app, uiState.activeModal, isBackgroundTick);
+    } else {
+      mountModalChrome(app);
+    }
   }
 
   function updateOrgTreeSearchOnly(app) {
@@ -2541,6 +2594,7 @@
   GovSim.UI = {
     esc,
     uiState,
+    NAV_CATEGORIES,
     ensureSelectedUnit,
     renderVisualUnitPicker,
     getActiveOrg,
@@ -2551,6 +2605,9 @@
     closeConfirmDialog,
     isConfirmDialogOpen,
     updateOrgTreeSearchOnly,
+    openNavCategory,
+    closeDrawer,
+    closeModal,
     openWindow,
     closeWindow,
     focusWindow,

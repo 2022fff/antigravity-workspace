@@ -116,7 +116,7 @@ function buildTier3Suite() {
           mapSelectedRegionId: targetZone.id
         };
         const html = UIPanes.renderMapWindowBody(st, muni, uiState) || '';
-        assert(html.includes('<svg class="geo-map-svg"'), `Cross-scale render (${scale}) must include SVG`);
+        assert(html.includes('map-dossier-inline') && html.includes('map-floating-hud-inline'), `Cross-scale render (${scale}) must render HUD & dossier`);
         assert(html.includes(targetZone.name), `Cross-scale render (${scale}) dossier should reflect selected zone ${targetZone.name}`);
         assert(!html.includes('NaN'), `Cross-scale render (${scale}) must contain no NaN`);
       }

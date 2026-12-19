@@ -335,7 +335,7 @@ function buildTier2Suite() {
       for (const flt of filters) {
         const uiStateCopy = { ...UI.uiState, mapDomainFilter: flt, mapScale: 'municipality', mapLayer: 'demand' };
         const html = UIPanes.renderMapWindowBody(st, org, uiStateCopy) || '';
-        assert(html.includes('<svg class="geo-map-svg"'), `Filter ${flt} must render valid SVG`);
+        assert(html.includes('map-floating-hud-inline') && html.includes('data-map-domain-filter'), `Filter ${flt} must render valid map HUD`);
         assert(!html.includes('NaN'), `Filter ${flt} HTML must not contain NaN`);
         assert(!html.includes('undefined'), `Filter ${flt} HTML must not contain literal undefined`);
       }

@@ -210,7 +210,7 @@ class BrowserSession:
         )
 
         if dismiss_newgame:
-            ng = page.locator("#dom-win_newgame")
+            ng = page.locator("#body-win_newgame")
             if ng.count() > 0 and ng.is_visible():
                 if difficulty:
                     btn = page.locator(
@@ -240,10 +240,10 @@ class BrowserSession:
                 if start_btn.count() > 0:
                     start_btn.first.click()
                     page.wait_for_function(
-                        "() => { const el = document.getElementById('dom-win_newgame'); return !el || el.style.display === 'none'; }"
+                        "() => { const el = document.getElementById('body-win_newgame'); return !el; }"
                     )
                 else:
-                    close_btn = page.locator('#dom-win_newgame [data-action="win-close"]')
+                    close_btn = page.locator('#slg-modal-root [data-action="modal-close"]')
                     if close_btn.count() > 0:
                         close_btn.first.click()
 

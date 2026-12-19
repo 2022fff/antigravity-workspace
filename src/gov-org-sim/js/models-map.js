@@ -2856,7 +2856,645 @@
   }
 
   // =========================================================================
-  // Public Contract 2 Exports (13 core + v1.5 organic rendering helpers)
+  // v2.0 Phase 1: Seamless 3-Level Nested Continuous World Engine
+  // (Nation -> 16-20 Prefectures -> ALL 120-160 Municipalities -> Player Districts)
+  // =========================================================================
+  const OTHER_MUNI_PREFIXES = [
+    '北', '南', '東', '西', '中', '新', '大', '小', '上', '下', '高', '広', '清', '青', '白', '赤',
+    '黒', '緑', '松', '桜', '杉', '楓', '富士', '朝日', '夕陽', '星', '月', '海', '山', '川', '森', '野'
+  ];
+  const OTHER_MUNI_STEMS = [
+    '原', '川', '山', '浜', '岡', '谷', '田', '林', '島', '浦', '崎', '坂', '沢', '野', '丘', '里',
+    '見', '津', '城', '宮', '橋', '井', '沼', '峰', '滝', '平', '郷', '森', '港', '台', '園', '岬'
+  ];
+
+  function pointInPoly2D(px, py, poly) {
+    if (!poly || poly.length < 3) return false;
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i][0], yi = poly[i][1];
+      const xj = poly[j][0], yj = poly[j][1];
+      const intersect = ((yi > py) !== (yj > py)) &&
+        (px < ((xj - xi) * (py - yi)) / ((yj - yi) || 1e-12) + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  function polyBounds2D(poly) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < poly.length; i++) {
+      const x = poly[i][0], y = poly[i][1];
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+    return { minX, minY, maxX, maxY, width: Math.max(0.1, maxX - minX), height: Math.max(0.1, maxY - minY) };
+  }
+
+  function sampleSitesInsideConvexPoly(poly, count, rng) {
+    const m = polyMetrics(poly);
+    const sites = [[m.cx, m.cy]];
+    if (count <= 1) return sites;
+    const n = poly.length;
+    const needed = count - 1;
+    const startAng = rng() * Math.PI * 2;
+    for (let i = 0; i < needed; i++) {
+      const tVert = ((i + 0.5) / needed) * n;
+      const vIdx = Math.floor(tVert) % n;
+      const nxtIdx = (vIdx + 1) % n;
+      const frac = tVert - Math.floor(tVert);
+      const bx = poly[vIdx][0] + (poly[nxtIdx][0] - poly[vIdx][0]) * frac;
+      const by = poly[vIdx][1] + (poly[nxtIdx][1] - poly[vIdx][1]) * frac;
+      const r = 0.42 + rng() * 0.34;
+      const sx = m.cx + (bx - m.cx) * r + Math.cos(startAng + i) * 0.35;
+      const sy = m.cy + (by - m.cy) * r + Math.sin(startAng + i) * 0.35;
+      sites.push(pointInPoly2D(sx, sy, poly) ? [sx, sy] : [m.cx + (bx - m.cx) * 0.45, m.cy + (by - m.cy) * 0.45]);
+    }
+    return sites;
+  }
+
+  function subdivideConvexPolyVoronoi(parentPoly, count, rng) {
+    if (!parentPoly || parentPoly.length < 3) return [];
+    const targetCount = Math.max(2, count);
+    let sites = sampleSitesInsideConvexPoly(parentPoly, targetCount, rng);
+
+    function computeCells(curSites) {
+      const cells = [];
+      for (let i = 0; i < curSites.length; i++) {
+        let cell = parentPoly.slice();
+        const ax = curSites[i][0], ay = curSites[i][1];
+        for (let j = 0; j < curSites.length; j++) {
+          if (j === i) continue;
+          cell = clipPolyHalfPlane(cell, ax, ay, curSites[j][0], curSites[j][1]);
+          if (cell.length < 3) break;
+        }
+        cells.push(cell);
+      }
+      return cells;
+    }
+
+    // 2 rounds of Lloyd relaxation inside parentPoly for balanced municipal shapes
+    for (let iter = 0; iter < 2; iter++) {
+      const cells = computeCells(sites);
+      for (let i = 0; i < sites.length; i++) {
+        if (cells[i] && cells[i].length >= 3) {
+          const cm = polyMetrics(cells[i]);
+          if (Math.abs(cm.area) > 1e-4) {
+            sites[i] = [cm.cx, cm.cy];
+          }
+        }
+      }
+    }
+
+    const finalCells = computeCells(sites);
+    const out = [];
+    for (let i = 0; i < finalCells.length; i++) {
+      const raw = finalCells[i];
+      if (!raw || raw.length < 3) continue;
+      const cleaned = [];
+      for (let k = 0; k < raw.length; k++) {
+        const vx = Math.round(raw[k][0] * 100) / 100;
+        const vy = Math.round(raw[k][1] * 100) / 100;
+        const prev = cleaned[cleaned.length - 1];
+        if (!prev || Math.hypot(prev[0] - vx, prev[1] - vy) > 0.08) {
+          cleaned.push([vx, vy]);
+        }
+      }
+      if (cleaned.length > 1 && Math.hypot(cleaned[0][0] - cleaned[cleaned.length - 1][0], cleaned[0][1] - cleaned[cleaned.length - 1][1]) <= 0.08) {
+        cleaned.pop();
+      }
+      if (cleaned.length >= 3) {
+        const cm = polyMetrics(cleaned);
+        if (Math.abs(cm.area) > 0.5) {
+          out.push({ poly: cleaned, cx: cm.cx, cy: cm.cy, area: Math.abs(cm.area) });
+        }
+      }
+    }
+    return out;
+  }
+
+  function insertTJunctions(poly, candidatePoints) {
+    if (!poly || poly.length < 3 || !candidatePoints || candidatePoints.length === 0) return poly;
+    const out = [];
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      out.push(a);
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq < 1e-4) continue;
+      const len = Math.sqrt(lenSq);
+      const splits = [];
+      for (let k = 0; k < candidatePoints.length; k++) {
+        const p = candidatePoints[k];
+        const t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq;
+        if (t <= 0.015 || t >= 0.985) continue;
+        const px = a[0] + t * dx;
+        const py = a[1] + t * dy;
+        if (Math.hypot(p[0] - px, p[1] - py) < 0.35 && len * t > 0.25 && len * (1 - t) > 0.25) {
+          splits.push({ t, pt: p });
+        }
+      }
+      if (splits.length > 0) {
+        splits.sort((u, v) => u.t - v.t);
+        for (let s = 0; s < splits.length; s++) {
+          const prev = out[out.length - 1];
+          if (Math.hypot(prev[0] - splits[s].pt[0], prev[1] - splits[s].pt[1]) > 0.15) {
+            out.push(splits[s].pt);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  function jitterSubEdgeWorld(p1, p2, seed, depth, roughness) {
+    const swapped = p1[0] > p2[0] || (p1[0] === p2[0] && p1[1] > p2[1]);
+    const a = swapped ? p2 : p1;
+    const b = swapped ? p1 : p2;
+    const edgeHash =
+      (Math.imul(Math.round(a[0] * 100), 73856093) ^
+        Math.imul(Math.round(a[1] * 100), 19349663) ^
+        Math.imul(Math.round(b[0] * 100), 83492791) ^
+        Math.imul(Math.round(b[1] * 100), 2971215073) ^
+        (seed || 1)) >>> 0;
+    const localRng = createPRNG(edgeHash || 1);
+
+    function subdivide(ptA, ptB, d, amp) {
+      if (d <= 0) return [ptA];
+      const dx = ptB[0] - ptA[0];
+      const dy = ptB[1] - ptA[1];
+      const len = Math.hypot(dx, dy);
+      if (len < 1.8) return [ptA];
+      const mx = (ptA[0] + ptB[0]) * 0.5;
+      const my = (ptA[1] + ptB[1]) * 0.5;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const maxShift = Math.min(8.5, len * amp);
+      const offset = (localRng() - 0.5) * 2 * maxShift;
+      const mid = [
+        Math.round((mx + nx * offset) * 100) / 100,
+        Math.round((my + ny * offset) * 100) / 100
+      ];
+      return subdivide(ptA, mid, d - 1, amp * 0.55).concat(subdivide(mid, ptB, d - 1, amp * 0.55));
+    }
+
+    const pts = subdivide(a, b, depth, roughness).concat([b]);
+    return swapped ? pts.reverse() : pts;
+  }
+
+  function organicizeWorldPolygon(poly, seed, depth, roughness) {
+    if (!poly || poly.length < 3) return poly || [];
+    const out = [];
+    for (let i = 0; i < poly.length; i++) {
+      const p1 = poly[i];
+      const p2 = poly[(i + 1) % poly.length];
+      const seg = jitterSubEdgeWorld(p1, p2, seed, depth, roughness);
+      for (let s = 0; s < seg.length - 1; s++) out.push(seg[s]);
+    }
+    return out;
+  }
+
+  function buildSeamlessWorld(state) {
+    const gm = ensureMapState(state);
+    if (!gm || !gm.national || !Array.isArray(gm.national.zones)) return null;
+
+    const seed = Number(gm.seed) || 1337;
+    const natZones = gm.national.zones;
+    const prefLayerZones = (gm.prefecture && gm.prefecture.zones) || [];
+    const muniLayerZones = (gm.municipality && gm.municipality.zones) || [];
+
+    const playerPrefZone = natZones.find((z) => z.isPlayerPrefecture) || natZones[0];
+    const playerMuniZone = prefLayerZones.find((z) => z.isPlayerMunicipality) || prefLayerZones[0];
+
+    const prefectures = [];
+    const prefById = {};
+    const municipalities = [];
+    const muniById = {};
+    const munisByPrefId = {};
+    const districts = [];
+    const distById = {};
+
+    const usedOtherMuniNames = new Set();
+    prefLayerZones.forEach((z) => { if (z && z.name) usedOtherMuniNames.add(z.name); });
+
+    const natEdgeCounts = {};
+    const parsedNatPolys = {};
+    for (let i = 0; i < natZones.length; i++) {
+      const z = natZones[i];
+      const pts = parseZonePoints(z.points);
+      parsedNatPolys[z.id] = pts;
+      for (let k = 0; k < pts.length; k++) {
+        const key = canonicalEdgeKey(pts[k], pts[(k + 1) % pts.length]);
+        natEdgeCounts[key] = (natEdgeCounts[key] || 0) + 1;
+      }
+    }
+
+    // 1. Subdivide EVERY prefecture into nested municipalities strictly inside its convex polygon
+    let playerMuniNested = null;
+    for (let i = 0; i < natZones.length; i++) {
+      const pz = natZones[i];
+      const pPoly = parsedNatPolys[pz.id];
+      if (!pPoly || pPoly.length < 3) continue;
+      const isPlayerPref = Boolean(playerPrefZone && pz.id === playerPrefZone.id);
+      const localRng = createPRNG((seed ^ Math.imul(i + 17, 2654435761)) >>> 0);
+      const targetMuniCount = isPlayerPref ? Math.max(4, prefLayerZones.length) : (6 + Math.floor(localRng() * 3));
+      let rawSubCells = subdivideConvexPolyVoronoi(pPoly, targetMuniCount, localRng);
+      // Fallback if rare degenerate clipping gave fewer than target for player prefecture
+      if (isPlayerPref && rawSubCells.length < prefLayerZones.length) {
+        rawSubCells = subdivideConvexPolyVoronoi(pPoly, prefLayerZones.length + 2, createPRNG((seed + 9991) >>> 0));
+      }
+
+      // Sort sub-cells by distance from prefecture centroid so index 0 is central capital city
+      const pm = polyMetrics(pPoly);
+      rawSubCells.sort((a, b) => Math.hypot(a.cx - pm.cx, a.cy - pm.cy) - Math.hypot(b.cx - pm.cx, b.cy - pm.cy));
+
+      const prefMuniList = [];
+      const boundaryPts = [];
+
+      if (isPlayerPref) {
+        // Order player prefecture's official zones: HQ first, then by distanceFromHq ascending
+        const orderedPrefZones = prefLayerZones.slice().sort((a, b) => {
+          if (a.isHq && !b.isHq) return -1;
+          if (!a.isHq && b.isHq) return 1;
+          return (a.distanceFromHq || 0) - (b.distanceFromHq || 0);
+        });
+        for (let k = 0; k < orderedPrefZones.length; k++) {
+          const mz = orderedPrefZones[k];
+          const cell = rawSubCells[Math.min(k, rawSubCells.length - 1)];
+          if (!cell) continue;
+          cell.poly.forEach((pt) => boundaryPts.push(pt));
+          const mObj = {
+            id: mz.id,
+            level: 'prefecture',
+            name: mz.name,
+            parentPrefId: pz.id,
+            parentPrefName: pz.name,
+            isPlayerPref: true,
+            isPlayerMunicipality: Boolean(mz.isPlayerMunicipality),
+            isHq: Boolean(mz.isHq),
+            kind: mz.kind,
+            terrain: mz.terrain,
+            population: mz.population || 0,
+            agingPct: mz.agingPct || 28,
+            disasterRisk: mz.disasterRisk || 0.4,
+            distanceFromHq: mz.distanceFromHq || 0,
+            domainWeights: mz.domainWeights || {},
+            rawPoly: cell.poly,
+            worldCx: cell.cx,
+            worldCy: cell.cy,
+            bounds: polyBounds2D(cell.poly),
+            zoneRef: mz
+          };
+          prefMuniList.push(mObj);
+          municipalities.push(mObj);
+          muniById[mObj.id] = mObj;
+          if (mObj.isPlayerMunicipality) playerMuniNested = mObj;
+        }
+      } else {
+        // Other prefectures: generate rich realistic municipalities whose populations sum strictly to pz.population
+        const kinds = ['capital', 'metro', 'suburban', 'industrial', 'coastal', 'agricultural', 'mountain_rural'];
+        const terrains = ['urban_plain', 'coastal_plain', 'basin', 'hills', 'mountain'];
+        const rawPopWeights = [];
+        let wSum = 0;
+        for (let k = 0; k < rawSubCells.length; k++) {
+          const w = (k === 0 ? 2.6 : 1.0 / Math.pow(k + 0.85, 0.72)) * (0.85 + localRng() * 0.3);
+          rawPopWeights.push(w);
+          wSum += w;
+        }
+        const prefTotalPop = Math.max(50000, pz.population || 500000);
+        let popAssigned = 0;
+        for (let k = 0; k < rawSubCells.length; k++) {
+          const cell = rawSubCells[k];
+          cell.poly.forEach((pt) => boundaryPts.push(pt));
+          const pop = k === rawSubCells.length - 1
+            ? Math.max(3000, prefTotalPop - popAssigned)
+            : Math.max(4000, Math.round((prefTotalPop * rawPopWeights[k]) / Math.max(0.01, wSum)));
+          popAssigned += pop;
+
+          const suffix = k === 0 || pop >= 65000 ? '市' : pop >= 18000 ? '町' : '村';
+          let mName = '';
+          for (let tries = 0; tries < 24; tries++) {
+            const pre = OTHER_MUNI_PREFIXES[Math.floor(localRng() * OTHER_MUNI_PREFIXES.length)];
+            const stem = OTHER_MUNI_STEMS[Math.floor(localRng() * OTHER_MUNI_STEMS.length)];
+            if (pre === stem) continue;
+            const cand = `${pre}${stem}${suffix}`;
+            if (!usedOtherMuniNames.has(cand)) {
+              mName = cand;
+              break;
+            }
+          }
+          if (!mName) mName = `${pz.name.replace(/(都|道|府|県)$/, '')}${k + 1}${suffix}`;
+          usedOtherMuniNames.add(mName);
+
+          const mKind = k === 0 ? 'core_city' : kinds[Math.min(kinds.length - 1, Math.floor(1 + (k / rawSubCells.length) * (kinds.length - 1)))];
+          const mTerrain = k === 0 ? 'urban_plain' : terrains[Math.floor(localRng() * terrains.length)];
+          const agingPct = clamp(Math.round(((pz.agingPct || 29) + (k === 0 ? -4.5 : (k - 1) * 2.2) + (localRng() - 0.5) * 4) * 10) / 10, 17, 52);
+          const disasterRisk = clamp(Math.round(((pz.disasterRisk || 0.45) + (localRng() - 0.5) * 0.28) * 100) / 100, 0.15, 0.92);
+          const mId = `nm_${pz.id}_${k}`;
+          const mObj = {
+            id: mId,
+            level: 'prefecture',
+            name: mName,
+            parentPrefId: pz.id,
+            parentPrefName: pz.name,
+            isPlayerPref: false,
+            isPlayerMunicipality: false,
+            isHq: k === 0,
+            kind: mKind,
+            terrain: mTerrain,
+            population: pop,
+            agingPct,
+            disasterRisk,
+            distanceFromHq: k === 0 ? 0 : Math.min(3, Math.ceil(k / 2)),
+            domainWeights: Object.assign({}, pz.domainWeights || {}),
+            rawPoly: cell.poly,
+            worldCx: cell.cx,
+            worldCy: cell.cy,
+            bounds: polyBounds2D(cell.poly),
+            zoneRef: null
+          };
+          prefMuniList.push(mObj);
+          municipalities.push(mObj);
+          muniById[mObj.id] = mObj;
+        }
+      }
+
+      munisByPrefId[pz.id] = prefMuniList;
+
+      // Insert T-junction vertices from child municipalities onto prefecture polygon so borders match 100%
+      const prefPolyWithT = insertTJunctions(pPoly, boundaryPts);
+      const organicPrefPoly = organicizeWorldPolygon(prefPolyWithT, seed, 2, 0.11);
+      const pObj = {
+        id: pz.id,
+        level: 'national',
+        name: pz.name,
+        blockId: pz.blockId,
+        isPlayerPrefecture: isPlayerPref,
+        isHq: Boolean(pz.isHq),
+        kind: pz.kind,
+        terrain: pz.terrain,
+        population: pz.population || 0,
+        agingPct: pz.agingPct || 28,
+        disasterRisk: pz.disasterRisk || 0.45,
+        distanceFromHq: pz.distanceFromHq || 0,
+        neighbors: pz.neighbors || [],
+        domainWeights: pz.domainWeights || {},
+        rawPoly: prefPolyWithT,
+        organicPoly: organicPrefPoly,
+        worldCx: pm.cx,
+        worldCy: pm.cy,
+        bounds: polyBounds2D(organicPrefPoly),
+        zoneRef: pz
+      };
+      prefectures.push(pObj);
+      prefById[pObj.id] = pObj;
+    }
+
+    // 2. Subdivide Player Municipality into nested Districts strictly inside playerMuniNested
+    if (!playerMuniNested && playerPrefZone && munisByPrefId[playerPrefZone.id] && munisByPrefId[playerPrefZone.id].length > 0) {
+      playerMuniNested = munisByPrefId[playerPrefZone.id][0];
+    }
+    const distBoundaryPts = [];
+    if (playerMuniNested && playerMuniNested.rawPoly && playerMuniNested.rawPoly.length >= 3 && muniLayerZones.length > 0) {
+      const dRng = createPRNG((seed ^ 0x51f29a3b) >>> 0);
+      let rawDistCells = subdivideConvexPolyVoronoi(playerMuniNested.rawPoly, muniLayerZones.length, dRng);
+      if (rawDistCells.length < muniLayerZones.length) {
+        rawDistCells = subdivideConvexPolyVoronoi(playerMuniNested.rawPoly, muniLayerZones.length + 2, createPRNG((seed + 4242) >>> 0));
+      }
+      rawDistCells.sort(
+        (a, b) =>
+          Math.hypot(a.cx - playerMuniNested.worldCx, a.cy - playerMuniNested.worldCy) -
+          Math.hypot(b.cx - playerMuniNested.worldCx, b.cy - playerMuniNested.worldCy)
+      );
+      const orderedDistZones = muniLayerZones.slice().sort((a, b) => {
+        if (a.isHq && !b.isHq) return -1;
+        if (!a.isHq && b.isHq) return 1;
+        return (a.distanceFromHq || 0) - (b.distanceFromHq || 0);
+      });
+      for (let k = 0; k < orderedDistZones.length; k++) {
+        const dz = orderedDistZones[k];
+        const cell = rawDistCells[Math.min(k, rawDistCells.length - 1)];
+        if (!cell) continue;
+        cell.poly.forEach((pt) => distBoundaryPts.push(pt));
+        const organicDist = organicizeWorldPolygon(cell.poly, seed, 2, 0.11);
+        const dObj = {
+          id: dz.id,
+          level: 'municipality',
+          name: dz.name,
+          parentMuniId: playerMuniNested.id,
+          parentMuniName: playerMuniNested.name,
+          parentPrefId: playerMuniNested.parentPrefId,
+          parentPrefName: playerMuniNested.parentPrefName,
+          isPlayerMunicipality: true,
+          isHq: Boolean(dz.isHq),
+          kind: dz.kind,
+          terrain: dz.terrain,
+          population: dz.population || 0,
+          agingPct: dz.agingPct || 28,
+          disasterRisk: dz.disasterRisk || 0.4,
+          distanceFromHq: dz.distanceFromHq || 0,
+          domainWeights: dz.domainWeights || {},
+          rawPoly: cell.poly,
+          organicPoly: organicDist,
+          worldCx: cell.cx,
+          worldCy: cell.cy,
+          bounds: polyBounds2D(organicDist),
+          zoneRef: dz
+        };
+        districts.push(dObj);
+        distById[dObj.id] = dObj;
+      }
+    }
+
+    // 3. Apply T-junctions on playerMuniNested (for districts) and organicize ALL municipalities with exact same seed!
+    for (let i = 0; i < municipalities.length; i++) {
+      const m = municipalities[i];
+      let basePoly = m.rawPoly;
+      if (playerMuniNested && m.id === playerMuniNested.id && distBoundaryPts.length > 0) {
+        basePoly = insertTJunctions(basePoly, distBoundaryPts);
+      }
+      m.organicPoly = organicizeWorldPolygon(basePoly, seed, 2, 0.11);
+      m.bounds = polyBounds2D(m.organicPoly);
+    }
+
+    // Compute overall national land bounds
+    let minX = MAP_W, minY = MAP_H, maxX = 0, maxY = 0;
+    for (let i = 0; i < prefectures.length; i++) {
+      const b = prefectures[i].bounds;
+      if (b.minX < minX) minX = b.minX;
+      if (b.minY < minY) minY = b.minY;
+      if (b.maxX > maxX) maxX = b.maxX;
+      if (b.maxY > maxY) maxY = b.maxY;
+    }
+    if (minX >= maxX || minY >= maxY) {
+      minX = 0; minY = 0; maxX = MAP_W; maxY = MAP_H;
+    }
+
+    const natRoads = buildTrunkRoads(gm.national);
+    // Build player prefecture municipal roads in world space
+    const prefRoads = [];
+    if (playerPrefZone && munisByPrefId[playerPrefZone.id]) {
+      const list = munisByPrefId[playerPrefZone.id];
+      const hqM = list.find((m) => m.isHq) || list[0];
+      if (hqM) {
+        for (let i = 0; i < list.length; i++) {
+          if (list[i].id === hqM.id) continue;
+          prefRoads.push({ x1: hqM.worldCx, y1: hqM.worldCy, x2: list[i].worldCx, y2: list[i].worldCy });
+        }
+      }
+    }
+
+    const world = {
+      seed,
+      bounds: { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY },
+      prefectures,
+      prefById,
+      municipalities,
+      muniById,
+      munisByPrefId,
+      districts,
+      distById,
+      playerPrefId: playerPrefZone ? playerPrefZone.id : null,
+      playerMuniId: playerMuniNested ? playerMuniNested.id : (playerMuniZone ? playerMuniZone.id : null),
+      natRoads,
+      prefRoads
+    };
+    return world;
+  }
+
+  function ensureSeamlessWorld(state) {
+    const gm = ensureMapState(state);
+    if (!gm) return null;
+    const playerPref = gm.national && gm.national.zones.find((z) => z.isPlayerPrefecture);
+    const playerMuni = gm.prefecture && gm.prefecture.zones.find((z) => z.isPlayerMunicipality);
+    const sig = `${gm.seed}|${playerPref ? playerPref.name : ''}|${playerMuni ? playerMuni.name : ''}`;
+    if (gm._seamless && gm._seamlessSig === sig) return gm._seamless;
+    const built = buildSeamlessWorld(state);
+    if (built) {
+      gm._seamless = built;
+      gm._seamlessSig = sig;
+    }
+    return built;
+  }
+
+  function getSeamlessLodForZoom(zoom) {
+    const z = Number(zoom) || 1.0;
+    if (z >= 6.5) return 'municipality';
+    if (z >= 2.15) return 'prefecture';
+    return 'national';
+  }
+
+  function hitTestSeamlessWorld(world, wx, wy, lod) {
+    if (!world) return null;
+    if (lod === 'municipality' && world.districts && world.districts.length > 0) {
+      for (let i = 0; i < world.districts.length; i++) {
+        const d = world.districts[i];
+        const b = d.bounds;
+        if (wx >= b.minX && wx <= b.maxX && wy >= b.minY && wy <= b.maxY && pointInPoly2D(wx, wy, d.organicPoly)) {
+          return d;
+        }
+      }
+    }
+    if (lod === 'prefecture' || lod === 'municipality') {
+      for (let i = 0; i < world.municipalities.length; i++) {
+        const m = world.municipalities[i];
+        const b = m.bounds;
+        if (wx >= b.minX && wx <= b.maxX && wy >= b.minY && wy <= b.maxY && pointInPoly2D(wx, wy, m.organicPoly)) {
+          return m;
+        }
+      }
+    }
+    for (let i = 0; i < world.prefectures.length; i++) {
+      const p = world.prefectures[i];
+      const b = p.bounds;
+      if (wx >= b.minX && wx <= b.maxX && wy >= b.minY && wy <= b.maxY && pointInPoly2D(wx, wy, p.organicPoly)) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  function getCameraTargetFor(world, targetKey, specificId) {
+    if (!world) return { cx: 400, cy: 280, zoom: 1.0 };
+    const nb = world.bounds;
+    const natSpanW = Math.max(120, nb.width * 1.16);
+    const natSpanH = Math.max(90, nb.height * 1.16);
+
+    function targetFromBounds(b, padMult, minZ, maxZ) {
+      const spanW = Math.max(8, b.width * padMult);
+      const spanH = Math.max(6, b.height * padMult);
+      const z = clamp(Math.min(natSpanW / spanW, natSpanH / spanH), minZ, maxZ);
+      return {
+        cx: (b.minX + b.maxX) * 0.5,
+        cy: (b.minY + b.maxY) * 0.5,
+        zoom: Math.round(z * 100) / 100
+      };
+    }
+
+    if (targetKey === 'national') {
+      return { cx: (nb.minX + nb.maxX) * 0.5, cy: (nb.minY + nb.maxY) * 0.5, zoom: 1.0 };
+    }
+    if (targetKey === 'prefecture' || targetKey === 'player_prefecture') {
+      const p = (specificId && world.prefById[specificId]) || world.prefById[world.playerPrefId] || world.prefectures[0];
+      return p ? targetFromBounds(p.bounds, 1.38, 2.6, 5.8) : { cx: 400, cy: 280, zoom: 3.2 };
+    }
+    if (targetKey === 'municipality' || targetKey === 'player_municipality') {
+      const m = (specificId && world.muniById[specificId]) || world.muniById[world.playerMuniId] || world.municipalities[0];
+      return m ? targetFromBounds(m.bounds, 1.45, 7.2, 16.0) : { cx: 400, cy: 280, zoom: 8.5 };
+    }
+    if (specificId) {
+      const item = world.distById[specificId] || world.muniById[specificId] || world.prefById[specificId];
+      if (item) {
+        const minZ = item.level === 'municipality' ? 10.0 : item.level === 'prefecture' ? 7.2 : 2.8;
+        const maxZ = item.level === 'municipality' ? 18.0 : item.level === 'prefecture' ? 15.0 : 5.8;
+        return targetFromBounds(item.bounds, 1.45, minZ, maxZ);
+      }
+    }
+    return { cx: (nb.minX + nb.maxX) * 0.5, cy: (nb.minY + nb.maxY) * 0.5, zoom: 1.0 };
+  }
+
+  function buildComparisonMetrics(state, org, world, item) {
+    if (!world || !item) return null;
+    const isForeignPref = item.level === 'national' && !item.isPlayerPrefecture;
+    const isForeignMuni = item.level === 'prefecture' && !item.isPlayerMunicipality;
+    if (!isForeignPref && !isForeignMuni) return null;
+
+    const refItem = isForeignPref
+      ? world.prefById[world.playerPrefId]
+      : world.muniById[world.playerMuniId];
+    if (!refItem) return null;
+
+    const refPop = Math.max(1, refItem.population || 1);
+    const targetPop = Math.max(1, item.population || 1);
+    const popRatioPct = Math.round((targetPop / refPop) * 100);
+    const agingDiff = Math.round(((item.agingPct || 28) - (refItem.agingPct || 28)) * 10) / 10;
+    const riskDiffPct = Math.round(((item.disasterRisk || 0.4) - (refItem.disasterRisk || 0.4)) * 100);
+    // Estimate administrative demand & annual budget scale relative to player org of matching tier
+    const refOrg = (state && state.organizations)
+      ? state.organizations.find((o) => o.tier === (isForeignPref ? 'prefecture' : 'municipality')) || org
+      : org;
+    const refBudget = (refOrg && refOrg.annualBudgetManYen) || (isForeignPref ? 84000000 : 14400000);
+    const estAnnualBudget = Math.round(refBudget * clamp(Math.pow(targetPop / refPop, 0.85), 0.25, 3.8));
+
+    return {
+      isForeign: true,
+      refLevel: isForeignPref ? '自県' : '自市町村',
+      refName: refItem.name,
+      refPop,
+      refAging: refItem.agingPct || 28,
+      popRatioPct,
+      agingDiff,
+      riskDiffPct,
+      estAnnualBudget
+    };
+  }
+
+  // =========================================================================
+  // Public Contract 2 Exports (13 core + v1.5 organic + v2.0 seamless LOD)
   // =========================================================================
   GovSim.GeoMap = {
     FIELD_SENSITIVITY,
@@ -2875,7 +3513,13 @@
     jitterSharedEdge,
     buildOrganicPolygons,
     computeLayerBounds,
-    buildTrunkRoads
+    buildTrunkRoads,
+    ensureSeamlessWorld,
+    getSeamlessLodForZoom,
+    hitTestSeamlessWorld,
+    getCameraTargetFor,
+    buildComparisonMetrics
   };
 })();
+
 

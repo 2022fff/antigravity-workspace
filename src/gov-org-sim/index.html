@@ -3,15 +3,22 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>庁舎の系譜 ― 行政組織運営シミュレーション v1.5.0 ―</title>
+  <title>庁舎の系譜 ― 行政組織運営シミュレーション v2.0.0 ―</title>
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
   <div class="app-shell">
     <div id="chrome-root"></div>
-    <main id="desktop-stage" class="desktop-stage"></main>
+    <div class="slg-workspace">
+      <nav id="slg-nav-rail" class="slg-nav-rail" aria-label="メインナビゲーション"></nav>
+      <main id="map-viewport-stage" class="map-viewport-stage">
+        <div id="seamless-map-host" class="seamless-map-host"></div>
+        <aside id="slg-drawer" class="slg-drawer" aria-hidden="true"></aside>
+      </main>
+    </div>
   </div>
 
+  <div id="slg-modal-root" class="slg-modal-root"></div>
   <div id="context-menu-root"></div>
   <div id="confirm-modal-root"></div>
   <div id="tooltip-root" class="floating-tooltip" style="display:none;"></div>

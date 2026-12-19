@@ -777,12 +777,12 @@ function loadApp() {
     const prefM = Juris.getOrgByTier(stM, 'prefecture');
     const minM = Juris.getOrgByTier(stM, 'ministry');
     check(
-      stM.version === '1.5.0' &&
+      stM.version === '2.0.0' &&
         stM.geoMap &&
         stM.geoMap.national.zones.length >= 16 &&
         stM.geoMap.prefecture.zones.length >= 8 &&
         stM.geoMap.municipality.zones.length >= 6,
-      `3-scale geoMap initialized on new game (nat=${stM.geoMap.national.zones.length}, pref=${stM.geoMap.prefecture.zones.length}, muni=${stM.geoMap.municipality.zones.length})`
+      `3-scale geoMap initialized on new game v2.0.0 (nat=${stM.geoMap.national.zones.length}, pref=${stM.geoMap.prefecture.zones.length}, muni=${stM.geoMap.municipality.zones.length})`
     );
 
     // HQ-only vs staffed remote regional office & anti-exploit check
@@ -834,23 +834,20 @@ function loadApp() {
       `spatial event binds epicenters across 3 scales (${JSON.stringify(evInst.regionIdsByScale)})`
     );
 
-    // Map UI window rendering & Contract 3 hooks
+    // Map UI rendering & Contract 3 hooks (v2.0 SeamlessMap + Left Nav Rail)
     const prevSt2 = App.state;
     App.state = stM;
     UI.renderChrome(App);
-    const dockHtmlNow = elMap['chrome-dock-launchers'] ? elMap['chrome-dock-launchers'].innerHTML : '';
-    const mapWin = UI.openWindow(App, 'map');
-    UI.renderSingleWindow(App, mapWin, false);
-    const mapHtml = elMap[`body-${mapWin.id}`].innerHTML || '';
+    const navHtmlNow = elMap['slg-nav-rail'] ? elMap['slg-nav-rail'].innerHTML : '';
+    const mapHtml = ctx.GovSim.UIPanes.renderMapWindowBody(stM, muniM, UI.uiState) || '';
     check(
-      dockHtmlNow.includes('data-win-type="map"') &&
-        mapHtml.includes('<svg class="geo-map-svg"') &&
+      navHtmlNow.includes('data-nav="map"') &&
         mapHtml.includes('data-action="map-set-scale"') &&
         mapHtml.includes('data-action="map-set-layer"') &&
         mapHtml.includes('data-map-domain-filter') &&
         mapHtml.includes('data-action="map-create-regional-office"') &&
         mapHtml.includes('data-action="map-regenerate"'),
-      'Map window & dock launcher render SVG choropleth and all Contract 3 controls'
+      'Seamless Map & Left Nav Rail render all Contract 3 controls'
     );
     App.state = prevSt2;
 
@@ -861,7 +858,7 @@ function loadApp() {
     );
   }
 
-  console.log('\n=== 12. v1.5.0: External UI/UX Review Overhaul (Chrome IA, Organic Map, Guards, Hotkeys, Juice, ActionHandlers) ===');
+  console.log('\n=== 12. v1.5.0 -> v2.0.0 Core UI/UX & ActionHandlers ===');
   {
     const GeoMap = ctx.GovSim.GeoMap;
     const st5 = Sim.createNewGameState({ selectedTier: 'municipality', difficulty: 'normal', randomizeStart: false, mapSeed: 150150 });
@@ -882,36 +879,22 @@ function loadApp() {
       `organic fractal edges (${sampleRawVerts}->${sampleOrgVerts} verts), auto-fit viewBox (${boundsA.viewBox}) & spanning trunk roads (${roads5.primary.length})`
     );
 
-    // 2. Chrome KPI labels & 5-group dock + 0-write diff caching preserved
+    // 2. Chrome KPI labels & 6-category Left Nav Rail
     const prevSt5 = App.state;
     App.state = st5;
     UI.renderChrome(App);
     const kpiHtml5 = elMap['chrome-kpi-row'] ? elMap['chrome-kpi-row'].innerHTML : '';
-    const dockHtml5 = elMap['chrome-dock-launchers'] ? elMap['chrome-dock-launchers'].innerHTML : '';
+    const navHtml5 = elMap['slg-nav-rail'] ? elMap['slg-nav-rail'].innerHTML : '';
     check(
       ['基金', '充足', '不満', '職員', '権限', '行革', '人件費'].every((lbl) => kpiHtml5.includes(`kpi-chip-label">${lbl}<`)),
       'KPI bar displays short Japanese labels for all 7 core metrics'
     );
     check(
-      ['組織', '地域', '財政', '人事', '記録'].every((g) => dockHtml5.includes(`dock-group-label">${g}<`)),
-      'Dock organizes all 14 launchers into 5 labeled business domain groups'
+      ['地図', '組織', '需要', '財政', '人事', '記録'].every((g) => navHtml5.includes(`slg-nav-label">${g}<`)),
+      'Left Nav Rail displays all 6 grand-strategy SLG categories'
     );
 
-    // 3. Map SVG visual layers (drop shadow, colorblind hatch, roads, terrain, pan/zoom viewport)
-    const mapWin5 = UI.openWindow(App, 'map');
-    UI.renderSingleWindow(App, mapWin5, false);
-    const mapHtml5 = elMap[`body-${mapWin5.id}`].innerHTML || '';
-    check(
-      mapHtml5.includes('id="geo-land-shadow"') &&
-        mapHtml5.includes('id="geo-hatch-uncovered"') &&
-        mapHtml5.includes('class="map-roads"') &&
-        mapHtml5.includes('class="map-terrain"') &&
-        mapHtml5.includes('data-map-viewport="1"') &&
-        mapHtml5.includes('map-toolbar-sep'),
-      'Map SVG renders drop shadow, colorblind hatch pattern, roads, terrain, pan/zoom viewport & separated regenerate button'
-    );
-
-    // 4. Custom confirmDialog Promise API
+    // 3. Custom confirmDialog Promise API
     const pCancel = UI.confirmDialog({ title: 'Test Cancel', message: 'msg', danger: true });
     const modalOpened = UI.isConfirmDialogOpen();
     UI.closeConfirmDialog(false);
@@ -924,11 +907,11 @@ function loadApp() {
       'UI.confirmDialog resolves cleanly for both cancel (false) and confirm (true)'
     );
 
-    // 5. ActionHandlers plugin registration & CSS Juice/a11y checks
+    // 4. ActionHandlers plugin registration & CSS Juice/a11y/SLG checks
     const ah = ctx.GovSim.ActionHandlers || {};
     const expectedMapHandlers = [
       'map-set-scale', 'map-set-layer', 'map-zoom', 'map-regenerate',
-      'map-select-region', 'map-drill-down', 'map-create-regional-office', 'focus-unit-in-org'
+      'map-select-region', 'map-fly-region', 'map-toggle-dossier', 'map-drill-down', 'map-create-regional-office', 'focus-unit-in-org'
     ];
     check(
       expectedMapHandlers.every((k) => typeof ah[k] === 'function'),
@@ -941,11 +924,101 @@ function loadApp() {
         cssFull.includes('@keyframes toast-in') &&
         cssFull.includes('@keyframes alert-pulse') &&
         cssFull.includes('.confirm-dialog') &&
-        cssFull.includes('.dock-group'),
-      'style.css includes :focus-visible, toast/alert keyframes, confirm modal, and grouped dock styles'
+        cssFull.includes('.slg-nav-rail') &&
+        cssFull.includes('.slg-drawer') &&
+        cssFull.includes('.map-dossier-panel'),
+      'style.css includes :focus-visible, keyframes, confirm modal, and v2.0 SLG drawer/map styles'
     );
 
     App.state = prevSt5;
+  }
+
+  console.log('\n=== 13. v2.0.0 Phase 1: Seamless 3-Level World, Foreign Comparison, SLG Drawer & Save Cache Strip ===');
+  {
+    const GeoMap = ctx.GovSim.GeoMap;
+    const st20 = Sim.createNewGameState({ selectedTier: 'municipality', difficulty: 'normal', randomizeStart: false, mapSeed: 20260401 });
+    const w = GeoMap.ensureSeamlessWorld(st20);
+    check(
+      Boolean(w) &&
+        w.prefectures.length >= 16 &&
+        w.municipalities.length >= 96 &&
+        w.districts.length >= 6,
+      `seamless world builds 3 continuous nested levels (prefs=${w.prefectures.length}, munis=${w.municipalities.length}, dists=${w.districts.length})`
+    );
+
+    // Every non-player prefecture preserves exact population sum across its nested municipalities
+    let popMismatch = 0;
+    w.prefectures.forEach((p) => {
+      if (p.isPlayerPrefecture) return;
+      const ms = w.munisByPrefId[p.id] || [];
+      const sum = ms.reduce((a, b) => a + b.population, 0);
+      if (Math.abs(sum - p.population) > 1) popMismatch++;
+    });
+    check(popMismatch === 0, 'all foreign prefectures strictly conserve population sum across nested municipalities');
+
+    // LOD zoom transitions & hitTest across all 3 levels
+    check(
+      GeoMap.getSeamlessLodForZoom(1.0) === 'national' &&
+        GeoMap.getSeamlessLodForZoom(3.5) === 'prefecture' &&
+        GeoMap.getSeamlessLodForZoom(8.0) === 'municipality',
+      'getSeamlessLodForZoom maps 1.0->national, 3.5->prefecture, 8.0->municipality'
+    );
+    const foreignPref = w.prefectures.find((p) => !p.isPlayerPrefecture);
+    const foreignMuni = w.municipalities.find((m) => !m.isPlayerPref);
+    const hitFP = GeoMap.hitTestSeamlessWorld(w, foreignPref.worldCx, foreignPref.worldCy, 'national');
+    const hitFM = GeoMap.hitTestSeamlessWorld(w, foreignMuni.worldCx, foreignMuni.worldCy, 'prefecture');
+    const hitDist = GeoMap.hitTestSeamlessWorld(w, w.districts[0].worldCx, w.districts[0].worldCy, 'municipality');
+    check(
+      hitFP && hitFP.id === foreignPref.id && hitFM && hitFM.id === foreignMuni.id && hitDist && hitDist.id === w.districts[0].id,
+      `hitTestSeamlessWorld resolves foreign pref (${hitFP && hitFP.name}), foreign muni (${hitFM && hitFM.name}) & player district (${hitDist && hitDist.name})`
+    );
+
+    // Foreign municipality comparison dossier
+    const muniOrg = Juris.getOrgByTier(st20, 'municipality');
+    const cmp = GeoMap.buildComparisonMetrics(st20, muniOrg, w, foreignMuni);
+    check(
+      Boolean(cmp && cmp.isForeign && cmp.popRatioPct > 0 && cmp.estAnnualBudget > 0 && cmp.refName),
+      `foreign comparison computes metrics against ${cmp && cmp.refName} (popRatio=${cmp && cmp.popRatioPct}%)`
+    );
+
+    // Dossier renders foreign comparison UI when foreignMuni is selected
+    const prevSel = UI.uiState.mapSelectedRegionId;
+    UI.uiState.mapSelectedRegionId = foreignMuni.id;
+    const foreignHtml = ctx.GovSim.UIPanes.renderMapWindowBody(st20, muniOrg, UI.uiState);
+    UI.uiState.mapSelectedRegionId = prevSel;
+    check(
+      foreignHtml.includes('他市町村（比較対象）') && foreignHtml.includes('との比較') && foreignHtml.includes(foreignMuni.name),
+      `dossier renders cross-municipality comparison card for foreign city ${foreignMuni.name}`
+    );
+
+    // 6-category SLG drawer routing & centered modal routing
+    const prevSt20 = App.state;
+    App.state = st20;
+    UI.openWindow(App, 'org_editor');
+    check(
+      UI.uiState.activeNavCategory === 'org' && UI.uiState.activeDrawerTab === 'org_editor',
+      'openWindow("org_editor") routes into org category slide-in drawer'
+    );
+    UI.openWindow(App, 'saveload');
+    check(
+      Boolean(UI.uiState.activeModal && UI.uiState.activeModal.type === 'saveload'),
+      'openWindow("saveload") opens centered modal overlay'
+    );
+    UI.closeModal(App);
+    UI.closeDrawer(App);
+    check(!UI.uiState.activeModal && !UI.uiState.activeDrawerTab && UI.uiState.activeNavCategory === 'map', 'closing modal & drawer returns cleanly to full-screen map');
+
+    // Ensure _seamless runtime geometry cache is stripped from save JSON!
+    let savedPayload = '';
+    const origSetItem = ctx.localStorage.setItem;
+    ctx.localStorage.setItem = (k, v) => { savedPayload = v; };
+    App.saveToStorage(true);
+    ctx.localStorage.setItem = origSetItem;
+    check(
+      savedPayload.length > 500 && !savedPayload.includes('"_seamless"') && !savedPayload.includes('"_seamlessSig"'),
+      `save serialization strips _seamless runtime cache (${Math.round(savedPayload.length / 1024)} KB)`
+    );
+    App.state = prevSt20;
   }
 
   console.log(fails === 0 ? '\nALL REPOSITORY TESTS PASSED' : `\n${fails} FAILURE(S)`);

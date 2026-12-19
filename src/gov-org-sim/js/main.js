@@ -82,7 +82,9 @@
         key === 'interGovEffects' ||
         key === 'spatialSummary' ||
         key === 'zoneDemands' ||
-        key === 'mapRuntime'
+        key === 'mapRuntime' ||
+        key === '_seamless' ||
+        key === '_seamlessSig'
       ) {
         return undefined;
       }
@@ -1028,25 +1030,38 @@
         return;
       }
 
-      if (action === 'win-close') return UI.closeWindow(app, target.getAttribute('data-win-id'));
-      if (action === 'win-min') {
-        const w = UI.uiState.windows.find((x) => x.id === target.getAttribute('data-win-id'));
-        if (w) {
-          w.minimized = !w.minimized;
-          w.maximized = false;
-          UI.focusWindow(w.id);
-          if (!w.minimized) UI.renderSingleWindow(app, w, false);
-          UI.renderChrome(app);
-        }
+      if (action === 'modal-close') {
+        const insideDialog = e.target && e.target.closest && e.target.closest('[data-stop-modal-close="1"]');
+        const isCloseBtn = e.target && e.target.closest && e.target.closest('button[data-action="modal-close"]');
+        if (insideDialog && !isCloseBtn) return;
+        return UI.closeModal(app);
+      }
+      if (action === 'nav-select') {
+        const navId = target.getAttribute('data-nav');
+        if (navId && UI.openNavCategory) UI.openNavCategory(app, navId);
         return;
       }
+      if (action === 'drawer-switch-tab') {
+        const tabType = target.getAttribute('data-win-type');
+        if (tabType) UI.openWindow(app, tabType);
+        return;
+      }
+      if (action === 'drawer-toggle-wide') {
+        UI.uiState.drawerWide = !UI.uiState.drawerWide;
+        UI.renderAll(app, false);
+        return;
+      }
+      if (action === 'drawer-close') {
+        return UI.closeDrawer(app);
+      }
+
+      if (action === 'win-close') return UI.closeWindow(app, target.getAttribute('data-win-id'));
+      if (action === 'win-min') {
+        return UI.closeWindow(app, target.getAttribute('data-win-id'));
+      }
       if (action === 'win-max') {
-        const w = UI.uiState.windows.find((x) => x.id === target.getAttribute('data-win-id'));
-        if (w) {
-          w.maximized = !w.maximized;
-          w.minimized = false;
-          UI.focusWindow(w.id);
-        }
+        UI.uiState.drawerWide = !UI.uiState.drawerWide;
+        UI.renderAll(app, false);
         return;
       }
       if (action === 'open-win') {
@@ -1139,20 +1154,23 @@
           UI.uiState.collapsedUnits = {};
           UI.uiState.mapScale = null;
           UI.uiState.mapSelectedRegionId = null;
+          UI.uiState.mapDossierCollapsed = false;
           UI.uiState.mapZoom = 1.0;
           UI.uiState.mapPanX = 0;
           UI.uiState.mapPanY = 0;
           UI.uiState._kpiPrev = {};
-          UI.closeWindow(app, 'win_newgame');
+          UI.closeModal(app);
+          UI.closeDrawer(app);
           app.saveToStorage(true);
           if (app.hasLocalDiskApi) app.saveToDiskSlot('autosave', true);
-          UI.openWindow(app, 'org');
-          UI.openWindow(app, 'demand');
-          UI.openWindow(app, 'stats');
-          UI.tileWindows(app, 'auto');
           UI.renderAll(app, false);
           const org = UI.getActiveOrg(app.state);
-          UI.showToast(`${org.name}（${org.staff.length.toLocaleString()}名）始動！`, '組織図の部署をクリックして実態を確認したり、右クリックから改編を行えます。', 'info');
+          if (GovSim.SeamlessMap && GovSim.GeoMap) {
+            const sc = GovSim.GeoMap.getMapScaleForTier(org.tier);
+            const key = sc === 'national' ? 'national' : sc === 'prefecture' ? 'player_prefecture' : 'player_municipality';
+            GovSim.SeamlessMap.flyTo(app, key, null, true);
+          }
+          UI.showToast(`${org.name}（${org.staff.length.toLocaleString()}名）始動！`, '地図をホイール拡大縮小して全国〜管内地区を視察したり、左メニューから組織・予算を指揮できます。', 'info');
         };
         if (app.state && app.state.totalDays > 0 && typeof UI.confirmDialog === 'function') {
           UI.confirmDialog({
@@ -1180,18 +1198,22 @@
       }
 
       switch (action) {
-        case 'switch-org':
+        case 'switch-org': {
           app.state.activeOrgId = target.getAttribute('data-org-id');
           UI.uiState.selectedUnitId = null;
           UI.uiState.boardSelectedStaffIds = {};
           UI.uiState.jurisTargetTier = null;
           UI.uiState.mapScale = null;
           UI.uiState.mapSelectedRegionId = null;
-          UI.uiState.mapZoom = 1.0;
-          UI.uiState.mapPanX = 0;
-          UI.uiState.mapPanY = 0;
           UI.renderAll(app, false);
+          const nextOrg = UI.getActiveOrg(app.state);
+          if (GovSim.SeamlessMap && GovSim.GeoMap && nextOrg) {
+            const sc = GovSim.GeoMap.getMapScaleForTier(nextOrg.tier);
+            const key = sc === 'national' ? 'national' : sc === 'prefecture' ? 'player_prefecture' : 'player_municipality';
+            GovSim.SeamlessMap.flyTo(app, key, null, false);
+          }
           break;
+        }
         case 'set-speed':
           app.setSpeed(parseInt(target.getAttribute('data-speed'), 10) || 0);
           break;
@@ -2232,9 +2254,7 @@
       }
       if (e.target.hasAttribute && e.target.hasAttribute('data-map-domain-filter')) {
         UI.uiState.mapDomainFilter = e.target.value || 'all';
-        UI.uiState.windows.forEach((w) => {
-          if (w.type === 'map') UI.renderSingleWindow(app, w, false);
-        });
+        if (GovSim.SeamlessMap) GovSim.SeamlessMap.syncState(app, false);
         return;
       }
       const actionChange = e.target.getAttribute ? e.target.getAttribute('data-action-change') : null;
@@ -2336,12 +2356,10 @@
       } else if (targetEl.classList && targetEl.classList.contains('vtp-search-input')) {
         captureReorgFormDraft();
         UI.uiState.vtpSearch = targetEl.value;
-        const winDom = targetEl.closest('.slg-window');
-        const wId = winDom ? winDom.getAttribute('data-win-id') : null;
-        const win = UI.uiState.windows.find((w) => w.id === wId);
+        const win = UI.uiState.activeModal || UI.uiState.windows.find((w) => w.type === 'reorg' || w.type === 'hr' || w.type === 'staff_card');
         if (win) {
           UI.renderSingleWindow(app, win, false);
-          const restored = document.querySelector(`#dom-${win.id} .vtp-search-input`);
+          const restored = document.querySelector(`#body-${win.id} .vtp-search-input`);
           if (restored) { restored.focus(); try { restored.setSelectionRange(pos, pos); } catch (_) {} }
         }
       }
@@ -2384,10 +2402,13 @@
           if (document.activeElement.blur) document.activeElement.blur();
           return;
         }
-        const focused = UI.uiState.windows.find((w) => w.id === UI.uiState.focusedWinId && !w.minimized);
-        if (focused) {
-          UI.closeWindow(app, focused.id);
-          UI.renderChrome(app);
+        if (UI.uiState.activeModal) {
+          UI.closeModal(app);
+          return;
+        }
+        if (UI.uiState.activeDrawerTab) {
+          UI.closeDrawer(app);
+          return;
         }
         return;
       }
@@ -2409,7 +2430,7 @@
           return;
         }
       }
-      const winHotkeys = { m: 'map', o: 'org', d: 'demand', b: 'parliament', h: 'hr', s: 'stats' };
+      const winHotkeys = { m: 'map', o: 'org', d: 'demand', b: 'parliament', h: 'hr', s: 'stats', a: 'archive' };
       if (winHotkeys[keyLower]) {
         e.preventDefault();
         UI.openWindow(app, winHotkeys[keyLower]);
@@ -2440,12 +2461,8 @@
       if (resizeTimer) clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         if (!app.state) return;
-        if (UI.uiState.lastTileMode) {
-          UI.tileWindows(app, UI.uiState.lastTileMode);
-        } else {
-          UI.clampAllWindowsToStage();
-        }
-      }, 100);
+        if (GovSim.SeamlessMap) GovSim.SeamlessMap.scheduleRender();
+      }, 80);
     });
   }
 
@@ -2476,11 +2493,9 @@
       app.state = loaded;
       Sim.computeInterGovEffects(app.state);
       app.state.organizations.forEach((o) => Sim.recalculateOrg(app.state, o));
-      UI.renderChrome(app);
-      UI.openWindow(app, 'org');
-      UI.openWindow(app, 'demand');
-      UI.openWindow(app, 'stats');
-      UI.tileWindows(app, 'auto');
+      UI.closeDrawer(app);
+      UI.closeModal(app);
+      if (GovSim.SeamlessMap) GovSim.SeamlessMap.mount(app);
       UI.renderAll(app, false);
     } else {
       app.state = Sim.createNewGameState({
@@ -2489,11 +2504,8 @@
         namingStyle: 'functional',
         startYear: 2025
       });
-      UI.renderChrome(app);
-      UI.openWindow(app, 'org');
-      UI.openWindow(app, 'demand');
-      UI.openWindow(app, 'stats');
-      UI.tileWindows(app, 'auto');
+      UI.closeDrawer(app);
+      if (GovSim.SeamlessMap) GovSim.SeamlessMap.mount(app);
       UI.openWindow(app, 'newgame');
       UI.renderAll(app, false);
     }

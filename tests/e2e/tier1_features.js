@@ -409,17 +409,15 @@ function buildTier1Suite() {
       App.state = st;
       UI.renderChrome(App);
 
-      const chromeHtml = ((env.elMap['chrome-dock-launchers'] && env.elMap['chrome-dock-launchers'].innerHTML) || '') + (env.elMap['chrome-root'].innerHTML || '');
-      assertIncludes(chromeHtml, 'data-win-type="map"', 'Dock must contain map button (data-win-type="map")');
+      const navHtml = (env.elMap['slg-nav-rail'] && env.elMap['slg-nav-rail'].innerHTML) || '';
+      assertIncludes(navHtml, 'data-nav="map"', 'Left Nav Rail must contain map button (data-nav="map")');
 
       const win = UI.openWindow(App, 'map');
-      assert(Boolean(win), 'UI.openWindow(App, "map") must create map window');
-      assertIncludes(win.title, '行政地図', `Map window title expected to include 行政地図, got ${win.title}`);
-      assertEqual(win.w, 1040, 'Map window default width per Contract 3');
-      assertEqual(win.h, 680, 'Map window default height per Contract 3');
+      assert(Boolean(win), 'UI.openWindow(App, "map") must return map descriptor');
+      assertIncludes(win.title, '行政地図', `Map title expected to include 行政地図, got ${win.title}`);
 
       const mapHtml = UIPanes.renderMapWindowBody(st, org, UI.uiState) || '';
-      assertIncludes(mapHtml, '<svg class="geo-map-svg"', 'Map HTML must contain <svg class="geo-map-svg">');
+      assertIncludes(mapHtml, 'seamless-map-fallback', 'Map fallback HTML must render');
       for (const hook of [
         'data-action="map-set-scale"',
         'data-action="map-set-layer"',
@@ -749,26 +747,28 @@ function buildTier1Suite() {
     }
   });
 
-  suite.test('T1-P4', 'Version v1.5.0 consistency, index.html script load order & zero-dependency hygiene', async () => {
+  suite.test('T1-P4', 'Version v2.0.0 consistency, index.html script load order & zero-dependency hygiene', async () => {
     const env = await loadAppInVm();
     try {
       const { Sim } = env.GovSim;
       const st = Sim.createNewGameState({ selectedTier: 'municipality', difficulty: 'normal', randomizeStart: false });
-      assertEqual(st.version, '1.5.0', 'createNewGameState().version must be 1.5.0');
+      assertEqual(st.version, '2.0.0', 'createNewGameState().version must be 2.0.0');
 
       const indexHtml = fs.readFileSync(path.join(SIM_DIR, 'index.html'), 'utf8');
-      assertIncludes(indexHtml, 'v1.5.0', 'index.html <title> must include v1.5.0');
+      assertIncludes(indexHtml, 'v2.0.0', 'index.html <title> must include v2.0.0');
+      assertIncludes(indexHtml, 'id="slg-nav-rail"', 'index.html must include v2.0 Left Nav Rail');
+      assertIncludes(indexHtml, 'id="seamless-map-host"', 'index.html must include v2.0 Seamless Map Host');
       assertNotIncludes(indexHtml, 'v1.3.0', 'index.html must not contain stale v1.3.0');
 
       const uiSrc = fs.readFileSync(path.join(SIM_DIR, 'js/ui.js'), 'utf8');
-      assertIncludes(uiSrc, 'v1.5.0', 'ui.js brand-title must include v1.5.0');
+      assertIncludes(uiSrc, 'v2.0.0', 'ui.js brand-title must include v2.0.0');
       assertNotIncludes(uiSrc, '庁舎の系譜 v1.3.0', 'ui.js must not contain stale v1.3.0 brand-title');
 
       const cssSrc = fs.readFileSync(path.join(SIM_DIR, 'css/style.css'), 'utf8');
-      assertNotIncludes(cssSrc.slice(0, 300), 'v0.3.1', 'style.css header must not retain stale v0.3.1');
+      assertIncludes(cssSrc.slice(0, 300), 'v2.0.0', 'style.css header must include v2.0.0');
       assertIncludes(cssSrc, 'pre-line', 'style.css .floating-tooltip must support white-space: pre-line');
 
-      // Script load order per PROJECT.md Architecture
+      // Script load order
       const idxRecruit = env.scripts.indexOf('js/models-recruit.js');
       const idxMap = env.scripts.indexOf('js/models-map.js');
       const idxSim = env.scripts.indexOf('js/simulation.js');
@@ -780,13 +780,38 @@ function buildTier1Suite() {
       assert(idxUiMap > idxUi && idxUiMap < idxMain,
         `js/ui-map.js must load after ui.js and before main.js (indices: ${idxUi}, ${idxUiMap}, ${idxMain})`);
 
-      // Zero ES module / Canvas 2D runtime hygiene
+      // Zero ES module runtime hygiene (v2.0 PC .exe authorizes Canvas 2D for seamless LOD map)
       for (const s of env.scripts) {
         const code = fs.readFileSync(path.join(SIM_DIR, s), 'utf8');
         assert(!/^\s*(import|export)\s+/m.test(code), `${s} must not use ES module syntax`);
-        assert(!code.includes("getContext('2d')") && !code.includes('getContext("2d")'),
-          `${s} must not use Canvas 2D`);
       }
+      const uiMapCode = fs.readFileSync(path.join(SIM_DIR, 'js/ui-map.js'), 'utf8');
+      assertIncludes(uiMapCode, "getContext('2d')", 'v2.0 ui-map.js must use Canvas 2D for 60fps seamless LOD rendering');
+    } finally {
+      env.destroy();
+    }
+  });
+
+  suite.test('T1-P6', 'v2.0.0 Seamless 3-level nested world, foreign municipality comparison & save cache strip', async () => {
+    const env = await loadAppInVm();
+    try {
+      const { Sim, GeoMap, Juris, App } = env.GovSim;
+      const st = Sim.createNewGameState({ selectedTier: 'municipality', difficulty: 'normal', randomizeStart: false, mapSeed: 20260401 });
+      const w = GeoMap.ensureSeamlessWorld(st);
+      assert(Boolean(w) && w.prefectures.length >= 16 && w.municipalities.length >= 96 && w.districts.length >= 6,
+        `Seamless world must build 3 continuous nested levels (prefs=${w.prefectures.length}, munis=${w.municipalities.length}, dists=${w.districts.length})`);
+      const foreignMuni = w.municipalities.find((m) => !m.isPlayerPref);
+      assert(Boolean(foreignMuni), 'Foreign municipality outside player prefecture must exist');
+      const hit = GeoMap.hitTestSeamlessWorld(w, foreignMuni.worldCx, foreignMuni.worldCy, 'prefecture');
+      assertEqual(hit && hit.id, foreignMuni.id, 'hitTestSeamlessWorld must hit foreign municipality');
+      const muniOrg = Juris.getOrgByTier(st, 'municipality');
+      const cmp = GeoMap.buildComparisonMetrics(st, muniOrg, w, foreignMuni);
+      assert(Boolean(cmp && cmp.isForeign && cmp.popRatioPct > 0 && cmp.estAnnualBudget > 0),
+        'buildComparisonMetrics must compute foreign vs player municipality comparison');
+      App.state = st;
+      App.saveToStorage(true);
+      const raw = env.localStorage.getItem(STORAGE_KEY) || '';
+      assertNotIncludes(raw, '"_seamless"', 'Serialized save must strip _seamless runtime geometry cache');
     } finally {
       env.destroy();
     }
