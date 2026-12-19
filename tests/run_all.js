@@ -777,7 +777,7 @@ function loadApp() {
     const prefM = Juris.getOrgByTier(stM, 'prefecture');
     const minM = Juris.getOrgByTier(stM, 'ministry');
     check(
-      stM.version === '1.4.0' &&
+      stM.version === '1.5.0' &&
         stM.geoMap &&
         stM.geoMap.national.zones.length >= 16 &&
         stM.geoMap.prefecture.zones.length >= 8 &&
@@ -859,6 +859,93 @@ function loadApp() {
       Number.isFinite(prefM.spatialSummary.avgCoveragePct) && Number.isFinite(minM.spatialSummary.avgCoveragePct),
       `all tiers maintain finite spatial summaries (pref=${prefM.spatialSummary.avgCoveragePct}%, min=${minM.spatialSummary.avgCoveragePct}%)`
     );
+  }
+
+  console.log('\n=== 12. v1.5.0: External UI/UX Review Overhaul (Chrome IA, Organic Map, Guards, Hotkeys, Juice, ActionHandlers) ===');
+  {
+    const GeoMap = ctx.GovSim.GeoMap;
+    const st5 = Sim.createNewGameState({ selectedTier: 'municipality', difficulty: 'normal', randomizeStart: false, mapSeed: 150150 });
+    const muni5 = Juris.getOrgByTier(st5, 'municipality');
+
+    // 1. Organic shared-edge fractal subdivision + auto-fit bounds + trunk roads
+    const layer5 = GeoMap.getMapLayerForOrg(st5, muni5);
+    const boundsA = GeoMap.computeLayerBounds(layer5, st5.geoMap.seed);
+    const boundsB = GeoMap.computeLayerBounds(layer5, st5.geoMap.seed);
+    const roads5 = GeoMap.buildTrunkRoads(layer5);
+    const sampleRawVerts = layer5.zones[0].points.split(/\s+/).length;
+    const sampleOrgVerts = boundsA.organic.byZoneId[layer5.zones[0].id].split(/\s+/).length;
+    check(
+      JSON.stringify(boundsA.organic) === JSON.stringify(boundsB.organic) &&
+        sampleOrgVerts > sampleRawVerts &&
+        boundsA.vw < 800 &&
+        roads5.primary.length === layer5.zones.length - 1,
+      `organic fractal edges (${sampleRawVerts}->${sampleOrgVerts} verts), auto-fit viewBox (${boundsA.viewBox}) & spanning trunk roads (${roads5.primary.length})`
+    );
+
+    // 2. Chrome KPI labels & 5-group dock + 0-write diff caching preserved
+    const prevSt5 = App.state;
+    App.state = st5;
+    UI.renderChrome(App);
+    const kpiHtml5 = elMap['chrome-kpi-row'] ? elMap['chrome-kpi-row'].innerHTML : '';
+    const dockHtml5 = elMap['chrome-dock-launchers'] ? elMap['chrome-dock-launchers'].innerHTML : '';
+    check(
+      ['基金', '充足', '不満', '職員', '権限', '行革', '人件費'].every((lbl) => kpiHtml5.includes(`kpi-chip-label">${lbl}<`)),
+      'KPI bar displays short Japanese labels for all 7 core metrics'
+    );
+    check(
+      ['組織', '地域', '財政', '人事', '記録'].every((g) => dockHtml5.includes(`dock-group-label">${g}<`)),
+      'Dock organizes all 14 launchers into 5 labeled business domain groups'
+    );
+
+    // 3. Map SVG visual layers (drop shadow, colorblind hatch, roads, terrain, pan/zoom viewport)
+    const mapWin5 = UI.openWindow(App, 'map');
+    UI.renderSingleWindow(App, mapWin5, false);
+    const mapHtml5 = elMap[`body-${mapWin5.id}`].innerHTML || '';
+    check(
+      mapHtml5.includes('id="geo-land-shadow"') &&
+        mapHtml5.includes('id="geo-hatch-uncovered"') &&
+        mapHtml5.includes('class="map-roads"') &&
+        mapHtml5.includes('class="map-terrain"') &&
+        mapHtml5.includes('data-map-viewport="1"') &&
+        mapHtml5.includes('map-toolbar-sep'),
+      'Map SVG renders drop shadow, colorblind hatch pattern, roads, terrain, pan/zoom viewport & separated regenerate button'
+    );
+
+    // 4. Custom confirmDialog Promise API
+    const pCancel = UI.confirmDialog({ title: 'Test Cancel', message: 'msg', danger: true });
+    const modalOpened = UI.isConfirmDialogOpen();
+    UI.closeConfirmDialog(false);
+    const resCancel = await pCancel;
+    const pOk = UI.confirmDialog({ title: 'Test OK', message: 'msg' });
+    UI.closeConfirmDialog(true);
+    const resOk = await pOk;
+    check(
+      modalOpened && resCancel === false && resOk === true && !UI.isConfirmDialogOpen(),
+      'UI.confirmDialog resolves cleanly for both cancel (false) and confirm (true)'
+    );
+
+    // 5. ActionHandlers plugin registration & CSS Juice/a11y checks
+    const ah = ctx.GovSim.ActionHandlers || {};
+    const expectedMapHandlers = [
+      'map-set-scale', 'map-set-layer', 'map-zoom', 'map-regenerate',
+      'map-select-region', 'map-drill-down', 'map-create-regional-office', 'focus-unit-in-org'
+    ];
+    check(
+      expectedMapHandlers.every((k) => typeof ah[k] === 'function'),
+      `GovSim.ActionHandlers registers all ${expectedMapHandlers.length} map plugin handlers`
+    );
+
+    const cssFull = fs.readFileSync(path.join(SIM_DIR, 'css/style.css'), 'utf8');
+    check(
+      cssFull.includes(':focus-visible') &&
+        cssFull.includes('@keyframes toast-in') &&
+        cssFull.includes('@keyframes alert-pulse') &&
+        cssFull.includes('.confirm-dialog') &&
+        cssFull.includes('.dock-group'),
+      'style.css includes :focus-visible, toast/alert keyframes, confirm modal, and grouped dock styles'
+    );
+
+    App.state = prevSt5;
   }
 
   console.log(fails === 0 ? '\nALL REPOSITORY TESTS PASSED' : `\n${fails} FAILURE(S)`);

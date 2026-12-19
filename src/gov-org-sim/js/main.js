@@ -905,16 +905,109 @@
     });
   }
 
+  let suppressMapClickUntil = 0;
+
+  function bindMapPanAndZoom() {
+    let panDrag = null;
+
+    document.addEventListener(
+      'wheel',
+      (e) => {
+        const wrap = e.target && e.target.closest ? e.target.closest('.map-svg-wrap[data-map-viewport="1"]') : null;
+        if (!wrap || !app.state) return;
+        const svgEl = wrap.querySelector('.geo-map-svg');
+        if (!svgEl) return;
+        e.preventDefault();
+        const curZoom = Number(UI.uiState.mapZoom) || 1.0;
+        const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+        const nextZoom = Math.max(1.0, Math.min(3.0, Math.round(curZoom * factor * 100) / 100));
+        UI.uiState.mapZoom = nextZoom;
+        if (nextZoom <= 1.01) {
+          UI.uiState.mapPanX = 0;
+          UI.uiState.mapPanY = 0;
+        }
+        if (GovSim.UIPanes && GovSim.UIPanes.applyLiveMapViewBox) {
+          GovSim.UIPanes.applyLiveMapViewBox(svgEl, UI.uiState);
+        }
+      },
+      { passive: false }
+    );
+
+    document.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || !app.state) return;
+      const wrap = e.target && e.target.closest ? e.target.closest('.map-svg-wrap[data-map-viewport="1"]') : null;
+      if (!wrap) return;
+      const svgEl = wrap.querySelector('.geo-map-svg');
+      if (!svgEl) return;
+      const rect = svgEl.getBoundingClientRect();
+      const baseVw = Number(svgEl.getAttribute('data-base-vw')) || 800;
+      const baseVh = Number(svgEl.getAttribute('data-base-vh')) || 560;
+      const zoom = Math.max(1.0, Number(UI.uiState.mapZoom) || 1.0);
+      panDrag = {
+        wrap,
+        svgEl,
+        startX: e.clientX,
+        startY: e.clientY,
+        origPanX: Number(UI.uiState.mapPanX) || 0,
+        origPanY: Number(UI.uiState.mapPanY) || 0,
+        scaleX: (baseVw / zoom) / Math.max(1, rect.width),
+        scaleY: (baseVh / zoom) / Math.max(1, rect.height),
+        moved: false
+      };
+    });
+
+    document.addEventListener('mousemove', (e) => {
+      if (!panDrag) return;
+      const dx = e.clientX - panDrag.startX;
+      const dy = e.clientY - panDrag.startY;
+      if (!panDrag.moved && Math.hypot(dx, dy) < 5) return;
+      panDrag.moved = true;
+      panDrag.wrap.classList.add('is-panning');
+      UI.uiState.mapPanX = panDrag.origPanX - dx * panDrag.scaleX;
+      UI.uiState.mapPanY = panDrag.origPanY - dy * panDrag.scaleY;
+      if (GovSim.UIPanes && GovSim.UIPanes.applyLiveMapViewBox) {
+        GovSim.UIPanes.applyLiveMapViewBox(panDrag.svgEl, UI.uiState);
+      }
+    });
+
+    document.addEventListener('mouseup', () => {
+      if (!panDrag) return;
+      if (panDrag.moved) {
+        panDrag.wrap.classList.remove('is-panning');
+        suppressMapClickUntil = Date.now() + 180;
+      }
+      panDrag = null;
+    });
+  }
+
   function bindEvents() {
     bindWindowDragAndResize();
     bindTooltips();
     bindRightClickContextMenu();
     bindOrgEditorDragAndDrop();
+    bindMapPanAndZoom();
 
     document.addEventListener('click', (e) => {
+      if (e.target && e.target.closest) {
+        const okBtn = e.target.closest('[data-confirm-ok="1"]');
+        if (okBtn) {
+          UI.closeConfirmDialog(true);
+          return;
+        }
+        const cancelBtn = e.target.closest('button[data-confirm-cancel="1"]');
+        if (cancelBtn) {
+          UI.closeConfirmDialog(false);
+          return;
+        }
+        if (e.target.classList && e.target.classList.contains('confirm-backdrop')) {
+          UI.closeConfirmDialog(false);
+          return;
+        }
+      }
       const target = e.target.closest('[data-action]');
       if (!target) return;
       const action = target.getAttribute('data-action');
+      if (action === 'map-select-region' && Date.now() < suppressMapClickUntil) return;
       UI.closeContextMenu();
       const tipEl = document.getElementById('tooltip-root');
       if (tipEl) tipEl.style.display = 'none';
@@ -1039,25 +1132,52 @@
           randomizeStart: randChk ? Boolean(randChk.checked) : true,
           customOrgName: customInput ? customInput.value : ''
         };
-        app.setSpeed(0);
-        app.state = Sim.createNewGameState(config);
-        UI.uiState.selectedUnitId = null;
-        UI.uiState.collapsedUnits = {};
-        UI.closeWindow(app, 'win_newgame');
-        app.saveToStorage(true);
-        if (app.hasLocalDiskApi) app.saveToDiskSlot('autosave', true);
-        UI.openWindow(app, 'org');
-        UI.openWindow(app, 'demand');
-        UI.openWindow(app, 'stats');
-        UI.tileWindows(app, 'auto');
-        UI.renderAll(app, false);
-        const org = UI.getActiveOrg(app.state);
-        UI.showToast(`${org.name}（${org.staff.length.toLocaleString()}名）始動！`, '組織図の部署をクリックして実態を確認したり、右クリックから改編を行えます。', 'info');
+        const launchNewGame = () => {
+          app.setSpeed(0);
+          app.state = Sim.createNewGameState(config);
+          UI.uiState.selectedUnitId = null;
+          UI.uiState.collapsedUnits = {};
+          UI.uiState.mapScale = null;
+          UI.uiState.mapSelectedRegionId = null;
+          UI.uiState.mapZoom = 1.0;
+          UI.uiState.mapPanX = 0;
+          UI.uiState.mapPanY = 0;
+          UI.uiState._kpiPrev = {};
+          UI.closeWindow(app, 'win_newgame');
+          app.saveToStorage(true);
+          if (app.hasLocalDiskApi) app.saveToDiskSlot('autosave', true);
+          UI.openWindow(app, 'org');
+          UI.openWindow(app, 'demand');
+          UI.openWindow(app, 'stats');
+          UI.tileWindows(app, 'auto');
+          UI.renderAll(app, false);
+          const org = UI.getActiveOrg(app.state);
+          UI.showToast(`${org.name}（${org.staff.length.toLocaleString()}名）始動！`, '組織図の部署をクリックして実態を確認したり、右クリックから改編を行えます。', 'info');
+        };
+        if (app.state && app.state.totalDays > 0 && typeof UI.confirmDialog === 'function') {
+          UI.confirmDialog({
+            title: '🆕 新規ゲームを開始しますか？',
+            message: '現在進行中のデータ（クイック保存を含む）が新しいデータで上書きされます。よろしいですか？',
+            confirmText: '新規開始する',
+            danger: true
+          }).then((ok) => {
+            if (ok) launchNewGame();
+          });
+        } else {
+          launchNewGame();
+        }
         return;
       }
 
       if (!app.state) return;
       const org = UI.getActiveOrg(app.state);
+
+      // 機能別プラグインディスパッチ（ui-map.js 等で登録された ActionHandlers を優先実行）
+      const pluginHandler = GovSim.ActionHandlers && GovSim.ActionHandlers[action];
+      if (typeof pluginHandler === 'function') {
+        pluginHandler({ app, org, target, event: e });
+        return;
+      }
 
       switch (action) {
         case 'switch-org':
@@ -1067,6 +1187,9 @@
           UI.uiState.jurisTargetTier = null;
           UI.uiState.mapScale = null;
           UI.uiState.mapSelectedRegionId = null;
+          UI.uiState.mapZoom = 1.0;
+          UI.uiState.mapPanX = 0;
+          UI.uiState.mapPanY = 0;
           UI.renderAll(app, false);
           break;
         case 'set-speed':
@@ -1212,9 +1335,24 @@
           break;
         }
         case 'clear-reorg-plans': {
-          const res = Models.clearPendingReorgsAction(app.state, org);
-          UI.renderAll(app, false);
-          UI.showToast('改編案を全取消', `${res.count}件の改編案を取り消し、計 ${res.refunded}Pt を返還しました。`, 'info');
+          if (!org.pendingReorgs || org.pendingReorgs.length === 0) break;
+          const doClear = () => {
+            const res = Models.clearPendingReorgsAction(app.state, org);
+            UI.renderAll(app, false);
+            UI.showToast('改編案を全取消', `${res.count}件の改編案を取り消し、計 ${res.refunded}Pt を返還しました。`, 'info');
+          };
+          if (typeof UI.confirmDialog === 'function') {
+            UI.confirmDialog({
+              title: '🗑️ 改編案をすべて取り消しますか？',
+              message: `登録中の改編案 ${org.pendingReorgs.length}件をすべて取り消します（確保済みの行革Ptは全額返還されます）。`,
+              confirmText: 'すべて取り消す',
+              danger: true
+            }).then((ok) => {
+              if (ok) doClear();
+            });
+          } else {
+            doClear();
+          }
           break;
         }
         case 'exec-pending-reorgs': {
@@ -1595,140 +1733,7 @@
           break;
         }
 
-        // ====== v1.4 3階層行政地図・地域需要・地方機関配置アクション ======
-        case 'map-set-scale': {
-          const nextScale = target.getAttribute('data-scale');
-          if (nextScale === 'national' || nextScale === 'prefecture' || nextScale === 'municipality') {
-            UI.uiState.mapScale = nextScale;
-            UI.uiState.mapSelectedRegionId = null;
-            UI.uiState.mapZoom = 1.0;
-            UI.uiState.windows.forEach((w) => {
-              if (w.type === 'map') UI.renderSingleWindow(app, w, false);
-            });
-          }
-          break;
-        }
-        case 'map-set-layer': {
-          const nextLayer = target.getAttribute('data-layer');
-          if (nextLayer) {
-            UI.uiState.mapLayer = nextLayer;
-            UI.uiState.windows.forEach((w) => {
-              if (w.type === 'map') UI.renderSingleWindow(app, w, false);
-            });
-          }
-          break;
-        }
-        case 'map-zoom': {
-          const dir = target.getAttribute('data-dir');
-          const cur = Number(UI.uiState.mapZoom) || 1.0;
-          if (dir === 'in') UI.uiState.mapZoom = Math.min(2.6, Math.round((cur + 0.3) * 10) / 10);
-          else if (dir === 'out') UI.uiState.mapZoom = Math.max(1.0, Math.round((cur - 0.3) * 10) / 10);
-          else UI.uiState.mapZoom = 1.0;
-          UI.uiState.windows.forEach((w) => {
-            if (w.type === 'map') UI.renderSingleWindow(app, w, false);
-          });
-          break;
-        }
-        case 'map-regenerate': {
-          if (GovSim.GeoMap) {
-            const newSeed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
-            app.state.geoMap = null;
-            GovSim.GeoMap.ensureMapState(app.state, newSeed || 123456);
-            // 既存の地方機関のregionIdが新マップに存在しない場合は新マップの対応位置/最遠・本庁へ再バインド
-            app.state.organizations.forEach((o) => {
-              const layer = GovSim.GeoMap.getMapLayerForOrg(app.state, o);
-              if (!layer || !layer.zones || layer.zones.length === 0) return;
-              const hqZ = layer.zones.find((z) => z.isHq) || layer.zones[0];
-              const nonHq = layer.zones.filter((z) => !z.isHq);
-              let rrIdx = 0;
-              o.units.forEach((u) => {
-                if (!u.regionId) return;
-                if (!GovSim.GeoMap.getZoneById(layer, u.regionId)) {
-                  if (u.unitType === '所・支所・事務所' && /中央/.test(u.name)) {
-                    u.regionId = hqZ.id;
-                  } else if (nonHq.length > 0) {
-                    u.regionId = nonHq[rrIdx % nonHq.length].id;
-                    rrIdx++;
-                  } else {
-                    u.regionId = hqZ.id;
-                  }
-                }
-              });
-              Sim.recalculateOrg(app.state, o);
-            });
-            UI.uiState.mapSelectedRegionId = null;
-            UI.uiState.mapZoom = 1.0;
-            UI.renderAll(app, false);
-            UI.showToast('🗾 ランダム地図を再生成', `新しい国土・県域・市町村マップ（Seed: ${app.state.geoMap.seed}）を生成しました。`, 'info');
-          }
-          break;
-        }
-        case 'map-select-region': {
-          const rId = target.getAttribute('data-region-id');
-          if (rId) {
-            UI.uiState.mapSelectedRegionId = rId;
-            UI.uiState.windows.forEach((w) => {
-              if (w.type === 'map') UI.renderSingleWindow(app, w, false);
-            });
-          }
-          break;
-        }
-        case 'map-drill-down': {
-          const toScale = target.getAttribute('data-scale');
-          if (toScale === 'prefecture' || toScale === 'municipality') {
-            UI.uiState.mapScale = toScale;
-            UI.uiState.mapSelectedRegionId = null;
-            UI.uiState.mapZoom = 1.0;
-            UI.uiState.windows.forEach((w) => {
-              if (w.type === 'map') UI.renderSingleWindow(app, w, false);
-            });
-          }
-          break;
-        }
-        case 'map-create-regional-office': {
-          if (org.aiControlled) return UI.showToast('操作不可', 'AI委任中の機関には直接設置できません。', 'warn');
-          if (!GovSim.GeoMap) break;
-          const rId = target.getAttribute('data-region-id');
-          const layer = GovSim.GeoMap.getMapLayerForOrg(app.state, org);
-          const zone = layer && rId ? GovSim.GeoMap.getZoneById(layer, rId) : null;
-          if (!zone) return UI.showToast('地域未選択', '設置対象の地域が見つかりません。', 'warn');
-          const preset = GovSim.GeoMap.suggestRegionalOfficePreset(org, zone);
-          const res = Models.queueReorgPlanAction(app.state, org, 'create', {
-            parentId: preset.parentId || org.rootUnitId,
-            unitType: preset.unitType || '所・支所・事務所',
-            name: preset.name,
-            quota: preset.quota || 5,
-            domains: preset.domains || ['civil_reg', 'elder_welfare'],
-            regionId: zone.id,
-            isRegionalOffice: true,
-            memo: `行政地図より「${zone.name}」の現場カバー強化のため地方機関を設置`
-          });
-          if (!res.ok) return UI.showToast('地方機関の設置予約エラー', res.error, 'warn');
-          const nextInfo = Models.getNextReorgDateInfo(app.state.date, org);
-          UI.renderAll(app, false);
-          UI.showToast(
-            '🏢 地方機関の設置を予約しました',
-            `${res.plan.summary}（-${res.cost}Pt確保・${nextInfo.shortLabel}一斉発令／「改編案」から即時発令も可）`,
-            'info'
-          );
-          break;
-        }
-        case 'focus-unit-in-org': {
-          const uId = target.getAttribute('data-unit-id');
-          if (uId) {
-            UI.uiState.selectedUnitId = uId;
-            // 親階層が折りたたまれていたら展開
-            let cur = Models.getUnitById(org, uId);
-            while (cur && cur.parentId) {
-              UI.uiState.collapsedUnits[cur.parentId] = false;
-              cur = Models.getUnitById(org, cur.parentId);
-            }
-            UI.openWindow(app, 'org');
-            UI.renderAll(app, false);
-          }
-          break;
-        }
-
+        // （v1.5: map-* および focus-unit-in-org は ui-map.js の GovSim.ActionHandlers へ分離済み）
         case 'exec-edit-unit': {
           const uId = UI.uiState.selectedUnitId;
           const name = document.getElementById('reorg-edit-name').value;
@@ -2175,9 +2180,25 @@
         }
         case 'delete-custom-job': {
           if (!Models.deleteCustomJobTypeAction) break;
-          const res = Models.deleteCustomJobTypeAction(app.state, org, target.getAttribute('data-job-id'));
-          if (!res.ok) return UI.showToast('削除エラー', res.error, 'warn');
-          UI.renderAll(app, false);
+          const jobId = target.getAttribute('data-job-id');
+          const doDelete = () => {
+            const res = Models.deleteCustomJobTypeAction(app.state, org, jobId);
+            if (!res.ok) return UI.showToast('削除エラー', res.error, 'warn');
+            UI.renderAll(app, false);
+            UI.showToast('独自専門職を削除', '指定した独自専門職区分を削除しました。', 'info');
+          };
+          if (typeof UI.confirmDialog === 'function') {
+            UI.confirmDialog({
+              title: '🗑️ 独自専門職区分を削除しますか？',
+              message: 'この独自専門職区分を削除すると、今後の採用募集枠から外れます。よろしいですか？',
+              confirmText: '削除する',
+              danger: true
+            }).then((ok) => {
+              if (ok) doDelete();
+            });
+          } else {
+            doDelete();
+          }
           break;
         }
         default:
@@ -2190,6 +2211,13 @@
         e.preventDefault();
         const btn = document.querySelector('[data-action="editor-quick-create"]');
         if (btn) btn.click();
+      }
+      if ((e.key === 'Enter' || e.code === 'Space') && e.target && e.target.classList && e.target.classList.contains('map-zone-group')) {
+        e.preventDefault();
+        const rId = e.target.getAttribute('data-region-id');
+        if (rId && GovSim.ActionHandlers && GovSim.ActionHandlers['map-select-region']) {
+          GovSim.ActionHandlers['map-select-region']({ app, org: app.state && UI.getActiveOrg(app.state), target: e.target, event: e });
+        }
       }
     });
 
@@ -2266,7 +2294,7 @@
       }
     });
 
-    // 日本語IME変換中の再描画による未確定文字列破壊を防止（compositionガード＋デバウンス）
+    // 日本語IME変換中の再描画による未確定文字列破壊を防止（compositionガード＋デバウンス＋部分DOM更新）
     let imeComposing = false;
     let searchDebounceTimer = null;
 
@@ -2275,11 +2303,14 @@
       const pos = targetEl.selectionStart;
       if (targetEl.id === 'org-tree-search') {
         UI.uiState.orgTreeFilter = targetEl.value;
-        UI.uiState.windows.forEach((w) => {
-          if (w.type === 'org') UI.renderSingleWindow(app, w, false);
-        });
-        const el = document.getElementById('org-tree-search');
-        if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} }
+        // 検索バーを破棄せずツリー領域のみ部分DOM更新（カーソル・フォーカス完全維持）
+        if (!(UI.updateOrgTreeSearchOnly && UI.updateOrgTreeSearchOnly(app))) {
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'org') UI.renderSingleWindow(app, w, false);
+          });
+          const el = document.getElementById('org-tree-search');
+          if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} }
+        }
       } else if (targetEl.id === 'editor-search-input') {
         UI.uiState.editorSearch = targetEl.value;
         UI.uiState.windows.forEach((w) => {
@@ -2339,12 +2370,52 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.code === 'Escape') {
-        UI.closeContextMenu();
+        const ctxRoot = document.getElementById('context-menu-root');
+        if (ctxRoot && ctxRoot.innerHTML) {
+          UI.closeContextMenu();
+          return;
+        }
+        if (UI.isConfirmDialogOpen && UI.isConfirmDialogOpen()) {
+          UI.closeConfirmDialog(false);
+          return;
+        }
+        const activeTag = (document.activeElement && document.activeElement.tagName) || '';
+        if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') {
+          if (document.activeElement.blur) document.activeElement.blur();
+          return;
+        }
+        const focused = UI.uiState.windows.find((w) => w.id === UI.uiState.focusedWinId && !w.minimized);
+        if (focused) {
+          UI.closeWindow(app, focused.id);
+          UI.renderChrome(app);
+        }
         return;
       }
       if (!app.state || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (UI.isConfirmDialogOpen && UI.isConfirmDialogOpen()) return;
       const tag = (e.target && e.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      const keyLower = String(e.key || '').toLowerCase();
+      if (e.key === '/') {
+        const searchEl =
+          document.getElementById('org-tree-search') ||
+          document.getElementById('editor-search-input') ||
+          document.getElementById('juris-search-input') ||
+          document.getElementById('ledger-search-input');
+        if (searchEl) {
+          e.preventDefault();
+          searchEl.focus();
+          return;
+        }
+      }
+      const winHotkeys = { m: 'map', o: 'org', d: 'demand', b: 'parliament', h: 'hr', s: 'stats' };
+      if (winHotkeys[keyLower]) {
+        e.preventDefault();
+        UI.openWindow(app, winHotkeys[keyLower]);
+        UI.renderAll(app, false);
+        return;
+      }
 
       if (e.code === 'Space') {
         if (tag === 'BUTTON') return;

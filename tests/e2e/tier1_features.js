@@ -749,19 +749,19 @@ function buildTier1Suite() {
     }
   });
 
-  suite.test('T1-P4', 'Version v1.4.0 consistency, index.html script load order & zero-dependency hygiene', async () => {
+  suite.test('T1-P4', 'Version v1.5.0 consistency, index.html script load order & zero-dependency hygiene', async () => {
     const env = await loadAppInVm();
     try {
       const { Sim } = env.GovSim;
       const st = Sim.createNewGameState({ selectedTier: 'municipality', difficulty: 'normal', randomizeStart: false });
-      assertEqual(st.version, '1.4.0', 'createNewGameState().version must be 1.4.0');
+      assertEqual(st.version, '1.5.0', 'createNewGameState().version must be 1.5.0');
 
       const indexHtml = fs.readFileSync(path.join(SIM_DIR, 'index.html'), 'utf8');
-      assertIncludes(indexHtml, 'v1.4.0', 'index.html <title> must include v1.4.0');
+      assertIncludes(indexHtml, 'v1.5.0', 'index.html <title> must include v1.5.0');
       assertNotIncludes(indexHtml, 'v1.3.0', 'index.html must not contain stale v1.3.0');
 
       const uiSrc = fs.readFileSync(path.join(SIM_DIR, 'js/ui.js'), 'utf8');
-      assertIncludes(uiSrc, 'v1.4.0', 'ui.js brand-title must include v1.4.0');
+      assertIncludes(uiSrc, 'v1.5.0', 'ui.js brand-title must include v1.5.0');
       assertNotIncludes(uiSrc, '庁舎の系譜 v1.3.0', 'ui.js must not contain stale v1.3.0 brand-title');
 
       const cssSrc = fs.readFileSync(path.join(SIM_DIR, 'css/style.css'), 'utf8');

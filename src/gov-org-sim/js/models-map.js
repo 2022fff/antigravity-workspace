@@ -2633,7 +2633,230 @@
   }
 
   // =========================================================================
-  // Public Contract 2 Exports (13 symbols)
+  // Organic Shared-Edge Fractal Borders, Auto-Fit Bounds & Trunk Roads (v1.5)
+  // =========================================================================
+  function parseZonePoints(pointsStr) {
+    if (!pointsStr || typeof pointsStr !== 'string') return [];
+    const tokens = pointsStr.trim().split(/\s+/);
+    const pts = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const parts = tokens[i].split(',');
+      if (parts.length !== 2) continue;
+      const x = Number(parts[0]);
+      const y = Number(parts[1]);
+      if (Number.isFinite(x) && Number.isFinite(y)) pts.push([x, y]);
+    }
+    return pts;
+  }
+
+  function canonicalEdgeKey(p1, p2) {
+    const swapped = p1[0] > p2[0] || (p1[0] === p2[0] && p1[1] > p2[1]);
+    const a = swapped ? p2 : p1;
+    const b = swapped ? p1 : p2;
+    return `${Math.round(a[0])},${Math.round(a[1])}|${Math.round(b[0])},${Math.round(b[1])}`;
+  }
+
+  function jitterSharedEdge(p1, p2, seed, depth, roughness) {
+    const swapped = p1[0] > p2[0] || (p1[0] === p2[0] && p1[1] > p2[1]);
+    const a = swapped ? p2 : p1;
+    const b = swapped ? p1 : p2;
+    const edgeHash =
+      (Math.imul(Math.round(a[0] * 10), 73856093) ^
+        Math.imul(Math.round(a[1] * 10), 19349663) ^
+        Math.imul(Math.round(b[0] * 10), 83492791) ^
+        Math.imul(Math.round(b[1] * 10), 2971215073) ^
+        (seed || 1)) >>> 0;
+    const localRng = createPRNG(edgeHash || 1);
+
+    function subdivide(ptA, ptB, d, amp) {
+      if (d <= 0) return [ptA];
+      const dx = ptB[0] - ptA[0];
+      const dy = ptB[1] - ptA[1];
+      const len = Math.hypot(dx, dy);
+      if (len < 14) return [ptA];
+      const mx = (ptA[0] + ptB[0]) * 0.5;
+      const my = (ptA[1] + ptB[1]) * 0.5;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const maxShift = Math.min(13, len * amp);
+      const offset = (localRng() - 0.5) * 2 * maxShift;
+      const mid = [
+        clamp(Math.round((mx + nx * offset) * 10) / 10, 2, MAP_W - 2),
+        clamp(Math.round((my + ny * offset) * 10) / 10, 2, MAP_H - 2)
+      ];
+      return subdivide(ptA, mid, d - 1, amp * 0.56).concat(subdivide(mid, ptB, d - 1, amp * 0.56));
+    }
+
+    const pts = subdivide(a, b, depth, roughness).concat([b]);
+    return swapped ? pts.reverse() : pts;
+  }
+
+  function buildOrganicPolygons(layer, seed) {
+    const byZoneId = {};
+    const zones = (layer && Array.isArray(layer.zones)) ? layer.zones : [];
+    const parsedByZone = {};
+    const edgeCounts = {};
+
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      const pts = parseZonePoints(z.points);
+      parsedByZone[z.id] = pts;
+      for (let k = 0; k < pts.length; k++) {
+        const p1 = pts[k];
+        const p2 = pts[(k + 1) % pts.length];
+        const key = canonicalEdgeKey(p1, p2);
+        edgeCounts[key] = (edgeCounts[key] || 0) + 1;
+      }
+    }
+
+    let minX = MAP_W;
+    let minY = MAP_H;
+    let maxX = 0;
+    let maxY = 0;
+    const baseSeed = Number(seed) || 1337;
+
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      const pts = parsedByZone[z.id];
+      if (!pts || pts.length < 3) {
+        byZoneId[z.id] = z.points || '';
+        continue;
+      }
+      const out = [];
+      for (let k = 0; k < pts.length; k++) {
+        const p1 = pts[k];
+        const p2 = pts[(k + 1) % pts.length];
+        const key = canonicalEdgeKey(p1, p2);
+        const isCoast = (edgeCounts[key] || 1) === 1;
+        const seg = jitterSharedEdge(p1, p2, baseSeed, 2, isCoast ? 0.145 : 0.085);
+        // Append all except last point (next edge starts at p2)
+        for (let s = 0; s < seg.length - 1; s++) {
+          const pt = seg[s];
+          out.push(pt);
+          if (pt[0] < minX) minX = pt[0];
+          if (pt[1] < minY) minY = pt[1];
+          if (pt[0] > maxX) maxX = pt[0];
+          if (pt[1] > maxY) maxY = pt[1];
+        }
+      }
+      byZoneId[z.id] = out.map((v) => `${v[0]},${v[1]}`).join(' ');
+    }
+
+    if (minX >= maxX || minY >= maxY) {
+      minX = 0; minY = 0; maxX = MAP_W; maxY = MAP_H;
+    }
+
+    return {
+      byZoneId,
+      bounds: { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY }
+    };
+  }
+
+  function computeLayerBounds(layer, seed) {
+    const org = buildOrganicPolygons(layer, seed);
+    const b = org.bounds;
+    const padX = Math.max(26, b.width * 0.08);
+    const padY = Math.max(22, b.height * 0.09);
+    let vx = Math.max(0, b.minX - padX);
+    let vy = Math.max(0, b.minY - padY);
+    let vw = Math.min(MAP_W - vx, b.width + padX * 2);
+    let vh = Math.min(MAP_H - vy, b.height + padY * 2);
+
+    // Maintain natural 800:560 aspect ratio around land center
+    const targetAspect = MAP_W / MAP_H;
+    const curAspect = vw / Math.max(1, vh);
+    if (curAspect < targetAspect) {
+      const nextW = Math.min(MAP_W, vh * targetAspect);
+      vx = clamp(vx - (nextW - vw) * 0.5, 0, Math.max(0, MAP_W - nextW));
+      vw = nextW;
+    } else if (curAspect > targetAspect) {
+      const nextH = Math.min(MAP_H, vw / targetAspect);
+      vy = clamp(vy - (nextH - vh) * 0.5, 0, Math.max(0, MAP_H - nextH));
+      vh = nextH;
+    }
+
+    return {
+      vx: Math.round(vx),
+      vy: Math.round(vy),
+      vw: Math.max(120, Math.round(vw)),
+      vh: Math.max(84, Math.round(vh)),
+      viewBox: `${Math.round(vx)} ${Math.round(vy)} ${Math.max(120, Math.round(vw))} ${Math.max(84, Math.round(vh))}`,
+      organic: org
+    };
+  }
+
+  function buildTrunkRoads(layer) {
+    const zones = (layer && Array.isArray(layer.zones)) ? layer.zones : [];
+    const byId = {};
+    let hq = null;
+    for (let i = 0; i < zones.length; i++) {
+      byId[zones[i].id] = zones[i];
+      if (zones[i].isHq) hq = zones[i];
+    }
+    if (!hq && zones.length > 0) hq = zones[0];
+    if (!hq) return { primary: [], secondary: [] };
+
+    const visited = {};
+    visited[hq.id] = true;
+    const queue = [hq.id];
+    const primary = [];
+    const treeEdges = {};
+
+    while (queue.length > 0) {
+      const curId = queue.shift();
+      const cur = byId[curId];
+      if (!cur || !Array.isArray(cur.neighbors)) continue;
+      // Sort neighbors by population descending so main arteries serve populous corridors first
+      const nbs = cur.neighbors
+        .map((id) => byId[id])
+        .filter(Boolean)
+        .sort((a, b) => (b.population || 0) - (a.population || 0));
+      for (let i = 0; i < nbs.length; i++) {
+        const nb = nbs[i];
+        if (visited[nb.id]) continue;
+        visited[nb.id] = true;
+        queue.push(nb.id);
+        const ek = cur.id < nb.id ? `${cur.id}|${nb.id}` : `${nb.id}|${cur.id}`;
+        treeEdges[ek] = true;
+        const mx = (cur.cx + nb.cx) * 0.5;
+        const my = (cur.cy + nb.cy) * 0.5;
+        const dx = nb.cx - cur.cx;
+        const dy = nb.cy - cur.cy;
+        const bend = ((cur.cx + nb.cy) % 2 === 0 ? 1 : -1) * 0.09;
+        primary.push({
+          x1: cur.cx,
+          y1: cur.cy,
+          qx: Math.round(mx - dy * bend),
+          qy: Math.round(my + dx * bend),
+          x2: nb.cx,
+          y2: nb.cy
+        });
+      }
+    }
+
+    // Add a small number of secondary ring/corridor links between populous adjacent zones
+    const secondary = [];
+    const seenSec = {};
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      if (!Array.isArray(z.neighbors)) continue;
+      for (let k = 0; k < z.neighbors.length; k++) {
+        const nb = byId[z.neighbors[k]];
+        if (!nb) continue;
+        const ek = z.id < nb.id ? `${z.id}|${nb.id}` : `${nb.id}|${z.id}`;
+        if (treeEdges[ek] || seenSec[ek]) continue;
+        if (Math.hypot(z.cx - nb.cx, z.cy - nb.cy) < 170 && secondary.length < Math.ceil(zones.length * 0.45)) {
+          seenSec[ek] = true;
+          secondary.push({ x1: z.cx, y1: z.cy, x2: nb.cx, y2: nb.cy });
+        }
+      }
+    }
+
+    return { primary, secondary };
+  }
+
+  // =========================================================================
+  // Public Contract 2 Exports (13 core + v1.5 organic rendering helpers)
   // =========================================================================
   GovSim.GeoMap = {
     FIELD_SENSITIVITY,
@@ -2648,6 +2871,11 @@
     getRegionalOffices,
     computeZoneDemands,
     computeSpatialCoverage,
-    suggestRegionalOfficePreset
+    suggestRegionalOfficePreset,
+    jitterSharedEdge,
+    buildOrganicPolygons,
+    computeLayerBounds,
+    buildTrunkRoads
   };
 })();
+

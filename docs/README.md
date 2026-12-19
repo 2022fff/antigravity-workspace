@@ -2,8 +2,10 @@
 
 調査レポート、仕様書、設計メモなどの成果物をこのフォルダ配下に保存します。
 
-- `game-design.md` — 『庁舎の系譜』企画・基本設計書（v1.4.0）
-- `how-to-play.md` — 遊び方・操作ガイド（v1.4.0）
+- `game-design.md` — 『庁舎の系譜』企画・基本設計書（v1.5.0）
+- `how-to-play.md` — 遊び方・操作ガイド（v1.5.0）
+- `design-v1.5-ui-ux-map-polish.md` — v1.5.0 外部UI/UXレビュー全7項目対応（クローム整理・有機的地図＆パン/ズーム・確認モーダル・Juice・ActionHandlers分割）設計仕様書
+- `review-v1.4-ui-ux.md` — 外部UI/UX・実装コードレビュー（v1.4.0対象）
 - `design-v1.4-map-regional-fiscal.md` — v1.4.0 会計年度任用職員の月次人件費適正化・3階層ランダム地図・地方機関カバレッジ連動 設計仕様書
 - `design-v0.8-enterprise-fiscal-protocol.md` — v0.8 地方公営企業・実名1号/2号会計年度任用・建制順 設計書
 - `design-v0.7-fiscal-proposals-random.md` — v0.7 会計年度任用・現状提案・分割移管・133細目 設計書

@@ -3,11 +3,24 @@
 最終更新日: 2026-12-17
 
 ## 現在のステータス
-- **役所組織運営ゲーム『庁舎の系譜』v1.4.0** を実装・公開（`v1.3.0` に加え、会計年度任用職員の月次人件費適正化・3階層ランダム自動生成地図〔国土全図・県域図・市町村域図〕・地図連動の地方機関カバレッジと必要性創出の3本柱を反映）。
-- 単体地図テスト `tests/unit_map.js`（89項目）、常設回帰テスト `tests/run_all.js`（全11セクション・98項目）、および4階層E2Eテスト `tests/e2e/run_e2e.js`（Node VM + Playwright Headless Chromium）を検証し、`origin/main` へプッシュ済み。
-- ※ `src/launcher/Program.cs` にセキュリティ＆安定化修正（パストラバーサル厳密化・20MB制限・アトミック保存・65秒ハートビート）を反映済みのため、Windows実機で **`src/launcher/build-exe.bat`** を1回実行すると `src/gov-org-sim/庁舎の系譜.exe` にも最新版ランチャーが反映されます（Web本体は既存 `.exe` からも即座に `v1.4.0` で動作します）。
+- **役所組織運営ゲーム『庁舎の系譜』v1.5.0** を実装・公開（`v1.4.0` に加え、外部UI/UXレビュー `docs/review-v1.4-ui-ux.md` の全7項目を反映：上部クローム3段整理＆KPI短ラベル＆5分類ドック、有機的フラクタル地図境界＆幹線道路＆斜線ハッチング＆オートフィット＆60fpsパン/ホイールズーム、破壊的操作の確認モーダル、`Esc`階層キャンセル＆`M/O/D/B/H/S//`ホットキー＆`:focus-visible`、操作Juiceアニメ、`GovSim.ActionHandlers` プラグイン分割＆組織図検索の部分DOM更新）。
+- 単体地図テスト `tests/unit_map.js`（89項目）、常設回帰テスト `tests/run_all.js`（全12セクション・105項目）、および4階層E2Eテスト `tests/e2e/run_e2e.js`（56項目・Node VM + Playwright Headless Chromium）をすべて検証し、`origin/main` へプッシュ済み。
+- ※ `src/launcher/Program.cs` にセキュリティ＆安定化修正（パストラバーサル厳密化・20MB制限・アトミック保存・65秒ハートビート）を反映済みのため、Windows実機で **`src/launcher/build-exe.bat`** を1回実行すると `src/gov-org-sim/庁舎の系譜.exe` にも最新版ランチャーが反映されます（Web本体は既存 `.exe` からも即座に `v1.5.0` で動作します）。
 
 ## 完了したこと（関連ファイルパス付き）
+- **v1.5.0 改善（外部UI/UXレビュー `docs/review-v1.4-ui-ux.md` 全7項目への対応）**:
+  - `src/gov-org-sim/js/ui.js`・`src/gov-org-sim/css/style.css`・`src/gov-org-sim/index.html`
+    - 上部クロームを3段圧縮レイアウト（`.org-kpi-bar` 統合）へ整理し、全7KPIに短い日本語ラベル（`基金`/`充足`/`不満`/`職員`/`権限`/`行革`/`人件費`）と変化フラッシュ（`.kpi-flash-up`/`.kpi-flash-down`）・異常強調（`.kpi-alert`）を追加
+    - 14個のドックボタンを5業務ドメイン（`組織`/`地域`/`財政`/`人事`/`記録`）へグルーピング（`.dock-group`）
+    - 非同期Promise型のカスタム確認モーダル `UI.confirmDialog`（`#confirm-modal-root`）と組織図検索の部分DOM更新 `UI.updateOrgTreeSearchOnly` を実装
+    - `@keyframes toast-in` / `@keyframes alert-pulse` / `:active` 押下感 / `:focus-visible` 統一フォーカスリング / 長文 `ellipsis` 省略を整備
+  - `src/gov-org-sim/js/models-map.js`・`src/gov-org-sim/js/ui-map.js`
+    - 共有エッジ単位の決定論的フラクタル細分化（`GeoMap.jitterSharedEdge` / `buildOrganicPolygons`）・オートフィット `viewBox`（`computeLayerBounds`）・本庁起点の幹線道路網（`buildTrunkRoads`）を実装（セーブJSON肥大化0バイト）
+    - SVG `<filter id="geo-land-shadow">`・浅瀬リング・山岳アイコン・県域図の周辺県シルエット・未カバー地域の斜線ハッチング（`<pattern id="geo-hatch-uncovered">` 色覚多様性対応）・`🎲 地形再生成` の物理分離と確認モーダル保護を実装
+    - 地図関連8アクションを `GovSim.ActionHandlers` プラグインとして `ui-map.js` 側へ分離
+  - `src/gov-org-sim/js/main.js`・`src/gov-org-sim/js/simulation.js`
+    - 60fps ドラッグパン＆マウスホイールズーム（`bindMapPanAndZoom` / `applyLiveMapViewBox`）、`GovSim.ActionHandlers` ディスパッチ、破壊的操作確認ガード（地図再生成・進行中データ上書き新規開始・改編案全取消・独自職種削除）、`Escape` 優先チェーン、ウィンドウホットキー（`M/O/D/B/H/S//`）を実装
+  - `docs/review-v1.4-ui-ux.md`（保存）・`docs/design-v1.5-ui-ux-map-polish.md`（新規）・`docs/game-design.md`・`docs/how-to-play.md`・`docs/README.md`・`README.md`・`tests/run_all.js`（Section 12追加）を更新
 - **v1.4.0 改善（ユーザー要望3件への対応）**:
   - `src/gov-org-sim/js/models-fiscal.js`・`src/gov-org-sim/js/simulation.js`・`src/gov-org-sim/js/ui.js`・`src/gov-org-sim/js/ui-demand.js`・`src/gov-org-sim/js/charts.js`・`src/gov-org-sim/js/main.js`
     - 会計年度任用職員の月次人件費をマクロ係数依存から現実の自治体水準へ刷新（**第1号パート 16万円/月・出力60%・法定福利10%** ／ **第2号フルタイム 24万円/月・出力85%・法定福利14%**、給与水準連動・下限8万円/月、全4階層共通）。UI・予算グラフ・ツールチップから旧48%/72%/65%/90%表記を一掃

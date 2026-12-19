@@ -1897,7 +1897,7 @@
     const era = Data.getEraForYear(startYear);
 
     const state = {
-      version: '1.4.0',
+      version: '1.5.0',
       difficulty: Juris && Juris.DIFFICULTY_MAP[config.difficulty] ? config.difficulty : 'normal',
       seq: 100,
       startYear,

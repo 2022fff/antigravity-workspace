@@ -32,9 +32,9 @@ def build_scenarios(session: BrowserSession, repo_root: str, five_year_save_path
         with session.open_page(viewport=(1440, 900), dismiss_newgame=False) as h:
             p = h.page
             title = p.title()
-            assert "v1.4.0" in title, f"document.title must include v1.4.0, got {title!r}"
+            assert "v1.5.0" in title, f"document.title must include v1.5.0, got {title!r}"
             brand = p.locator("#chrome-root .brand-title").first.text_content() or ""
-            assert "v1.4.0" in brand, f".brand-title must include v1.4.0, got {brand!r}"
+            assert "v1.5.0" in brand, f".brand-title must include v1.5.0, got {brand!r}"
 
             require_locator(p, "#dom-win_newgame", "New Game window must appear on clean startup")
 
@@ -53,14 +53,29 @@ def build_scenarios(session: BrowserSession, repo_root: str, five_year_save_path
             for w in ("org", "demand", "stats"):
                 require_locator(p, f"#dom-win_{w}", f"Workspace window #dom-win_{w} must open after game start")
 
+            # Verify v1.5.0 KPI labels & 5 dock groups
+            kpi_labels = p.evaluate(
+                "() => Array.from(document.querySelectorAll('#chrome-kpi-row .kpi-chip-label')).map(e => e.textContent.trim())"
+            )
+            for lbl in ("基金", "充足", "不満", "職員", "権限", "行革", "人件費"):
+                assert lbl in kpi_labels, f"Missing KPI label {lbl!r} in {kpi_labels}"
+            dock_groups = p.locator("#chrome-dock-launchers .dock-group").count()
+            assert dock_groups == 5, f"Expected 5 grouped dock sections, got {dock_groups}"
+
             require_locator(
                 p,
                 '#chrome-dock-launchers [data-action="open-win"][data-win-type="map"]',
                 "Dock must expose map launcher button (data-win-type='map')",
             )
+
+            # Verify keyboard hotkey 'm' opens Map and 'Escape' closes focused Map window
+            p.keyboard.press("m")
+            require_locator(p, "#dom-win_map", "Hotkey 'm' must open #dom-win_map")
+            p.keyboard.press("Escape")
+            p.wait_for_function("() => !document.getElementById('dom-win_map')")
             h.assert_no_errors("T4-S1 desktop 1440x900")
 
-        # 2. WQHD 2560x1440 responsive scaling + 3col tiling + map window layout
+        # 2. WQHD 2560x1440 responsive scaling + 3col tiling + map window layout + wheel zoom
         with session.open_page(
             viewport=(2560, 1440),
             dismiss_newgame=True,
@@ -88,6 +103,13 @@ def build_scenarios(session: BrowserSession, repo_root: str, five_year_save_path
             svg = require_locator(p, "#body-win_map svg.geo-map-svg", "Map SVG canvas missing in #body-win_map")
             box = svg.first.bounding_box()
             assert box and box["width"] > 200 and box["height"] > 150, f"Invalid map SVG boundingBox: {box}"
+
+            # Verify mouse wheel zoom directly updates SVG viewBox without full DOM rebuild
+            vb_before = svg.first.get_attribute("viewBox")
+            p.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            p.mouse.wheel(0, -180)
+            vb_after = svg.first.get_attribute("viewBox")
+            assert vb_after != vb_before, f"Wheel zoom must update map SVG viewBox ({vb_before} -> {vb_after})"
 
             overflow = p.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
             assert overflow <= 2, f"Unexpected horizontal overflow on WQHD: scrollWidth-innerWidth={overflow}px"
@@ -182,19 +204,26 @@ def build_scenarios(session: BrowserSession, repo_root: str, five_year_save_path
             z_reset = get_svg_zoom_state()
             assert z_reset == z0, f"Zoom-reset did not restore initial state: init={z0}, reset={z_reset}"
 
-            # 5. Map regenerate changes seed & polygons
+            # 5. Map regenerate opens confirmation modal (cancel preserves seed; OK regenerates seed & polygons)
             seed_before = p.evaluate("() => window.GovSim.App.state.geoMap && window.GovSim.App.state.geoMap.seed")
             pts_before = p.evaluate(
-                """() => Array.from(document.querySelectorAll('#body-win_map svg.geo-map-svg polygon'))
+                """() => Array.from(document.querySelectorAll('#body-win_map svg.geo-map-svg polygon.map-zone-poly'))
                     .map(el => el.getAttribute('points')).join('|')"""
             )
             require_locator(p, '#body-win_map [data-action="map-regenerate"]', "Map regenerate button missing").first.click()
+            require_locator(p, '#confirm-modal-root .confirm-dialog', "Confirm dialog must appear on map-regenerate")
+            p.locator('#confirm-modal-root button[data-confirm-cancel="1"]').first.click()
+            seed_after_cancel = p.evaluate("() => window.GovSim.App.state.geoMap && window.GovSim.App.state.geoMap.seed")
+            assert seed_after_cancel == seed_before, "Cancelling map-regenerate confirm modal must preserve map seed"
+
+            p.locator('#body-win_map [data-action="map-regenerate"]').first.click()
+            require_locator(p, '#confirm-modal-root [data-confirm-ok="1"]', "Confirm OK button missing").first.click()
             p.wait_for_function(
                 "(prev) => window.GovSim.App.state.geoMap && window.GovSim.App.state.geoMap.seed !== prev",
                 arg=seed_before,
             )
             pts_after = p.evaluate(
-                """() => Array.from(document.querySelectorAll('#body-win_map svg.geo-map-svg polygon'))
+                """() => Array.from(document.querySelectorAll('#body-win_map svg.geo-map-svg polygon.map-zone-poly'))
                     .map(el => el.getAttribute('points')).join('|')"""
             )
             assert pts_after != pts_before, "Map regenerate must redraw SVG polygon coordinates"

@@ -84,7 +84,10 @@
     mapLayer: 'demand',
     mapDomainFilter: 'all',
     mapSelectedRegionId: null,
-    mapZoom: 1.0
+    mapZoom: 1.0,
+    mapPanX: 0,
+    mapPanY: 0,
+    _kpiPrev: {}
   };
 
   function getActiveOrg(state) {
@@ -152,6 +155,55 @@
       menuEl.style.left = `${left}px`;
       menuEl.style.top = `${top}px`;
     }
+  }
+
+  // ====== カスタム確認モーダル（破壊的操作の誤クリック防止） ======
+  let activeConfirmResolver = null;
+
+  function isConfirmDialogOpen() {
+    const root = document.getElementById('confirm-modal-root');
+    return Boolean(activeConfirmResolver && root && root.innerHTML);
+  }
+
+  function closeConfirmDialog(result) {
+    const root = document.getElementById('confirm-modal-root');
+    if (root) root.innerHTML = '';
+    const resolver = activeConfirmResolver;
+    activeConfirmResolver = null;
+    if (typeof resolver === 'function') resolver(Boolean(result));
+  }
+
+  function confirmDialog(opts) {
+    opts = opts || {};
+    if (activeConfirmResolver) closeConfirmDialog(false);
+    const root = document.getElementById('confirm-modal-root');
+    if (!root) return Promise.resolve(true);
+
+    const title = opts.title || '操作の確認';
+    const message = opts.message || 'この操作を実行してもよろしいですか？';
+    const confirmText = opts.confirmText || '実行する';
+    const cancelText = opts.cancelText || 'キャンセル';
+    const danger = Boolean(opts.danger);
+
+    return new Promise((resolve) => {
+      activeConfirmResolver = resolve;
+      root.innerHTML = `
+        <div class="confirm-backdrop" data-confirm-cancel="1">
+          <div class="confirm-dialog" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+            <div class="confirm-title">${esc(title)}</div>
+            <div class="confirm-message">${esc(message).replace(/\n/g, '<br>')}</div>
+            <div class="confirm-actions">
+              <button type="button" class="btn" data-confirm-cancel="1">${esc(cancelText)}</button>
+              <button type="button" class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-confirm-ok="1">${esc(confirmText)}</button>
+            </div>
+          </div>
+        </div>
+      `;
+      const okBtn = root.querySelector('[data-confirm-ok="1"]');
+      if (okBtn && typeof okBtn.focus === 'function') {
+        try { okBtn.focus(); } catch (_) {}
+      }
+    });
   }
 
   // ====== マルチウィンドウ管理 ======
@@ -586,7 +638,7 @@
     chromeEl.innerHTML = `
       <header class="top-header">
         <div class="brand-area">
-          <span class="brand-title">🏛️ 庁舎の系譜 v1.4.0</span>
+          <span class="brand-title">🏛️ 庁舎の系譜 v1.5.0</span>
           <span class="era-badge" id="chrome-era-badge"></span>
           <button class="speed-btn paused-active" id="chrome-ev-btn" data-action="open-win" data-win-type="demand" style="display:none;"></button>
         </div>
@@ -600,35 +652,36 @@
           <button type="button" class="speed-btn" id="chrome-step-once" data-action="step-once">＋1日</button>
         </div>
 
-        <div style="display:flex; align-items:center; gap:0.45rem; flex-shrink:0;">
+        <div style="display:flex; align-items:center; gap:0.4rem; flex-shrink:0;">
           <div class="ui-scale-controls" data-tip="文字・UIの表示倍率を調整します（27型WQHDなど高解像度画面で自動最適化された基準からさらに微調整できます）">
             <button type="button" class="sys-btn" data-action="adj-ui-scale" data-delta="-0.1" title="文字を小さく">A-</button>
             <button type="button" class="sys-btn ui-scale-label" id="chrome-scale-label" data-action="reset-ui-scale" title="標準倍率(100%)へ戻す">100%</button>
             <button type="button" class="sys-btn" data-action="adj-ui-scale" data-delta="0.1" title="文字を大きく">A+</button>
           </div>
-          <label style="font-size:0.82rem; display:flex; align-items:center; gap:0.25rem; cursor:pointer; color:#cbd5e1; white-space:nowrap;">
+          <label style="font-size:0.8rem; display:flex; align-items:center; gap:0.22rem; cursor:pointer; color:#cbd5e1; white-space:nowrap;">
             <input type="checkbox" id="chrome-pause-event-chk" data-action="toggle-pause-event">有事停止
           </label>
           <button type="button" class="sys-btn" id="chrome-hints-btn" data-action="toggle-hints" title="画面内の説明文の表示/非表示を切替">💬 解説</button>
-          <button type="button" class="sys-btn" data-action="open-win" data-win-type="help" title="操作・ルール早見表">❓</button>
+          <button type="button" class="sys-btn" data-action="open-win" data-win-type="help" title="操作・ルール早見表・ショートカット">❓</button>
           <button type="button" class="sys-btn" data-action="open-win" data-win-type="saveload">💾 保存</button>
           <button type="button" class="sys-btn" data-action="open-win" data-win-type="newgame">🆕 新規</button>
         </div>
       </header>
 
-      <div class="org-switcher-row">
-        <div class="org-tabs" id="chrome-org-tabs"></div>
-        <button type="button" class="sys-btn" id="chrome-ai-toggle" data-action="toggle-org-ai"></button>
+      <div class="org-kpi-bar">
+        <div class="org-switcher-compact">
+          <div class="org-tabs" id="chrome-org-tabs"></div>
+          <button type="button" class="sys-btn" id="chrome-ai-toggle" data-action="toggle-org-ai"></button>
+        </div>
+        <div class="kpi-status-row" id="chrome-kpi-row"></div>
       </div>
-
-      <div class="kpi-status-row" id="chrome-kpi-row"></div>
 
       <div class="window-dock">
         <div class="dock-launchers" id="chrome-dock-launchers"></div>
-        <div style="display:flex; gap:0.3rem; flex-shrink:0;" id="chrome-tile-btns">
-          <button type="button" class="btn btn-sm" id="chrome-tile-2col" data-action="tile-wins" data-mode="2col">📐 左右2分割</button>
+        <div style="display:flex; gap:0.28rem; flex-shrink:0;" id="chrome-tile-btns">
+          <button type="button" class="btn btn-sm" id="chrome-tile-2col" data-action="tile-wins" data-mode="2col">📐 2分割</button>
           <button type="button" class="btn btn-sm" id="chrome-tile-3col" data-action="tile-wins" data-mode="3col" title="27型WQHDなど広画面におすすめの横3列フル高さ整列">📐 ワイド3列</button>
-          <button type="button" class="btn btn-sm" id="chrome-tile-3pane" data-action="tile-wins" data-mode="3pane">📐 3画面整列</button>
+          <button type="button" class="btn btn-sm" id="chrome-tile-3pane" data-action="tile-wins" data-mode="3pane">📐 3画面</button>
         </div>
       </div>
       <div class="onboarding-strip" id="chrome-onboarding-bar" style="display:none;"></div>
@@ -727,7 +780,7 @@
       if (aiToggleEl.textContent !== nextAiTxt) aiToggleEl.textContent = nextAiTxt;
     }
 
-    // 3段目：アイコン＋数値のゲーム風KPIチップ（差分比較で不要な再生成を抑制）
+    // 2段目右：ラベル付きゲーム風KPIチップ（差分比較で不要な再生成を抑制＋変化時フラッシュ演出）
     const kpiEl = document.getElementById('chrome-kpi-row');
     if (kpiEl) {
       const reorgTip = `${tips.kpi_reorg_pts} 現在: ${org.reorgPoints}/${org.reorgPointsCap}Pt（毎月1日 +${gainInfo.total}Pt回復：基本${gainInfo.base || 5}＋世論${gainInfo.trustBonus || 0}＋総務${gainInfo.adminBonus || 0}${gainInfo.fiscalMod ? `＋財政${gainInfo.fiscalMod}` : ''}）`;
@@ -741,48 +794,69 @@
       const parl = Parliament ? Parliament.ensureParliamentState(state, org) : null;
       const parlAlert = Parliament ? Parliament.needsBudgetApprovalSoon(state, org) : false;
 
+      const prevKpi = uiState._kpiPrev[org.id] || null;
+      const dissatRounded = Math.round(org.dissatisfaction * 10) / 10;
+      const fundRounded = Math.round(org.finance.fund || 0);
+      const fulfillFlash = prevKpi && prevKpi.avgFulfill !== avgFulfill ? (avgFulfill > prevKpi.avgFulfill ? 'kpi-flash-up' : 'kpi-flash-down') : '';
+      const dissatFlash = prevKpi && prevKpi.dissat !== dissatRounded ? (dissatRounded < prevKpi.dissat ? 'kpi-flash-up' : 'kpi-flash-down') : '';
+      const fundFlash = prevKpi && prevKpi.fund !== fundRounded ? (fundRounded > prevKpi.fund ? 'kpi-flash-up' : 'kpi-flash-down') : '';
+      const ptFlash = prevKpi && prevKpi.reorgPoints !== org.reorgPoints ? (org.reorgPoints > prevKpi.reorgPoints ? 'kpi-flash-up' : 'kpi-flash-down') : '';
+      uiState._kpiPrev[org.id] = {
+        avgFulfill,
+        dissat: dissatRounded,
+        fund: fundRounded,
+        reorgPoints: org.reorgPoints
+      };
+
       const kpiHtml = `
+        <div class="kpi-chip kpi-primary ${fundFlash}" data-tip="${esc(tips.kpi_budget)} 年間予算規模: ${esc(Data.formatMoney(annualScale))}">
+          <span class="kpi-chip-icon">💰</span>
+          <span class="kpi-chip-label">基金</span>
+          <strong>${esc(Data.formatMoney(org.finance.fund))}</strong>
+          <span class="${bal >= 0 ? 'val-good' : 'val-bad'}">${bal >= 0 ? '▲' : '▼'}${esc(Data.formatMoney(Math.abs(bal)))}</span>
+        </div>
+        <div class="kpi-chip ${avgFulfill < 80 ? 'kpi-alert' : ''} ${fulfillFlash}" data-tip="${esc(tips.kpi_fulfillment)}">
+          <span class="kpi-chip-icon">📊</span>
+          <span class="kpi-chip-label">充足</span>
+          <strong class="${avgFulfill >= 95 ? 'val-good' : avgFulfill >= 80 ? 'val-warn' : 'val-bad'}">${avgFulfill}%</strong>
+          ${shortageDomains > 0 ? `<span class="val-bad">不足${shortageDomains}</span>` : ''}
+        </div>
+        <div class="kpi-chip ${org.dissatisfaction >= 48 ? 'kpi-alert' : ''} ${dissatFlash}" data-tip="${esc(tips.kpi_dissat)}">
+          <span class="kpi-chip-icon">😠</span>
+          <span class="kpi-chip-label">不満</span>
+          <strong class="${org.dissatisfaction < 22 ? 'val-good' : org.dissatisfaction < 48 ? 'val-warn' : 'val-bad'}">${org.dissatisfaction.toFixed(1)}%</strong>
+        </div>
         <div class="kpi-chip" data-tip="${esc(tips.kpi_headcount)}${(org.fiscalStaff && org.fiscalStaff.length > 0) ? ` ／ 定員外の会計年度任用職員 ${org.fiscalStaff.length}名稼働中` : ''}">
           <span class="kpi-chip-icon">👥</span>
+          <span class="kpi-chip-label">職員</span>
           <strong>${org.staff.length.toLocaleString()}/${rootAgg.quota.toLocaleString()}</strong>
           ${(org.fiscalStaff && org.fiscalStaff.length > 0) ? `<span style="color:#38bdf8; font-weight:700;">+臨${org.fiscalStaff.length}</span>` : ''}
           ${org.idleStaffCount > 0 ? `<span class="val-warn">待${org.idleStaffCount}</span>` : ''}
         </div>
-        <div class="kpi-chip" data-tip="${esc(tips.kpi_fulfillment)}">
-          <span class="kpi-chip-icon">📊</span>
-          <strong class="${avgFulfill >= 95 ? 'val-good' : avgFulfill >= 80 ? 'val-warn' : 'val-bad'}">${avgFulfill}%</strong>
-          ${shortageDomains > 0 ? `<span class="val-bad">不足${shortageDomains}</span>` : ''}
-        </div>
-        <div class="kpi-chip" data-tip="${esc(tips.kpi_dissat)}">
-          <span class="kpi-chip-icon">😠</span>
-          <strong class="${org.dissatisfaction < 22 ? 'val-good' : org.dissatisfaction < 48 ? 'val-warn' : 'val-bad'}">${org.dissatisfaction.toFixed(1)}%</strong>
-        </div>
         <div class="kpi-chip power-chip" data-tip="${esc(powerTip)}" style="cursor:pointer;" data-action="open-win" data-win-type="juris">
           <span class="kpi-chip-icon">👑</span>
+          <span class="kpi-chip-label">権限</span>
           <strong style="color:#e9d5ff;">${curPower}</strong>
           ${powerDiff !== 0 ? `<span class="${powerDiff > 0 ? 'val-good' : 'val-warn'}">(${powerDiff > 0 ? '+' : ''}${powerDiff})</span>` : ''}
         </div>
-        <div class="kpi-chip" data-tip="${esc(reorgTip)}">
+        <div class="kpi-chip ${ptFlash}" data-tip="${esc(reorgTip)}">
           <span class="kpi-chip-icon">⚡</span>
+          <span class="kpi-chip-label">行革</span>
           <strong class="${org.reorgPoints >= 20 ? 'val-good' : org.reorgPoints >= 10 ? 'val-warn' : 'val-bad'}">${org.reorgPoints}/${org.reorgPointsCap}</strong>
           <span class="kpi-chip-sub">+${gainInfo.total}</span>
           <button type="button" class="kpi-action-pill" data-action="open-win" data-win-type="reorg" title="次期定期機構改革案を確認・発令">
             📋 ${pendingCount}件(${esc(nextReorg.shortLabel)})
           </button>
         </div>
-        <div class="kpi-chip" data-tip="${esc(tips.kpi_budget)} 年間予算規模: ${esc(Data.formatMoney(annualScale))}">
-          <span class="kpi-chip-icon">💰</span>
-          <strong>${esc(Data.formatMoney(org.finance.fund))}</strong>
-          <span class="${bal >= 0 ? 'val-good' : 'val-bad'}">(${bal >= 0 ? '+' : ''}${esc(Data.formatMoney(bal))})</span>
-        </div>
         <div class="kpi-chip" data-tip="${esc(tips.personnel_ratio)}">
           <span class="kpi-chip-icon">💼</span>
+          <span class="kpi-chip-label">人件費</span>
           <strong class="${(org.finance.personnelRatioPct || 18) > 25 ? 'val-bad' : 'val-good'}">${org.finance.personnelRatioPct || 17.5}%</strong>
         </div>
         ${diffDef ? `<div class="kpi-chip" data-tip="難易度：${esc(diffDef.label)}（${esc(diffDef.tip)}）"><span>${diffDef.icon}</span><span class="kpi-chip-sub">${esc(diffDef.label)}</span></div>` : ''}
-        ${org.crisisState && org.crisisState.fiscalReconstruction ? `<button type="button" class="kpi-action-pill" style="background:rgba(185,28,28,0.55); border-color:#f87171;" data-action="open-win" data-win-type="awards">🚨 財政再生中</button>` : ''}
-        ${org.crisisState && (org.crisisState.highDissatDays || 0) >= 10 ? `<button type="button" class="kpi-action-pill" style="background:rgba(234,88,12,0.5); border-color:#fb923c;" data-action="open-win" data-win-type="awards">⚠️ 不信任警戒(${org.crisisState.highDissatDays}/30日)</button>` : ''}
-        ${parl && parlAlert ? `<button type="button" class="kpi-action-pill" style="background:rgba(220,38,38,0.35); border-color:#f87171;" data-action="open-win" data-win-type="parliament">🏛️ ${parl.provisionalMode ? '暫定予算中' : '予算要承認'}</button>` : ''}
+        ${org.crisisState && org.crisisState.fiscalReconstruction ? `<button type="button" class="kpi-action-pill is-urgent" style="background:rgba(185,28,28,0.55); border-color:#f87171;" data-action="open-win" data-win-type="awards">🚨 財政再生中</button>` : ''}
+        ${org.crisisState && (org.crisisState.highDissatDays || 0) >= 10 ? `<button type="button" class="kpi-action-pill is-urgent" style="background:rgba(234,88,12,0.5); border-color:#fb923c;" data-action="open-win" data-win-type="awards">⚠️ 不信任警戒(${org.crisisState.highDissatDays}/30日)</button>` : ''}
+        ${parl && parlAlert ? `<button type="button" class="kpi-action-pill is-urgent" style="background:rgba(220,38,38,0.35); border-color:#f87171;" data-action="open-win" data-win-type="parliament">🏛️ ${parl.provisionalMode ? '暫定予算中' : '予算要承認'}</button>` : ''}
         ${inboxCount > 0 ? `<button type="button" class="kpi-action-pill" style="background:rgba(245,158,11,0.3); border-color:#fbbf24;" data-action="open-win" data-win-type="juris">📨 協議 ${inboxCount}件</button>` : ''}
       `;
       if (kpiEl._lastHtml !== kpiHtml) {
@@ -791,7 +865,7 @@
       }
     }
 
-    // 4段目：すっきりしたウィンドウランチャー＆整列ボタン（差分比較）
+    // 3段目：5業務ドメインに分類したウィンドウランチャー＆整列ボタン（差分比較）
     function isWinOpen(type) {
       return uiState.windows.some((w) => w.type === type && !w.minimized);
     }
@@ -806,30 +880,45 @@
     const dockEl = document.getElementById('chrome-dock-launchers');
     if (dockEl) {
       const dockHtml = `
-        <button type="button" class="dock-btn ${isWinOpen('org') ? 'open' : ''}" data-action="open-win" data-win-type="org">🗂️ 組織図</button>
-        <button type="button" class="dock-btn ${isWinOpen('org_editor') ? 'open' : ''}" data-action="open-win" data-win-type="org_editor" title="ドラッグ＆ドロップで所属移管や建制順（並び順）を直感編集">🧭 構造編集</button>
-        <button type="button" class="dock-btn ${isWinOpen('map') ? 'open' : ''}" data-action="open-win" data-win-type="map" title="国土全図・県域図・市町村域図で人口・行政需要と地方機関カバレッジを確認">
-          🗾 地図・地域 ${uncoveredZonesCount > 0 ? `<span class="badge-count" style="background:#dc2626;">${uncoveredZonesCount}</span>` : ''}
-        </button>
-        <button type="button" class="dock-btn ${isWinOpen('juris') ? 'open' : ''}" data-action="open-win" data-win-type="juris">
-          🗺️ 所掌・権限 ${inboxBadge > 0 ? `<span class="badge-count" style="background:#d97706;">${inboxBadge}</span>` : ''}
-        </button>
-        <button type="button" class="dock-btn ${isWinOpen('reorg') ? 'open' : ''}" data-action="open-win" data-win-type="reorg">
-          🛠️ 改編案 ${pendingCount > 0 ? `<span class="badge-count" style="background:#2563eb;">${pendingCount}</span>` : ''}
-        </button>
-        <button type="button" class="dock-btn ${isWinOpen('bulk') ? 'open' : ''}" data-action="open-win" data-win-type="bulk">🔄 一括改編</button>
-        <button type="button" class="dock-btn ${isWinOpen('demand') ? 'open' : ''}" data-action="open-win" data-win-type="demand">
-          📊 需要・時事 ${shortageDomains > 0 ? `<span class="badge-count">${shortageDomains}</span>` : ''}
-        </button>
-        <button type="button" class="dock-btn ${isWinOpen('parliament') ? 'open' : ''}" data-action="open-win" data-win-type="parliament">
-          🏛️ ${esc(parlShort)}・予算 ${parlNeed ? '<span class="badge-count" style="background:#dc2626;">!</span>' : ''}
-        </button>
-        <button type="button" class="dock-btn ${isWinOpen('stats') ? 'open' : ''}" data-action="open-win" data-win-type="stats">📈 予算・統計</button>
-        <button type="button" class="dock-btn ${isWinOpen('hr') ? 'open' : ''}" data-action="open-win" data-win-type="hr">👥 人事</button>
-        <button type="button" class="dock-btn ${isWinOpen('positions') ? 'open' : ''}" data-action="open-win" data-win-type="positions">🎖️ 職制</button>
-        <button type="button" class="dock-btn ${isWinOpen('policy') ? 'open' : ''}" data-action="open-win" data-win-type="policy">⚙️ 政策</button>
-        <button type="button" class="dock-btn ${isWinOpen('archive') ? 'open' : ''}" data-action="open-win" data-win-type="archive">📜 改編史</button>
-        <button type="button" class="dock-btn ${isWinOpen('awards') ? 'open' : ''}" data-action="open-win" data-win-type="awards">🏆 任期・実績 ${achCount > 0 ? `<span class="badge-count" style="background:#ca8a04;">${achCount}</span>` : ''}</button>
+        <div class="dock-group" role="group" aria-label="組織・改編">
+          <span class="dock-group-label">組織</span>
+          <button type="button" class="dock-btn ${isWinOpen('org') ? 'open' : ''}" data-action="open-win" data-win-type="org" title="組織図・部署詳細を開く (O)">🗂️ 組織図</button>
+          <button type="button" class="dock-btn ${isWinOpen('org_editor') ? 'open' : ''}" data-action="open-win" data-win-type="org_editor" title="ドラッグ＆ドロップで所属移管や建制順を直感編集">🧭 構造編集</button>
+          <button type="button" class="dock-btn ${isWinOpen('reorg') ? 'open' : ''}" data-action="open-win" data-win-type="reorg" title="部署改編・定期改革案の確認と発令">
+            🛠️ 改編案 ${pendingCount > 0 ? `<span class="badge-count" style="background:#2563eb;">${pendingCount}</span>` : ''}
+          </button>
+          <button type="button" class="dock-btn ${isWinOpen('bulk') ? 'open' : ''}" data-action="open-win" data-win-type="bulk" title="全庁・部局単位の一括組織改編">🔄 一括</button>
+        </div>
+        <div class="dock-group" role="group" aria-label="地域・需要・所掌">
+          <span class="dock-group-label">地域</span>
+          <button type="button" class="dock-btn ${isWinOpen('map') ? 'open' : ''}" data-action="open-win" data-win-type="map" title="国土全図・県域図・市町村域図と地方機関カバレッジ (M)">
+            🗾 地図・地域 ${uncoveredZonesCount > 0 ? `<span class="badge-count" style="background:#dc2626;">${uncoveredZonesCount}</span>` : ''}
+          </button>
+          <button type="button" class="dock-btn ${isWinOpen('demand') ? 'open' : ''}" data-action="open-win" data-win-type="demand" title="17分野の行政需要・時事イベント分析 (D)">
+            📊 需要・時事 ${shortageDomains > 0 ? `<span class="badge-count">${shortageDomains}</span>` : ''}
+          </button>
+          <button type="button" class="dock-btn ${isWinOpen('juris') ? 'open' : ''}" data-action="open-win" data-win-type="juris" title="国・県・市・公社の業務移管・権限マップ">
+            🗺️ 所掌・権限 ${inboxBadge > 0 ? `<span class="badge-count" style="background:#d97706;">${inboxBadge}</span>` : ''}
+          </button>
+        </div>
+        <div class="dock-group" role="group" aria-label="財政・議会">
+          <span class="dock-group-label">財政</span>
+          <button type="button" class="dock-btn ${isWinOpen('parliament') ? 'open' : ''}" data-action="open-win" data-win-type="parliament" title="議会・予算採決・定期選挙 (B)">
+            🏛️ ${esc(parlShort)}・予算 ${parlNeed ? '<span class="badge-count" style="background:#dc2626;">!</span>' : ''}
+          </button>
+          <button type="button" class="dock-btn ${isWinOpen('stats') ? 'open' : ''}" data-action="open-win" data-win-type="stats" title="公会計予算・収支推移・統計グラフ (S)">📈 予算・統計</button>
+        </div>
+        <div class="dock-group" role="group" aria-label="人事・制度">
+          <span class="dock-group-label">人事</span>
+          <button type="button" class="dock-btn ${isWinOpen('hr') ? 'open' : ''}" data-action="open-win" data-win-type="hr" title="異動ボード・名簿・採用試験・会計年度任用 (H)">👥 人事</button>
+          <button type="button" class="dock-btn ${isWinOpen('positions') ? 'open' : ''}" data-action="open-win" data-win-type="positions" title="職制・役職名・機関別専門職細分化">🎖️ 職制</button>
+          <button type="button" class="dock-btn ${isWinOpen('policy') ? 'open' : ''}" data-action="open-win" data-win-type="policy" title="自動化設定・定期機構改革サイクル">⚙️ 政策</button>
+        </div>
+        <div class="dock-group" role="group" aria-label="記録・評価">
+          <span class="dock-group-label">記録</span>
+          <button type="button" class="dock-btn ${isWinOpen('archive') ? 'open' : ''}" data-action="open-win" data-win-type="archive" title="組織改編史・年表・過去比較">📜 改編史</button>
+          <button type="button" class="dock-btn ${isWinOpen('awards') ? 'open' : ''}" data-action="open-win" data-win-type="awards" title="4年任期評価・実績・危機状況">🏆 任期・実績 ${achCount > 0 ? `<span class="badge-count" style="background:#ca8a04;">${achCount}</span>` : ''}</button>
+        </div>
       `;
       if (dockEl._lastHtml !== dockHtml) {
         dockEl.innerHTML = dockHtml;
@@ -1089,7 +1178,7 @@
       </div>
 
       <div class="org-split-pane">
-        <div class="org-tree-scroll">
+        <div class="org-tree-scroll" id="org-tree-nodes-root">
           ${renderNode(org.rootUnitId)}
         </div>
 
@@ -2433,6 +2522,22 @@
     });
   }
 
+  function updateOrgTreeSearchOnly(app) {
+    const treeEl = document.getElementById('org-tree-nodes-root');
+    if (!treeEl || !app || !app.state) return false;
+    const org = getActiveOrg(app.state);
+    const fullHtml = renderOrgWindowBody(app.state, org);
+    const marker = '<div class="org-tree-scroll" id="org-tree-nodes-root">';
+    const startIdx = fullHtml.indexOf(marker);
+    const endIdx = fullHtml.indexOf('<div class="org-dossier-scroll">', startIdx);
+    if (startIdx === -1 || endIdx === -1) return false;
+    const innerChunk = fullHtml.slice(startIdx + marker.length, endIdx).replace(/<\/div>\s*$/, '');
+    const prevTop = treeEl.scrollTop;
+    treeEl.innerHTML = innerChunk;
+    treeEl.scrollTop = prevTop;
+    return true;
+  }
+
   GovSim.UI = {
     esc,
     uiState,
@@ -2442,6 +2547,10 @@
     showToast,
     openContextMenu,
     closeContextMenu,
+    confirmDialog,
+    closeConfirmDialog,
+    isConfirmDialogOpen,
+    updateOrgTreeSearchOnly,
     openWindow,
     closeWindow,
     focusWindow,
