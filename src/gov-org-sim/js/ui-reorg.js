@@ -100,6 +100,7 @@
       (selectedList || []).forEach((d) => {
         set[d] = true;
       });
+      const entList = Data.ENTERPRISE_DOMAINS || [];
       return `
         <div class="domain-check-grid">
           ${Data.DOMAINS.map(
@@ -111,6 +112,27 @@
             `
           ).join('')}
         </div>
+        ${
+          entList.length > 0 && org.tier !== 'ministry'
+            ? `
+              <div class="ent-domain-check-block">
+                <div class="ent-domain-check-title">🏭 地方公営企業 専用業務（特別会計・独立採算）</div>
+                <div class="domain-check-grid">
+                  ${entList
+                    .map(
+                      (ed) => `
+                        <label class="domain-check-item enterprise-check-item" title="${esc(ed.desc)}">
+                          <input type="checkbox" name="${esc(inputName)}" value="${esc(ed.id)}" ${set[ed.id] ? 'checked' : ''}>
+                          <span>${ed.icon} ${esc(ed.name)}</span>
+                        </label>
+                      `
+                    )
+                    .join('')}
+                </div>
+              </div>
+            `
+            : ''
+        }
       `;
     }
 

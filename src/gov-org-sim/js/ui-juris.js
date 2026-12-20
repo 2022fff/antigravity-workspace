@@ -115,10 +115,16 @@
             const isMine = t === org.tier;
             const pending = Juris.isSubPending(state, sub.id);
             const allowStr = sub.allowed.map((x) => Juris.TIER_META[x].short).join('・');
+            const entMark = sub.enterpriseEligible
+              ? org.enterpriseSubItems && org.enterpriseSubItems[sub.id]
+                ? '<span title="公営企業（特別会計）で運営中">🏭</span>'
+                : '<span style="opacity:0.75;" title="公営企業へ法適用移管可">🏭</span>'
+              : '';
             return `
-              <button type="button" class="juris-chip ${isMine ? 'mine' : ''} ${isSel ? 'selected' : ''} ${pending ? 'pending' : ''}" data-action="select-juris-sub" data-sub-id="${esc(sub.id)}" data-tip="業務量 ${sub.w.toFixed(2)} ／ 権限 ★${sub.power} ／ 移管可能先: ${allowStr}">
+              <button type="button" class="juris-chip ${isMine ? 'mine' : ''} ${isSel ? 'selected' : ''} ${pending ? 'pending' : ''}" data-action="select-juris-sub" data-sub-id="${esc(sub.id)}" data-tip="業務量 ${sub.w.toFixed(2)} ／ 権限 ★${sub.power} ／ 移管可能先: ${allowStr}${sub.enterpriseEligible ? ' ／ 🏭公営企業化可' : ''}">
                 <span>${esc(sub.name)}</span>
                 <span class="juris-stars">★${sub.power}</span>
+                ${entMark}
                 ${pending ? '<span>📋</span>' : ''}
               </button>
             `;
@@ -277,6 +283,28 @@
             </thead>
             <tbody>${matrixRows}</tbody>
           </table>
+          ${
+            org.tier !== 'ministry' && Data.ENTERPRISE_DOMAINS && Data.ENTERPRISE_DOMAINS.length > 0
+              ? `
+                <div class="ent-domain-strip" style="margin-top:0.55rem;">
+                  <div class="ent-domain-strip-head">
+                    <strong style="font-size:0.8rem; color:#0f766e;">🏭 地方公営企業 専用業務（5事業・特別会計）</strong>
+                    <button type="button" class="btn btn-sm" data-action="open-enterprise-tab">🏭 公営企業会計で管理</button>
+                  </div>
+                  <div style="display:flex; flex-wrap:wrap; gap:0.32rem;">
+                    ${Data.ENTERPRISE_DOMAINS.map((ed) => {
+                      const est = org.enterpriseDomainStats && org.enterpriseDomainStats[ed.id];
+                      const cnt = est ? est.assignedUnits : 0;
+                      const kindMeta = Data.ENTERPRISE_KINDS && Data.ENTERPRISE_KINDS[ed.kind];
+                      const duties = kindMeta && kindMeta.subDuties ? kindMeta.subDuties.join(' ／ ') : ed.desc;
+                      return `<span class="enterprise-chip" title="${esc(duties)}">${ed.icon} ${esc(ed.shortName)}（${cnt > 0 ? `${cnt}係稼働・充足${est.fulfillment}%` : '未設置'}）</span>`;
+                    }).join('')}
+                  </div>
+                  <div class="hint-text" style="margin-top:0.25rem;">※ 改編画面の「所掌業務」から上記5事業を係へ割り当てられるほか、表の 🏭 付き一般細目も公営企業へ法適用移管できます。</div>
+                </div>
+              `
+              : ''
+          }
         </div>
         <div>${detailHtml}</div>
       </div>

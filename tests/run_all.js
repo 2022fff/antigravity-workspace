@@ -1264,8 +1264,52 @@ function loadApp() {
     ctx.localStorage.setItem = origSet3;
     App.state = prevStP3;
     check(
-      !p3Save.includes('"dramaQueue"') && !p3Save.includes('"lastEnterpriseSummary"'),
-      `Phase 3 save strips ephemeral dramaQueue & lastEnterpriseSummary (${Math.round(p3Save.length / 1024)} KB)`
+      !p3Save.includes('"dramaQueue"') && !p3Save.includes('"lastEnterpriseSummary"') && !p3Save.includes('"enterpriseDomainStats"'),
+      `Phase 3 save strips ephemeral dramaQueue, lastEnterpriseSummary & enterpriseDomainStats (${Math.round(p3Save.length / 1024)} KB)`
+    );
+
+    // 7. Dedicated Public Enterprise duties (Data.ENTERPRISE_DOMAINS) surfaced across Reorg, Demand, Juris & Org Chart
+    check(
+      Array.isArray(Data.ENTERPRISE_DOMAINS) && Data.ENTERPRISE_DOMAINS.length === 5 && Data.DOMAINS.length === 17,
+      `Data.ENTERPRISE_DOMAINS exposes 5 dedicated enterprise duties while preserving 17 general domains`
+    );
+    const waterSec = muniP3.units.find((u) => (u.domains || []).includes('ent_water'));
+    const sewerSec = muniP3.units.find((u) => (u.domains || []).includes('ent_sewerage'));
+    check(
+      Boolean(waterSec && sewerSec && muniP3.enterpriseDomainStats && muniP3.enterpriseDomainStats.ent_water.assignedUnits >= 1 && muniP3.enterpriseDomainStats.ent_sewerage.assignedUnits >= 1),
+      `municipality starts with active ent_water (${muniP3.enterpriseDomainStats.ent_water.fulfillment}%) & ent_sewerage (${muniP3.enterpriseDomainStats.ent_sewerage.fulfillment}%) sections`
+    );
+    const dutyInfoEnt = Models.getUnitDutiesAndStatus(muniP3, waterSec);
+    check(
+      dutyInfoEnt.clauses.length >= 2 && dutyInfoEnt.clauses.some((c) => /浄水場|配水管|水道料金/.test(c)),
+      'enterprise section renders authentic water-utility duty clauses in Org Dossier'
+    );
+    const prevStEnt = App.state;
+    App.state = stP3;
+    ctx.GovSim.UI.uiState.selectedUnitId = waterSec.id;
+    ctx.GovSim.UI.uiState.reorgTab = 'edit';
+    const reorgEntHtml = ctx.GovSim.UIPanes.renderReorgWindowBody(stP3, muniP3);
+    const demandEntHtml = ctx.GovSim.UIPanes.renderDemandWindowBody(stP3, muniP3);
+    const jurisEntHtml = ctx.GovSim.UIPanes.renderJurisWindowBody(stP3, muniP3);
+    const orgWEnt = UI.openWindow(App, 'org');
+    UI.renderSingleWindow(App, orgWEnt, false);
+    const orgEntHtml = elMap[`body-${orgWEnt.id}`] ? elMap[`body-${orgWEnt.id}`].innerHTML : '';
+    App.state = prevStEnt;
+    check(
+      reorgEntHtml.includes('value="ent_water"') && reorgEntHtml.includes('value="ent_hospital"') && reorgEntHtml.includes('地方公営企業 専用業務'),
+      'Reorg Edit/Create/Split renders all 5 dedicated Public Enterprise duty checkboxes'
+    );
+    check(
+      demandEntHtml.includes('data-domain-id="ent_water"') && demandEntHtml.includes('data-domain-id="ent_transit"') && demandEntHtml.includes('地方公営企業 専用業務'),
+      'Demand & Events window renders 5-tile Public Enterprise duty strip'
+    );
+    check(
+      jurisEntHtml.includes('地方公営企業 専用業務（5事業・特別会計）') && jurisEntHtml.includes('公営企業へ法適用移管可'),
+      'Jurisdiction Map marks enterpriseEligible chips with 🏭 and displays 5-business enterprise duty strip'
+    );
+    check(
+      orgEntHtml.includes('enterprise-dom-chip') && orgEntHtml.includes('上水道'),
+      'Org Chart renders dedicated enterprise domain chips on enterprise sections'
     );
   }
 

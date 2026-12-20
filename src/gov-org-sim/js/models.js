@@ -293,7 +293,10 @@
     let worstDomainId = null;
     let shortageCount = 0;
     domIds.forEach((dId) => {
-      const f = org.domainStats && org.domainStats[dId] ? org.domainStats[dId].fulfillment : 100;
+      const st =
+        (org.domainStats && org.domainStats[dId]) ||
+        (org.enterpriseDomainStats && org.enterpriseDomainStats[dId]);
+      const f = st ? st.fulfillment : 100;
       sum += f;
       if (f < minF) {
         minF = f;
@@ -301,7 +304,7 @@
       }
       if (f < 85) shortageCount++;
     });
-    const worstDef = worstDomainId && Data.DOMAIN_MAP[worstDomainId];
+    const worstDef = worstDomainId && (Data.getAnyDomain ? Data.getAnyDomain(worstDomainId) : Data.DOMAIN_MAP[worstDomainId]);
     return {
       avgFulfillment: Math.round(sum / domIds.length),
       minFulfillment: minF,
@@ -323,7 +326,7 @@
     const uDomains = unit.domains || [];
     if (uDomains.length > 0) {
       uDomains.forEach((dId) => {
-        const dom = Data.DOMAIN_MAP[dId];
+        const dom = Data.getAnyDomain ? Data.getAnyDomain(dId) : Data.DOMAIN_MAP[dId];
         if (!dom || !dom.dutyClauses) return;
         // 部署IDから決定論的に2〜3条文を選択しつつ部署名フレーバーを添える
         const seed = parseInt(String(unit.id).replace(/\D/g, ''), 10) || 1;
@@ -363,7 +366,14 @@
     } else if (diag.avgFatigue >= 68) {
       vibeText = '🔴 過労警報：連日の深夜残業で職員の疲労が限界に近づいています！増員・係の分割・応援異動が急務です。';
       vibeColor = '#dc2626';
-    } else if (uDomains.some((dId) => org.domainStats[dId] && org.domainStats[dId].fulfillment < 80)) {
+    } else if (
+      uDomains.some((dId) => {
+        const ds =
+          (org.domainStats && org.domainStats[dId]) ||
+          (org.enterpriseDomainStats && org.enterpriseDomainStats[dId]);
+        return ds && ds.fulfillment < 80;
+      })
+    ) {
       vibeText = '🟠 繁忙・案件山積：電話や窓口・審査案件がひっきりなしに舞い込み、職員たちが奔走しています。';
       vibeColor = '#d97706';
     } else if (getUnitRoleLevel(org, unit) === 'section' && agg.directHeadcount >= 8) {
@@ -997,7 +1007,12 @@
     }
     org.units.push(newUnit);
 
-    const domainNames = domains.map((id) => (Data.DOMAIN_MAP[id] ? Data.DOMAIN_MAP[id].shortName : id)).join('・');
+    const domainNames = domains
+      .map((id) => {
+        const dm = Data.getAnyDomain ? Data.getAnyDomain(id) : Data.DOMAIN_MAP[id];
+        return dm ? dm.shortName : id;
+      })
+      .join('・');
     addHistory(state, org, {
       category: 'reorg',
       subType: 'create',
@@ -1063,7 +1078,12 @@
         if (oldKey !== newKey) {
           unit.domains = newDomains;
           const label = newDomains.length
-            ? newDomains.map((d) => (Data.DOMAIN_MAP[d] ? Data.DOMAIN_MAP[d].shortName : d)).join('・')
+            ? newDomains
+                .map((d) => {
+                  const dm = Data.getAnyDomain ? Data.getAnyDomain(d) : Data.DOMAIN_MAP[d];
+                  return dm ? dm.shortName : d;
+                })
+                .join('・')
             : '所掌なし';
           changes.push(`所掌業務を［${label}］へ変更`);
         }
@@ -1603,14 +1623,19 @@
 
   // 職種（細分化専門職・カスタム職種含む）と行政分野の適合度判定
   function getJobDomainMatchLevel(org, jobType, domainId) {
-    const dom = Data.DOMAIN_MAP[domainId];
+    const dom = Data.getAnyDomain ? Data.getAnyDomain(domainId) : Data.DOMAIN_MAP[domainId];
     if (!dom) return jobType === 'admin' ? 'admin_support' : 'mismatch';
     if (jobType === 'admin') {
       return dom.jobTypes.indexOf('admin') !== -1 ? 'admin_fit' : 'admin_support';
     }
     const jobInfo = Data.getJobTypeInfo ? Data.getJobTypeInfo(jobType, org) : Data.JOB_TYPE_MAP[jobType];
     const baseGroup = Data.getJobBaseGroup ? Data.getJobBaseGroup(jobType, org) : jobType;
-    if (jobInfo && Array.isArray(jobInfo.domains) && jobInfo.domains.indexOf(domainId) !== -1) {
+    if (
+      jobInfo &&
+      Array.isArray(jobInfo.domains) &&
+      (jobInfo.domains.indexOf(domainId) !== -1 ||
+        (dom.isEnterpriseDomain && dom.relatedDomain && jobInfo.domains.indexOf(dom.relatedDomain) !== -1))
+    ) {
       return 'exact';
     }
     if (dom.jobTypes.indexOf(baseGroup) !== -1) {
@@ -1665,7 +1690,7 @@
 
     let best = -999;
     for (let i = 0; i < explicitDomains.length; i++) {
-      const dom = Data.DOMAIN_MAP[explicitDomains[i]];
+      const dom = Data.getAnyDomain ? Data.getAnyDomain(explicitDomains[i]) : Data.DOMAIN_MAP[explicitDomains[i]];
       if (!dom) continue;
       let sc = (staff.stats.clerical + staff.stats.expertise) * 0.5;
       const match = getJobDomainMatchLevel(org, staff.jobType, dom.id);
@@ -1675,9 +1700,14 @@
       else if (match === 'admin_support') sc += 14;
       else sc -= 85; // 畑違いの専門職は配置しない
 
-      if (staff.specialties.indexOf(dom.id) !== -1) sc += 18;
+      if (
+        staff.specialties.indexOf(dom.id) !== -1 ||
+        (dom.isEnterpriseDomain && dom.relatedDomain && staff.specialties.indexOf(dom.relatedDomain) !== -1)
+      ) {
+        sc += 18;
+      }
       for (let q = 0; q < staff.qualifications.length; q++) {
-        if (dom.quals.indexOf(staff.qualifications[q]) !== -1) sc += 18;
+        if (dom.quals && dom.quals.indexOf(staff.qualifications[q]) !== -1) sc += 18;
       }
       if (sc > best) best = sc;
     }

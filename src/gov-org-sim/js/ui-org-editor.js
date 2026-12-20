@@ -376,9 +376,15 @@
           fulfillHtml = u.domains
             .map((dId) => {
               const d = Data.DOMAIN_MAP[dId];
-              if (!d) return '';
-              const f = (org.domainStats[dId] && org.domainStats[dId].fulfillment) || 100;
-              return `<span class="domain-chip ${f < 82 ? 'shortage' : ''}">${esc(d.shortName)} ${f}%</span>`;
+              if (d) {
+                const f = (org.domainStats[dId] && org.domainStats[dId].fulfillment) || 100;
+                return `<span class="domain-chip ${f < 82 ? 'shortage' : ''}">${esc(d.shortName)} ${f}%</span>`;
+              }
+              const ed = Data.ENTERPRISE_DOMAIN_MAP && Data.ENTERPRISE_DOMAIN_MAP[dId];
+              if (!ed) return '';
+              const est = org.enterpriseDomainStats && org.enterpriseDomainStats[dId];
+              const ef = est ? est.fulfillment : 100;
+              return `<span class="domain-chip enterprise-dom-chip ${ef < 82 ? 'shortage' : ''}">${ed.icon}${esc(ed.shortName)} ${ef}%</span>`;
             })
             .join(' ');
         } else if (children.length > 0 && Models.getUnitSubtreeFulfillment) {

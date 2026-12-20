@@ -3299,6 +3299,62 @@ textarea:focus-visible,
   border-radius: 0.34rem;
   background: rgba(15, 23, 42, 0.7);
 }
+.domain-chip.enterprise-dom-chip {
+  background: #ccfbf1;
+  color: #115e59;
+  border: 1px solid #5eead4;
+}
+.domain-chip.enterprise-dom-chip.shortage {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #f59e0b;
+}
+.ent-domain-check-block {
+  margin-top: 0.42rem;
+  padding: 0.42rem 0.5rem;
+  background: #f0fdfa;
+  border: 1px solid #99f6e4;
+  border-radius: 0.42rem;
+}
+.ent-domain-check-title {
+  font-size: 0.75rem;
+  font-weight: 800;
+  color: #0f766e;
+  margin-bottom: 0.28rem;
+}
+.domain-check-item.enterprise-check-item {
+  background: #ffffff;
+  border-color: #99f6e4;
+}
+.ent-domain-strip {
+  margin-top: 0.65rem;
+  padding: 0.52rem 0.62rem;
+  background: #f0fdfa;
+  border: 1px solid #99f6e4;
+  border-radius: 0.48rem;
+}
+.ent-domain-strip-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.4rem;
+}
+.ent-domain-tile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
+  gap: 0.4rem;
+}
+.domain-tile.ent-domain-tile {
+  background: #ffffff;
+  border-color: #5eead4;
+}
+.domain-tile.ent-domain-tile.inactive {
+  opacity: 0.76;
+  border-style: dashed;
+}
+
 
 
 

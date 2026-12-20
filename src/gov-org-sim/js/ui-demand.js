@@ -12,6 +12,58 @@
 
   function renderDemandBreakdownPanel(state, org, domainId) {
     if (!domainId) return '';
+    const entDomDef = !Data.DOMAIN_MAP[domainId] && Data.ENTERPRISE_DOMAIN_MAP ? Data.ENTERPRISE_DOMAIN_MAP[domainId] : null;
+    if (entDomDef) {
+      const est = (org.enterpriseDomainStats && org.enterpriseDomainStats[domainId]) || {
+        demand: entDomDef.baseDemand,
+        capacity: 0,
+        fulfillment: 0,
+        assignedUnits: 0,
+        units: []
+      };
+      const kindMeta = Data.ENTERPRISE_KINDS && Data.ENTERPRISE_KINDS[entDomDef.kind];
+      const unitRows =
+        !est.units || est.units.length === 0
+          ? '<div style="color:#64748b; font-size:0.8rem;">現在この専用業務を担当する係は未設置です。改編の「所掌業務」から係へ割り当てられます。</div>'
+          : est.units
+              .map(
+                (u) => `
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:0.35rem; font-size:0.79rem; margin-bottom:0.25rem;">
+                    <div>
+                      <button type="button" class="btn btn-sm" style="padding:0.06rem 0.35rem; font-size:0.76rem;" data-action="focus-unit-in-org" data-unit-id="${esc(u.unitId)}">${esc(u.unitName)}</button>
+                      <span style="color:#64748b;">${u.staffCount}名</span>
+                    </div>
+                    <strong style="font-variant-numeric:tabular-nums;">出力 ${u.output.toLocaleString()}</strong>
+                  </div>
+                `
+              )
+              .join('');
+      return `
+        <div class="breakdown-panel" style="border-color:#5eead4; background:#f0fdfa;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; flex-wrap:wrap;">
+            <div style="display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap;">
+              <strong style="font-size:0.95rem; color:#0f766e;">${entDomDef.icon} ${esc(entDomDef.name)}</strong>
+              <span class="mini-pill ${est.assignedUnits === 0 ? '' : est.fulfillment >= 95 ? 'good' : est.fulfillment >= 80 ? 'warn' : 'danger'}">
+                ${est.assignedUnits > 0 ? `充足 ${est.fulfillment}%` : '未設置'}
+              </span>
+              <span class="mini-pill">処理 ${est.capacity.toLocaleString()} ／ 需要 ${est.demand.toLocaleString()}</span>
+              ${kindMeta ? `<span class="mini-pill">財源: ${esc(kindMeta.feeLabel)}（独立採算）</span>` : ''}
+            </div>
+            <div style="display:flex; gap:0.3rem; flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm btn-primary" data-action="open-enterprise-tab">🏭 公営企業会計で運営</button>
+              <button type="button" class="btn btn-sm" data-action="ctx-create-domain-unit" data-domain-id="${esc(domainId)}">➕ 担当係を新設</button>
+            </div>
+          </div>
+          <div class="hint-text" style="margin-top:0.3rem;">${esc(entDomDef.desc)}</div>
+          ${
+            kindMeta && kindMeta.subDuties
+              ? `<div style="display:flex; flex-wrap:wrap; gap:0.28rem; margin-top:0.35rem;">${kindMeta.subDuties.map((sd) => `<span class="enterprise-chip">${esc(sd)}</span>`).join('')}</div>`
+              : ''
+          }
+          <div style="margin-top:0.5rem;">${unitRows}</div>
+        </div>
+      `;
+    }
     const domDef = Data.DOMAIN_MAP[domainId];
     if (!domDef) return '';
     const st = org.domainStats[domainId] || { demand: 0, capacity: 0, fulfillment: 100 };
@@ -217,6 +269,53 @@
       `;
     }).join('');
 
+    const entDomList = org.tier !== 'ministry' && Data.ENTERPRISE_DOMAINS ? Data.ENTERPRISE_DOMAINS : [];
+    const entStripHtml =
+      entDomList.length > 0
+        ? `
+          <div class="ent-domain-strip">
+            <div class="ent-domain-strip-head">
+              <strong style="font-size:0.84rem; color:#0f766e;">🏭 地方公営企業 専用業務（特別会計・独立採算 5事業）</strong>
+              <button type="button" class="btn btn-sm" data-action="open-enterprise-tab">🏭 公営企業会計で詳細管理</button>
+            </div>
+            <div class="ent-domain-tile-grid">
+              ${entDomList
+                .map((ed) => {
+                  const est = (org.enterpriseDomainStats && org.enterpriseDomainStats[ed.id]) || {
+                    demand: ed.baseDemand,
+                    capacity: 0,
+                    fulfillment: 0,
+                    assignedUnits: 0
+                  };
+                  const active = est.assignedUnits > 0;
+                  const f = est.fulfillment;
+                  const barColor = !active ? '#94a3b8' : f >= 95 ? '#0d9488' : f >= 80 ? '#d97706' : '#dc2626';
+                  const pctCls = !active ? '' : f >= 95 ? 'surface-good' : f >= 80 ? 'surface-warn' : 'surface-bad';
+                  const barWidth = active ? Math.min(100, Math.round((est.capacity / Math.max(1, est.demand * 1.25)) * 100)) : 0;
+                  const isSel = uiState.selectedDemandDomainId === ed.id;
+                  return `
+                    <div class="domain-tile ent-domain-tile ${active ? '' : 'inactive'} ${isSel ? 'selected' : ''}" data-action="select-demand-domain" data-domain-id="${esc(ed.id)}" data-tip="${esc(ed.name)}：${esc(ed.desc)}">
+                      <div class="domain-tile-top">
+                        <span class="domain-tile-name">${ed.icon} ${esc(ed.shortName)}</span>
+                        <span class="domain-tile-pct ${pctCls}">${active ? `${f}%` : '未設置'}</span>
+                      </div>
+                      <div class="domain-tile-bar">
+                        <div class="domain-tile-fill" style="width:${barWidth}%; background:${barColor};"></div>
+                        <div class="domain-tile-tick"></div>
+                      </div>
+                      <div class="domain-tile-meta">
+                        <span>${active ? `${est.assignedUnits}係・特別会計` : '0係（改編で設置可）'}</span>
+                        <span>${active ? `${est.capacity}/${est.demand}` : `需要${est.demand}`}</span>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+        `
+        : '';
+
     return `
       ${(() => {
         const af = org.affairsSummary || { regime: 'centralized', bottleneckMult: 1 };
@@ -241,6 +340,7 @@
       })()}
       ${eventsHtml}
       <div class="domain-tile-grid">${tiles}</div>
+      ${entStripHtml}
       ${renderDemandBreakdownPanel(state, org, uiState.selectedDemandDomainId)}
     `;
   }

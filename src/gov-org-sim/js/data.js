@@ -156,6 +156,115 @@
     }
   };
 
+  // 地方公営企業 専用業務（一般会計17分野とは別に特別会計・独立採算の所掌業務として係に割当可能）
+  const ENTERPRISE_DOMAINS = [
+    {
+      id: 'ent_water',
+      kind: 'water',
+      icon: '💧',
+      name: '上水道事業（公営企業）',
+      shortName: '上水道',
+      category: '公営企業',
+      relatedDomain: 'infra_urban',
+      budgetGroup: 'public_works',
+      jobTypes: ['civil', 'admin'],
+      quals: ['civil_eng', 'surveyor'],
+      baseDemand: 36,
+      isEnterpriseDomain: true,
+      desc: '浄水場・配水管網の維持管理、水質検査、水道料金の徴収（地方公営企業法・特別会計）。',
+      dutyClauses: [
+        '浄水場・配水池の運転管理及び給水の水質安全検査に関すること。',
+        '配水管・給水管の耐震化、老朽管路更新計画及び漏水修繕に関すること。',
+        '給水契約、水道メータ検針及び水道料金の調定・徴収に関すること。'
+      ]
+    },
+    {
+      id: 'ent_sewerage',
+      kind: 'sewerage',
+      icon: '🚰',
+      name: '下水道事業（公営企業）',
+      shortName: '下水道',
+      category: '公営企業',
+      relatedDomain: 'env_sanitation',
+      budgetGroup: 'public_works',
+      jobTypes: ['civil', 'env', 'admin'],
+      quals: ['civil_eng', 'env_meas'],
+      baseDemand: 14,
+      isEnterpriseDomain: true,
+      desc: '終末処理場・汚水/雨水管渠の整備管理、浸水対策、下水道使用料徴収（特別会計）。',
+      dutyClauses: [
+        '終末処理場・ポンプ場の運転維持及び放流水の水質監視に関すること。',
+        '汚水管・雨水管渠の布設、老朽管更生及び内水浸水対策に関すること。',
+        '下水道使用料・受益者負担金の賦課徴収及び水洗化普及に関すること。'
+      ]
+    },
+    {
+      id: 'ent_transit',
+      kind: 'transit',
+      icon: '🚌',
+      name: '公営交通事業（公営企業）',
+      shortName: '公営交通',
+      category: '公営企業',
+      relatedDomain: 'infra_urban',
+      budgetGroup: 'public_works',
+      jobTypes: ['civil', 'admin'],
+      quals: ['civil_eng'],
+      baseDemand: 16,
+      isEnterpriseDomain: true,
+      desc: '市営バス・軌道線・地下鉄の運行管理、車両整備、ダイヤ編成、運賃徴収（特別会計）。',
+      dutyClauses: [
+        '公営バス・軌道線の安全運行管理、乗務員運用及びダイヤ編成に関すること。',
+        '車両整備、停留所・駅舎設備の保全更新及びバリアフリー化に関すること。',
+        '旅客運賃・定期券収入の管理、IC乗車券運用及び地域交通維持に関すること。'
+      ]
+    },
+    {
+      id: 'ent_hospital',
+      kind: 'hospital',
+      icon: '🏥',
+      name: '公立病院事業（公営企業）',
+      shortName: '公立病院',
+      category: '公営企業',
+      relatedDomain: 'medical_hosp',
+      budgetGroup: 'welfare',
+      jobTypes: ['medical', 'nurse', 'admin'],
+      quals: ['doctor', 'nurse_lic', 'pharmacist'],
+      baseDemand: 18,
+      isEnterpriseDomain: true,
+      desc: '地域中核病院・救急医療・病棟運営・高度医療機器管理・診療報酬請求（特別会計）。',
+      dutyClauses: [
+        '地域中核病院の外来・入院診療、救急医療及び周産期・小児医療の運営に関すること。',
+        '病棟看護体制、医療安全管理及び高度医療機器の整備更新に関すること。',
+        '診療報酬（レセプト）請求、医事会計及び地域医療機関との連携に関すること。'
+      ]
+    },
+    {
+      id: 'ent_utility',
+      kind: 'utility',
+      icon: '⚡',
+      name: '工業用水・公営電気ガス（公営企業）',
+      shortName: '公営電気/工水',
+      category: '公営企業',
+      relatedDomain: 'industry_tour',
+      budgetGroup: 'industry_dx',
+      jobTypes: ['civil', 'env', 'admin'],
+      quals: ['civil_eng', 'env_meas'],
+      baseDemand: 24,
+      isEnterpriseDomain: true,
+      desc: '県営水力発電・売電事業、工業用水道、公営ガス供給網の維持管理（特別会計）。',
+      dutyClauses: [
+        '公営水力発電所・再生可能エネルギー設備の運転保守及び売電契約に関すること。',
+        '工業用水道・導水路・沈砂池の維持管理及び工場団地への安定給水に関すること。',
+        '公営ガス・エネルギー供給網の保安管理及び大口需要家料金徴収に関すること。'
+      ]
+    }
+  ];
+
+  const ENTERPRISE_DOMAIN_MAP = {};
+  ENTERPRISE_DOMAINS.forEach((ed) => {
+    ENTERPRISE_DOMAIN_MAP[ed.id] = ed;
+  });
+
   const UNIT_TYPE_MAP = {};
   UNIT_TYPES.forEach((ut) => {
     UNIT_TYPE_MAP[ut.label] = ut;
@@ -1384,10 +1493,10 @@
         ]),
         grpNode('県営企業局', '公営企業局', [
           divSpec('企業総務課', '課', '企業経営', [
-            ['公営企業経理', 5, ['general_affairs']], ['広域水道業務', 5, ['infra_urban']]
+            ['公営企業経理', 5, ['general_affairs']], ['広域水道業務', 5, ['ent_water']]
           ]),
           divSpec('電気・水道施設課', '課', '施設運営', [
-            ['水力発電・売電', 5, ['env_sanitation']], ['工業用水供給', 5, ['industry_tour']]
+            ['水力発電・売電', 5, ['ent_utility']], ['工業用水供給', 5, ['ent_utility']]
           ])
         ], { isEnterprise: true, enterpriseKind: 'utility' }),
         grpNode('教育・監査委員会事務局', '委員会・事務局', [
@@ -1490,10 +1599,10 @@
         ]),
         grpNode('上下水道局', '公営企業局', [
           divSpec('上下水道経営課', '課', '水道経営', [
-            ['水道料金経理', 5, ['budget_fin']], ['給水排水サービス', 5, ['infra_urban']]
+            ['水道料金経理', 5, ['ent_water']], ['給水排水サービス', 5, ['ent_water']]
           ]),
           divSpec('水道工務施設課', '課', '水道工務', [
-            ['上水道管路更新', 5, ['infra_urban']], ['下水道処理施設', 5, ['env_sanitation']]
+            ['上水道管路更新', 5, ['ent_water']], ['下水道処理施設', 5, ['ent_sewerage']]
           ])
         ], { isEnterprise: true, enterpriseKind: 'water' }),
         grpNode('教育委員会事務局', '委員会・事務局', [
@@ -1758,12 +1867,19 @@
     return out;
   }
 
+  function getAnyDomain(id) {
+    return DOMAIN_MAP[id] || ENTERPRISE_DOMAIN_MAP[id] || null;
+  }
+
   GovSim.Data = {
     toWareki,
     formatMoney,
     localizeUnitNameForYear,
     UNIT_TYPES,
     ENTERPRISE_KINDS,
+    ENTERPRISE_DOMAINS,
+    ENTERPRISE_DOMAIN_MAP,
+    getAnyDomain,
     UNIT_TYPE_MAP,
     getUnitTypeMeta,
     NAMING_STYLES,

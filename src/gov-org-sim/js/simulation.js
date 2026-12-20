@@ -599,6 +599,24 @@
       enterpriseCapacities[d.id] = 0;
       capacityUnitContribs[d.id] = [];
     });
+    const entDemands = {};
+    const entCaps = {};
+    const entUnitCount = {};
+    const entCapUnitContribs = {};
+    (Data.ENTERPRISE_DOMAINS || []).forEach((ed) => {
+      const relW = (org.domainWeights && org.domainWeights[ed.relatedDomain]) || 1.0;
+      const eraM = getInterpolatedEraMultiplier(state.date, ed.relatedDomain);
+      const tierEntScale = org.tier === 'prefecture' && ed.id === 'ent_water' ? 0.36 : 1.0;
+      entDemands[ed.id] = Math.max(12, Math.round(ed.baseDemand * relW * eraM * dScale * organicGrowth * tierEntScale));
+      entCaps[ed.id] = 0;
+      entUnitCount[ed.id] = 0;
+      entCapUnitContribs[ed.id] = [];
+    });
+    opUnits.forEach((u) => {
+      (u.domains || []).forEach((dId) => {
+        if (entUnitCount[dId] !== undefined) entUnitCount[dId]++;
+      });
+    });
     const unitEntMap = {};
     org.units.forEach((u) => {
       const er = Models.getEnterpriseRootForUnit ? Models.getEnterpriseRootForUnit(org, u.id) : null;
@@ -672,14 +690,16 @@
       if (isOp && uDomains.length > 0 && directStaff.length > 0) {
         let domDemandSum = 0;
         uDomains.forEach((dId) => {
-          domDemandSum += demands[dId] || 30;
+          domDemandSum += demands[dId] || entDemands[dId] || 30;
         });
 
         uDomains.forEach((dId) => {
-          const domDef = Data.DOMAIN_MAP[dId];
+          const domDef = Data.getAnyDomain ? Data.getAnyDomain(dId) : Data.DOMAIN_MAP[dId];
           if (!domDef) return;
-          const share = domDemandSum > 0 ? (demands[dId] || 30) / domDemandSum : 1 / uDomains.length;
-          const bGroupMult = budgetGroupMult[domDef.budgetGroup || 'admin'] || 1.0;
+          const isEntDom = Boolean(domDef.isEnterpriseDomain);
+          const curDem = isEntDom ? entDemands[dId] || 30 : demands[dId] || 30;
+          const share = domDemandSum > 0 ? curDem / domDemandSum : 1 / uDomains.length;
+          const bGroupMult = isEntDom ? 1.0 : budgetGroupMult[domDef.budgetGroup || 'admin'] || 1.0;
 
           let domainOut = 0;
           let matchedJobCount = 0;
@@ -713,9 +733,11 @@
             } else {
               individual *= 0.85;
             }
-            if (st.specialties.indexOf(dId) !== -1) individual *= 1.13;
+            if (st.specialties.indexOf(dId) !== -1 || (isEntDom && domDef.relatedDomain && st.specialties.indexOf(domDef.relatedDomain) !== -1)) {
+              individual *= 1.13;
+            }
             for (let q = 0; q < st.qualifications.length; q++) {
-              if (domDef.quals.indexOf(st.qualifications[q]) !== -1) {
+              if (domDef.quals && domDef.quals.indexOf(st.qualifications[q]) !== -1) {
                 individual *= 1.15;
                 matchedQualCount++;
                 break;
@@ -756,10 +778,8 @@
             affairsPlaceMult *
             gaFlowMult;
 
-          capacities[dId] += effectiveOut;
-          if (unitEntMap[u.id]) enterpriseCapacities[dId] += effectiveOut;
           unitTotalOutput += effectiveOut;
-          capacityUnitContribs[dId].push({
+          const contribRow = {
             unitId: u.id,
             unitName: u.name,
             unitType: u.unitType,
@@ -777,7 +797,15 @@
             commandMult: Math.round(cmdMult * 100) / 100,
             avgFatigue,
             output: Math.round(effectiveOut)
-          });
+          };
+          if (isEntDom) {
+            entCaps[dId] = (entCaps[dId] || 0) + effectiveOut;
+            if (entCapUnitContribs[dId]) entCapUnitContribs[dId].push(contribRow);
+          } else {
+            capacities[dId] += effectiveOut;
+            if (unitEntMap[u.id]) enterpriseCapacities[dId] += effectiveOut;
+            capacityUnitContribs[dId].push(contribRow);
+          }
         });
       }
 
@@ -954,6 +982,24 @@
       };
     });
 
+    org.enterpriseDomainStats = {};
+    (Data.ENTERPRISE_DOMAINS || []).forEach((ed) => {
+      const dem = entDemands[ed.id] || ed.baseDemand;
+      const cap = Math.round(entCaps[ed.id] || 0);
+      const assigned = entUnitCount[ed.id] || 0;
+      const fulfillment = assigned > 0 && dem > 0 ? Math.round((cap / dem) * 100) : 0;
+      org.enterpriseDomainStats[ed.id] = {
+        id: ed.id,
+        kind: ed.kind,
+        relatedDomain: ed.relatedDomain,
+        demand: dem,
+        capacity: cap,
+        fulfillment,
+        assignedUnits: assigned,
+        units: (entCapUnitContribs[ed.id] || []).sort((a, b) => b.output - a.output)
+      };
+    });
+
     org.siloMult = siloMult;
     org.dxOrgBonus = dxOrgBonus;
     org.idleStaffCount = (staffByUnit.__idle__ || []).length;
@@ -1039,7 +1085,10 @@
         const u = Models.getUnitById(org, id);
         (u && u.domains ? u.domains : []).forEach((dId) => {
           entUnitsByDom[dId] = (entUnitsByDom[dId] || 0) + 1;
-          domFulfillSum += org.domainStats && org.domainStats[dId] ? org.domainStats[dId].fulfillment : 100;
+          const ds =
+            (org.domainStats && org.domainStats[dId]) ||
+            (org.enterpriseDomainStats && org.enterpriseDomainStats[dId]);
+          domFulfillSum += ds ? ds.fulfillment : 100;
           domCnt++;
         });
       });
@@ -1051,6 +1100,15 @@
         if (entUnitsByDom[d.id]) {
           const share = entUnitsByDom[d.id] / Math.max(1, totalUnitsByDom[d.id] || 1);
           entDemandShare += dem * share;
+        }
+      });
+      (Data.ENTERPRISE_DOMAINS || []).forEach((ed) => {
+        const dem =
+          (org.enterpriseDomainStats && org.enterpriseDomainStats[ed.id] && org.enterpriseDomainStats[ed.id].demand) ||
+          ed.baseDemand;
+        if (entUnitsByDom[ed.id]) {
+          const share = entUnitsByDom[ed.id] / Math.max(1, totalUnitsByDom[ed.id] || 1);
+          entDemandShare += dem * share * 1.65;
         }
       });
       // 一般会計から法適用移管された細目の需要分を特別会計収益基盤へ加算

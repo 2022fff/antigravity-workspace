@@ -90,6 +90,7 @@
     return JSON.stringify(state, (key, value) => {
       if (
         key === 'domainBreakdowns' ||
+        key === 'enterpriseDomainStats' ||
         key === 'budgetConstraints' ||
         key === 'affairsSummary' ||
         key === 'agg' ||
@@ -1054,6 +1055,10 @@
         if (insideDialog && !isCloseBtn) return;
         return UI.closeModal(app);
       }
+      if (UI.uiState.causalPopoverOpen && action !== 'toggle-causal-panel' && target.closest && target.closest('#causal-diag-root')) {
+        UI.uiState.causalPopoverOpen = false;
+        UI.renderChrome(app);
+      }
       if (action === 'nav-select') {
         const navId = target.getAttribute('data-nav');
         if (navId && UI.openNavCategory) UI.openNavCategory(app, navId);
@@ -1092,9 +1097,6 @@
         UI.tileWindows(app, target.getAttribute('data-mode'));
         UI.renderChrome(app);
         return;
-      }
-      if (UI.uiState.causalPopoverOpen && action !== 'toggle-causal-panel' && target.closest && target.closest('#causal-diag-root')) {
-        UI.uiState.causalPopoverOpen = false;
       }
       if (action === 'adj-ui-scale') {
         const delta = parseFloat(target.getAttribute('data-delta')) || 0;
@@ -1401,13 +1403,22 @@
         }
         case 'ctx-create-domain-unit': {
           const dId = target.getAttribute('data-domain-id');
-          const d = Data.DOMAIN_MAP[dId];
+          const d = Data.getAnyDomain ? Data.getAnyDomain(dId) : Data.DOMAIN_MAP[dId];
           const existing = org.units.find((u) => u.domains && u.domains.indexOf(dId) !== -1);
-          UI.uiState.selectedUnitId = existing && existing.parentId ? existing.parentId : org.rootUnitId;
+          const entParent =
+            d && d.isEnterpriseDomain && !existing && Models.getEnterpriseUnits
+              ? (Models.getEnterpriseUnits(org)[0] || null)
+              : null;
+          UI.uiState.selectedUnitId =
+            existing && existing.parentId ? existing.parentId : entParent ? entParent.id : org.rootUnitId;
           UI.uiState.reorgTab = 'create';
           UI.openWindow(app, 'reorg');
           const nameInp = document.getElementById('reorg-create-name');
-          if (nameInp && d) nameInp.value = Models.generateUniqueUnitName ? Models.generateUniqueUnitName(org, dId, org.namingStyle === 'team' ? '班' : '係') : `${d.shortName}推進係`;
+          if (nameInp && d) {
+            nameInp.value = Models.generateUniqueUnitName
+              ? Models.generateUniqueUnitName(org, dId, org.namingStyle === 'team' ? '班' : '係')
+              : `${d.shortName}推進係`;
+          }
           const chk = document.querySelector(`input[name="reorg-create-domain"][value="${dId}"]`);
           if (chk) chk.checked = true;
           break;

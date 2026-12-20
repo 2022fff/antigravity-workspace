@@ -601,7 +601,8 @@
         if (!existing[cand]) return cand;
       }
     }
-    const base = stems[0] || (Data.DOMAIN_MAP[domainId] ? Data.DOMAIN_MAP[domainId].shortName : '業務');
+    const domRef = Data.getAnyDomain ? Data.getAnyDomain(domainId) : Data.DOMAIN_MAP[domainId];
+    const base = stems[0] || (domRef ? domRef.shortName : '業務');
     for (let n = 2; n <= 30; n++) {
       const cand = `${base}第${n}${suffix}`;
       if (!existing[cand]) return cand;

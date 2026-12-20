@@ -94,11 +94,21 @@
     medical_hosp: true,
     industry_tour: true,
     agri_region: true,
-    elder_welfare: true
+    elder_welfare: true,
+    ent_water: true,
+    ent_sewerage: true,
+    ent_transit: true,
+    ent_hospital: true,
+    ent_utility: true
   };
 
   function inferEnterpriseKind(u, fallbackKind) {
     if (fallbackKind && Data.ENTERPRISE_KINDS && Data.ENTERPRISE_KINDS[fallbackKind]) return fallbackKind;
+    const doms = (u && u.domains) || [];
+    for (let i = 0; i < doms.length; i++) {
+      const ed = Data.ENTERPRISE_DOMAIN_MAP && Data.ENTERPRISE_DOMAIN_MAP[doms[i]];
+      if (ed && ed.kind) return ed.kind;
+    }
     const name = (u && u.name) || '';
     if (/下水|処理場|清掃/.test(name)) return 'sewerage';
     if (/水道/.test(name)) return 'water';
