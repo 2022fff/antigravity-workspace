@@ -29,6 +29,7 @@
     collapsedUnits: {},
     orgTreeFilter: '',
     orgAreaFilter: 'all', // 'all' | 'hq' | 'regional'
+    causalPopoverOpen: false,
     reorgTab: 'edit',
     pickedMoveParentId: null,
     pickedSplitParentBId: null,
@@ -902,6 +903,15 @@
         reorgPoints: org.reorgPoints
       };
 
+      const diagInfo = GovSim.Campaigns && GovSim.Campaigns.computeCausalDiagnostics ? GovSim.Campaigns.computeCausalDiagnostics(state, org) : { status: 'ok', count: 0, topCauses: [] };
+      const diagBtnStyle =
+        diagInfo.status === 'critical'
+          ? 'background:rgba(220,38,38,0.48); border-color:#f87171;'
+          : diagInfo.status === 'warn'
+          ? 'background:rgba(217,119,6,0.38); border-color:#fbbf24;'
+          : 'background:rgba(16,185,129,0.28); border-color:#34d399;';
+      const diagBtnLabel = diagInfo.count > 0 ? `🩺 優先課題 ${diagInfo.count}件` : '🩺 順調';
+
       const kpiHtml = `
         <div class="kpi-chip kpi-primary ${fundFlash}" data-tip="${esc(tips.kpi_budget)} 年間予算規模: ${esc(Data.formatMoney(annualScale))}">
           <span class="kpi-chip-icon">💰</span>
@@ -947,6 +957,9 @@
           <span class="kpi-chip-label">人件費</span>
           <strong class="${(org.finance.personnelRatioPct || 18) > 25 ? 'val-bad' : 'val-good'}">${org.finance.personnelRatioPct || 17.5}%</strong>
         </div>
+        <button type="button" class="kpi-action-pill ${diagInfo.status === 'critical' ? 'is-urgent' : ''}" style="${diagBtnStyle}" data-action="toggle-causal-panel" title="財政・不満・需要不足・未カバー地域・公営企業の最大原因トップ3と1クリック解決導線を表示">
+          ${diagBtnLabel}
+        </button>
         ${diffDef ? `<div class="kpi-chip" data-tip="難易度：${esc(diffDef.label)}（${esc(diffDef.tip)}）"><span>${diffDef.icon}</span><span class="kpi-chip-sub">${esc(diffDef.label)}</span></div>` : ''}
         ${org.crisisState && org.crisisState.fiscalReconstruction ? `<button type="button" class="kpi-action-pill is-urgent" style="background:rgba(185,28,28,0.55); border-color:#f87171;" data-action="open-win" data-win-type="awards">🚨 財政再生中</button>` : ''}
         ${org.crisisState && (org.crisisState.highDissatDays || 0) >= 10 ? `<button type="button" class="kpi-action-pill is-urgent" style="background:rgba(234,88,12,0.5); border-color:#fb923c;" data-action="open-win" data-win-type="awards">⚠️ 不信任警戒(${org.crisisState.highDissatDays}/30日)</button>` : ''}
@@ -956,6 +969,84 @@
       if (kpiEl._lastHtml !== kpiHtml) {
         kpiEl.innerHTML = kpiHtml;
         kpiEl._lastHtml = kpiHtml;
+      }
+
+      // 因果診断ポップオーバー（最大原因トップ3＋1クリック解決導線）
+      const causalEl = document.getElementById('causal-diag-root');
+      if (causalEl) {
+        let causalHtml = '';
+        if (uiState.causalPopoverOpen) {
+          const rowsHtml =
+            diagInfo.topCauses.length === 0
+              ? '<div style="font-size:0.82rem; color:#86efac; padding:0.45rem 0;">✅ 現在、重大な経営課題やボトルネックは検出されていません。</div>'
+              : diagInfo.topCauses
+                  .map((c, idx) => {
+                    const attrStr = Object.keys(c.attrs || {})
+                      .map((k) => `${k}="${esc(c.attrs[k])}"`)
+                      .join(' ');
+                    return `
+                      <div class="causal-item ${c.severity}">
+                        <div class="causal-item-top">
+                          <strong>#${idx + 1} ${c.icon} ${esc(c.title)}</strong>
+                          <span style="color:${c.severity === 'critical' ? '#fca5a5' : '#fde68a'}; font-weight:700; white-space:nowrap;">${esc(c.impactText)}</span>
+                        </div>
+                        <div style="font-size:0.76rem; color:#cbd5e1; margin:0.22rem 0 0.35rem 0;">${esc(c.detail)}</div>
+                        <button type="button" class="btn btn-sm btn-primary" data-action="${esc(c.action)}" ${attrStr}>${esc(c.actionLabel)}</button>
+                      </div>
+                    `;
+                  })
+                  .join('');
+          causalHtml = `
+            <div class="causal-popover">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+                <strong style="font-size:0.9rem;">🩺 因果診断：現在の最大原因トップ3</strong>
+                <button type="button" class="btn btn-sm" data-action="toggle-causal-panel" style="background:rgba(51,65,85,0.9); color:#e2e8f0; border-color:#475569;">✕ 閉じる</button>
+              </div>
+              ${rowsHtml}
+            </div>
+          `;
+        }
+        if (causalEl._lastHtml !== causalHtml) {
+          causalEl.innerHTML = causalHtml;
+          causalEl._lastHtml = causalHtml;
+        }
+      }
+    }
+
+    // ドラマ成果カード（機構改革発令・選挙結果・震源イベント・公営企業更新/広域企業団）
+    const dramaEl = document.getElementById('drama-card-root');
+    if (dramaEl) {
+      const queue = Array.isArray(state.dramaQueue) ? state.dramaQueue.slice(0, 2) : [];
+      const dramaHtml = queue
+        .map((dc) => {
+          const attrStr = Object.keys(dc.actionAttrs || {})
+            .map((k) => `${k}="${esc(dc.actionAttrs[k])}"`)
+            .join(' ');
+          return `
+            <div class="drama-card" data-drama-id="${esc(dc.id)}">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem;">
+                <span style="font-size:0.74rem; font-weight:800; color:#7dd3fc;">${esc(dc.badge)} ${dc.dateStr ? `(${esc(dc.dateStr)})` : ''}</span>
+                <button type="button" class="btn btn-sm" style="padding:0 5px; font-size:0.72rem; background:rgba(51,65,85,0.8); color:#cbd5e1; border-color:#475569;" data-action="dismiss-drama-card" data-drama-id="${esc(dc.id)}" title="閉じる">✕</button>
+              </div>
+              <strong style="display:block; font-size:0.88rem; margin-top:2px;">${esc(dc.title)}</strong>
+              ${
+                dc.before || dc.after
+                  ? `<div class="drama-diff-row"><span style="color:#94a3b8;">${esc(dc.before)}</span><span style="color:#38bdf8; font-weight:800;">→</span><strong style="color:#86efac;">${esc(dc.after)}</strong></div>`
+                  : ''
+              }
+              ${dc.detail ? `<div style="font-size:0.75rem; color:#cbd5e1; margin-bottom:0.32rem;">${esc(dc.detail)}</div>` : ''}
+              ${
+                dc.action && dc.actionLabel
+                  ? `<button type="button" class="btn btn-sm btn-primary" data-action="${esc(dc.action)}" ${attrStr}>${esc(dc.actionLabel)}</button>`
+                  : ''
+              }
+            </div>
+          `;
+        })
+        .join('');
+      if (dramaEl._lastHtml !== dramaHtml) {
+        dramaEl.innerHTML = dramaHtml;
+        dramaEl._lastHtml = dramaHtml;
       }
     }
 

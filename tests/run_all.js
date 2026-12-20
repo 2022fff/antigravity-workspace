@@ -1165,6 +1165,110 @@ function loadApp() {
     );
   }
 
+  // ── 15. v2.0.0 Phase 3: Public Enterprise Systematization, Causal Diagnostics & Drama Cards ──
+  console.log('\n=== 15. v2.0.0 Phase 3: Public Enterprise Systematization, Causal Diagnostics & Drama Cards ===');
+  {
+    const stP3 = Sim.createNewGameState({ year: 2025, difficulty: 'normal', selectedTier: 'municipality', mapSeed: 20251221 });
+    const muniP3 = Juris.getOrgByTier(stP3, 'municipality');
+    muniP3.reorgPoints = 120;
+    const Campaigns = ctx.GovSim.Campaigns;
+
+    // 1. Dedicated 5 enterprise kinds + enterpriseEligible sub-items
+    const reqKinds = ['water', 'sewerage', 'transit', 'hospital', 'utility'];
+    check(
+      reqKinds.every((k) => Data.ENTERPRISE_KINDS[k] && Array.isArray(Data.ENTERPRISE_KINDS[k].subDuties) && Data.ENTERPRISE_KINDS[k].subDuties.length >= 3),
+      'all 5 dedicated enterprise kinds define subDuties, aging, outsource & consortium parameters'
+    );
+    const eligibleSubs = Juris.SUB_ITEMS.filter((s) => s.enterpriseEligible);
+    check(eligibleSubs.length >= 10, `enterpriseEligible general sub-items tagged (${eligibleSubs.length} >= 10)`);
+
+    // 2. Facility renewal investment & drama card
+    const entUnit = Models.getEnterpriseUnits(muniP3)[0];
+    check(Boolean(entUnit), `municipality starts with public enterprise (${entUnit && entUnit.name})`);
+    Models.ensureEnterpriseConfig(muniP3, entUnit);
+    entUnit.enterpriseConfig.agingPct = 74;
+    Sim.recalculateOrg(stP3, muniP3);
+    const finOld = Sim.computeMonthlyFinance(stP3, muniP3);
+    const entItemOld = finOld.enterpriseSummary.items.find((i) => i.unitId === entUnit.id);
+    check(entItemOld && entItemOld.accidentRiskPct > 0, `aged enterprise (${entItemOld.agingPct}%) surfaces accident risk (${entItemOld.accidentRiskPct}%)`);
+
+    const renRes = Models.investEnterpriseRenewalAction(stP3, muniP3, entUnit.id);
+    check(
+      renRes.ok && renRes.afterAging < renRes.beforeAging && (stP3.dramaQueue || []).some((d) => d.kind === 'enterprise_renewal'),
+      `investEnterpriseRenewalAction lowers aging (${renRes.beforeAging}% -> ${renRes.afterAging}%) & emits drama card`
+    );
+
+    // 3. Outsourcing & Regional Consortium trade-offs
+    const baseRenewalCost = Models.calcEnterpriseRenewalCost(muniP3, entUnit);
+    const basePower = Juris.computePower(stP3, muniP3);
+    const outRes = Models.setEnterpriseManagementModeAction(stP3, muniP3, entUnit.id, 'outsourced');
+    const finOut = Sim.computeMonthlyFinance(stP3, muniP3);
+    const entOut = finOut.enterpriseSummary.items.find((i) => i.unitId === entUnit.id);
+    check(
+      outRes.ok && entOut.managementMode === 'outsourced' && entOut.outsourceFee > 0 && entOut.effectiveNeededStaff < entOut.quota,
+      `outsourced mode cuts needed staff (${entOut.quota} -> ${entOut.effectiveNeededStaff}) with delegation fee (${entOut.outsourceFee})`
+    );
+
+    // Ensure parliament majority so consortium passes cleanly
+    const parlP3 = ctx.GovSim.Parliament.ensureParliamentState(stP3, muniP3);
+    parlP3.parties.forEach((p, idx) => { p.seats = idx === 0 ? Math.ceil(parlP3.totalSeats * 0.7) : Math.floor((parlP3.totalSeats * 0.3) / Math.max(1, parlP3.parties.length - 1)); });
+    const conRes = Models.setEnterpriseManagementModeAction(stP3, muniP3, entUnit.id, 'consortium');
+    const conRenewalCost = Models.calcEnterpriseRenewalCost(muniP3, entUnit);
+    const conPower = Juris.computePower(stP3, muniP3);
+    Models.adjustEnterpriseFeeAction(stP3, muniP3, entUnit.id, 50);
+    check(
+      conRes.ok && conRenewalCost < baseRenewalCost && conPower < basePower && entUnit.enterpriseConfig.feeIndex <= 115,
+      `consortium cuts renewal cost (${baseRenewalCost} -> ${conRenewalCost}), lowers authority (${basePower} -> ${conPower}) & caps solo fee <= 115%`
+    );
+    const dirRes = Models.setEnterpriseManagementModeAction(stP3, muniP3, entUnit.id, 'direct');
+    check(dirRes.ok && Juris.computePower(stP3, muniP3) === basePower, 'returning to direct mode restores full authority');
+
+    // 4. Planned subsidy toggle & general-to-enterprise sub-item mutual transfer
+    const subRes = Models.toggleEnterpriseSubsidyAction(stP3, muniP3, entUnit.id);
+    check(subRes.ok && subRes.subsidyMode === 'support', 'toggleEnterpriseSubsidyAction enables planned general transfer');
+    const ownedElig = Juris.getOwnedSubs(stP3, muniP3).find((s) => s.enterpriseEligible);
+    const revBeforeXfer = Sim.computeMonthlyFinance(stP3, muniP3).enterpriseSummary.items[0].revenue;
+    const xferIn = Models.transferSubItemEnterpriseAction(stP3, muniP3, ownedElig.id, entUnit.id);
+    const revAfterXfer = Sim.computeMonthlyFinance(stP3, muniP3).enterpriseSummary.items[0].revenue;
+    const xferOut = Models.transferSubItemEnterpriseAction(stP3, muniP3, ownedElig.id);
+    check(
+      xferIn.ok && xferIn.transferred && revAfterXfer > revBeforeXfer && xferOut.ok && !xferOut.transferred,
+      `sub-item mutual transfer (${ownedElig.name}) lifts enterprise revenue (${revBeforeXfer} -> ${revAfterXfer}) & reverts cleanly`
+    );
+
+    // 5. Causal Diagnostics Engine + Election/Reorg Drama Cards + Save Strip
+    entUnit.enterpriseConfig.agingPct = 76;
+    const diag = Campaigns.computeCausalDiagnostics(stP3, muniP3);
+    check(
+      diag && diag.topCauses.length >= 1 && diag.topCauses.length <= 3 && diag.topCauses.every((c) => c.title && c.impactText && c.action && c.actionLabel),
+      `computeCausalDiagnostics surfaces top ${diag.topCauses.length} actionable root causes (${diag.topCauses.map((c) => c.id).join(', ')})`
+    );
+    ctx.GovSim.Parliament.holdElection(stP3, muniP3);
+    check((stP3.dramaQueue || []).some((d) => d.kind === 'election'), 'holdElection emits election drama outcome card');
+
+    // 6. UI rendering & save cache stripping
+    const entHtml = Charts.renderEnterprisesHtml(stP3, muniP3);
+    check(
+      entHtml.includes('invest-enterprise-renewal') &&
+        entHtml.includes('set-enterprise-mode') &&
+        entHtml.includes('toggle-enterprise-subsidy') &&
+        entHtml.includes('transfer-sub-enterprise'),
+      'Enterprise Accounting panel renders renewal, outsourcing/consortium, subsidy & sub-item transfer UI'
+    );
+    const prevStP3 = App.state;
+    App.state = stP3;
+    let p3Save = '';
+    const origSet3 = ctx.localStorage.setItem;
+    ctx.localStorage.setItem = (k, v) => { p3Save = v; };
+    App.saveToStorage(true);
+    ctx.localStorage.setItem = origSet3;
+    App.state = prevStP3;
+    check(
+      !p3Save.includes('"dramaQueue"') && !p3Save.includes('"lastEnterpriseSummary"'),
+      `Phase 3 save strips ephemeral dramaQueue & lastEnterpriseSummary (${Math.round(p3Save.length / 1024)} KB)`
+    );
+  }
+
   console.log(fails === 0 ? '\nALL REPOSITORY TESTS PASSED' : `\n${fails} FAILURE(S)`);
   process.exit(fails ? 1 : 0);
 })();

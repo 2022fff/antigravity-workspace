@@ -394,6 +394,178 @@
     return false;
   }
 
+  // ====== v2.0 Phase 3: 因果診断（最大原因トップ3＋1クリック解決導線）＆ ドラマ成果カード ======
+  function pushDramaCard(state, card) {
+    if (!state || !card) return null;
+    if (!Array.isArray(state.dramaQueue)) state.dramaQueue = [];
+    const entry = Object.assign(
+      {
+        id: `dr_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        dateStr: state.date ? Models.formatYearMonth(state.date) : '',
+        kind: 'milestone',
+        badge: '📣 成果レポート',
+        title: '',
+        before: '',
+        after: '',
+        detail: '',
+        action: null,
+        actionLabel: null,
+        actionAttrs: null
+      },
+      card
+    );
+    state.dramaQueue.unshift(entry);
+    if (state.dramaQueue.length > 6) state.dramaQueue.length = 6;
+    return entry;
+  }
+
+  function dismissDramaCard(state, cardId) {
+    if (!state || !Array.isArray(state.dramaQueue)) return;
+    if (!cardId) {
+      state.dramaQueue = [];
+      return;
+    }
+    state.dramaQueue = state.dramaQueue.filter((c) => c.id !== cardId);
+  }
+
+  function computeCausalDiagnostics(state, org) {
+    if (!state || !org) return { status: 'ok', count: 0, topCauses: [] };
+    const causes = [];
+    const fin = GovSim.Sim && GovSim.Sim.computeMonthlyFinance ? GovSim.Sim.computeMonthlyFinance(state, org) : null;
+    const bal = fin ? fin.balance : (org.finance && org.finance.lastMonthlyBalance) || 0;
+    const fund = (org.finance && org.finance.fund) || 0;
+    const annual = org.annualBudgetManYen || 14400000;
+
+    // 1. 財政赤字・基金圧迫
+    if (bal < -500 || fund < annual * 0.05) {
+      const sev = fund < 0 || bal < -annual / 12 * 0.08 ? 'critical' : 'warn';
+      const drivers = [];
+      if (fin && fin.personnelRatioPct > 23) drivers.push(`人件費比率${fin.personnelRatioPct}%`);
+      if (fin && fin.enterpriseTransfer < -100) drivers.push(`公営企業赤字補填 ${Data.formatMoney(-fin.enterpriseTransfer)}/月`);
+      if (fin && fin.regionalOfficeOverhead > 3000) drivers.push(`出先施設費 ${Data.formatMoney(fin.regionalOfficeOverhead)}/月`);
+      const parl = Parliament ? Parliament.ensureParliamentState(state, org) : null;
+      if (parl && parl.provisionalMode) drivers.push('暫定予算による執行停滞');
+      causes.push({
+        id: 'fiscal',
+        score: (sev === 'critical' ? 95 : 68) + Math.min(25, Math.abs(bal) / Math.max(1, annual / 120)),
+        severity: sev,
+        icon: '💰',
+        title: fund < 0 ? '財政調整基金が枯渇（赤字転落）' : '月次収支の赤字が拡大',
+        impactText: `${bal >= 0 ? '+' : ''}${Data.formatMoney(bal)}/月`,
+        detail: drivers.length > 0 ? `主因：${drivers.join('・')}` : '歳出が歳入を上回っています。予算配分・料金・人件費を見直してください。',
+        action: 'open-win',
+        actionLabel: '🏛️ 議会・予算配分を開く',
+        attrs: { 'data-win-type': 'parliament' }
+      });
+    }
+
+    // 2. 分野充足不足（人員/予算ボトルネック）
+    let worstDom = null;
+    let worstF = 999;
+    let shortageCount = 0;
+    Data.DOMAINS.forEach((d) => {
+      const stD = org.domainStats && org.domainStats[d.id];
+      const f = stD ? stD.fulfillment : 100;
+      if (f < 85) shortageCount++;
+      if (f < worstF) {
+        worstF = f;
+        worstDom = d;
+      }
+    });
+    if (worstDom && (shortageCount >= 1 || worstF < 85)) {
+      const sev = worstF < 70 || shortageCount >= 4 ? 'critical' : 'warn';
+      const vacantUnit = (org.units || []).find(
+        (u) =>
+          u.parentId !== null &&
+          (u.domains || []).indexOf(worstDom.id) !== -1 &&
+          Models.getUnitAggregate(org, u.id).directHeadcount < (u.quota || 0)
+      );
+      causes.push({
+        id: 'shortage',
+        score: (sev === 'critical' ? 90 : 62) + Math.max(0, 88 - worstF),
+        severity: sev,
+        icon: '📊',
+        title: `「${worstDom.shortName}」など ${shortageCount}分野で処理力不足`,
+        impactText: `最低充足 ${worstF}%`,
+        detail: vacantUnit
+          ? `担当「${vacantUnit.name}」に欠員あり。1クリック補充または会計年度任用で即回復できます。`
+          : `「${worstDom.name}」の需要が処理力を上回り残務・不満が増加中です。`,
+        action: vacantUnit ? 'quick-reinforce-unit' : 'open-win',
+        actionLabel: vacantUnit ? `⚡ ${vacantUnit.name}を1クリック補充` : '📊 需要・臨任対応を開く',
+        attrs: vacantUnit ? { 'data-unit-id': vacantUnit.id } : { 'data-win-type': 'demand' }
+      });
+    }
+
+    // 3. 未カバー地域の放置（地図空間カバレッジ）
+    const sp = org.spatialSummary;
+    if (sp && sp.uncoveredZoneCount > 0) {
+      const sev = sp.uncoveredZoneCount >= 4 || sp.avgCoveragePct < 70 ? 'critical' : 'warn';
+      const targetZoneId = (sp.uncoveredZoneIds && sp.uncoveredZoneIds[0]) || null;
+      const neglectMonthly = Math.round((sp.regionalNeglectPenalty || 0) * 30 * 10) / 10;
+      causes.push({
+        id: 'uncovered',
+        score: (sev === 'critical' ? 84 : 58) + sp.uncoveredZoneCount * 4,
+        severity: sev,
+        icon: '🗺️',
+        title: `地方機関の未カバー地域が ${sp.uncoveredZoneCount}箇所`,
+        impactText: `カバー率 ${sp.avgCoveragePct}%（不満+${neglectMonthly}pt/月）`,
+        detail: '本庁からの距離減衰により現場系業務の効率低下と地域不満が発生しています。',
+        action: targetZoneId ? 'focus-region-on-map' : 'nav-select',
+        actionLabel: '🗺️ 未カバー地区へカメラ移動',
+        attrs: targetZoneId ? { 'data-region-id': targetZoneId } : { 'data-nav': 'map' }
+      });
+    }
+
+    // 4. 地方公営企業の赤字・施設老朽化
+    const entItems = (fin && fin.enterpriseSummary && fin.enterpriseSummary.items) || [];
+    const badEnt = entItems
+      .slice()
+      .sort((a, b) => (a.balance < 0 ? -1 : 0) - (b.balance < 0 ? -1 : 0) || b.agingPct - a.agingPct)[0];
+    if (badEnt && (badEnt.balance < 0 || badEnt.agingPct >= 62)) {
+      const isDef = badEnt.balance < 0;
+      const isOld = badEnt.agingPct >= 62;
+      const sev = badEnt.agingPct >= 75 || badEnt.transferToGeneral < -2000 ? 'critical' : 'warn';
+      causes.push({
+        id: 'enterprise',
+        score: (sev === 'critical' ? 86 : 60) + (isOld ? Math.round(badEnt.agingPct - 55) : 10),
+        severity: sev,
+        icon: '🏭',
+        title: isOld ? `公営企業「${badEnt.name}」の施設老朽化が深刻` : `公営企業「${badEnt.name}」が赤字計上`,
+        impactText: isOld ? `老朽化 ${Math.round(badEnt.agingPct)}%（事故率${badEnt.accidentRiskPct}%）` : `${Data.formatMoney(badEnt.balance)}/月`,
+        detail: isOld
+          ? '更新投資を先送りすると突発漏水・運行障害のリスクが高まります。'
+          : '料金水準の見直し・民間委託・広域企業団化で独立採算を回復できます。',
+        action: isOld ? 'invest-enterprise-renewal' : 'open-enterprise-tab',
+        actionLabel: isOld ? `🔧 ${badEnt.name}を更新投資` : '🏭 公営企業会計を開く',
+        attrs: isOld ? { 'data-unit-id': badEnt.unitId } : {}
+      });
+    }
+
+    // 5. 住民不満の急上昇
+    const dissat = org.dissatisfaction || 0;
+    if (dissat >= 32) {
+      const sev = dissat >= 60 ? 'critical' : 'warn';
+      causes.push({
+        id: 'dissat',
+        score: (sev === 'critical' ? 88 : 56) + Math.round(dissat * 0.4),
+        severity: sev,
+        icon: '😠',
+        title: dissat >= 60 ? '住民不満が危険水準（不信任リスク）' : '住民不満が上昇傾向',
+        impactText: `不満度 ${dissat.toFixed(1)}%`,
+        detail: '業務不足・未カバー地域放置・料金高騰が複合しています。優先課題から解消してください。',
+        action: 'open-win',
+        actionLabel: '📊 需要・業務状況を開く',
+        attrs: { 'data-win-type': 'demand' }
+      });
+    }
+
+    causes.sort((a, b) => b.score - a.score);
+    const topCauses = causes.slice(0, 3);
+    const hasCrit = topCauses.some((c) => c.severity === 'critical');
+    const status = hasCrit ? 'critical' : topCauses.length > 0 ? 'warn' : 'ok';
+    return { status, count: topCauses.length, topCauses };
+  }
+
   GovSim.Campaigns = {
     ACHIEVEMENT_DEFS,
     ACHIEVEMENT_MAP,
@@ -403,6 +575,9 @@
     checkAchievements,
     stepDailyCrisis,
     stepMonthlyCrisis,
-    markOnboardingStep
+    markOnboardingStep,
+    pushDramaCard,
+    dismissDramaCard,
+    computeCausalDiagnostics
   };
 })();

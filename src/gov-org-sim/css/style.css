@@ -3213,6 +3213,94 @@ textarea:focus-visible,
   border: 1px solid rgba(148, 163, 184, 0.4);
 }
 
+/* ====== v2.0.0 Phase 3: 公営企業老朽化/経営改革・因果診断ポップオーバー・ドラマ成果カード ====== */
+.ent-aging-track {
+  height: 0.5rem;
+  background: #e2e8f0;
+  border-radius: 99px;
+  overflow: hidden;
+}
+.ent-aging-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.2s ease;
+}
+.ent-mode-bar {
+  margin-top: 0.35rem;
+  padding: 0.36rem 0.5rem;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.36rem;
+}
+.causal-diag-root {
+  position: fixed;
+  top: 5.4rem;
+  right: 1rem;
+  z-index: 7600;
+  width: min(27rem, 92vw);
+  pointer-events: none;
+}
+.causal-popover {
+  pointer-events: auto;
+  background: rgba(15, 23, 42, 0.96);
+  color: #f1f5f9;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 0.6rem;
+  padding: 0.65rem 0.8rem;
+  box-shadow: 0 18px 40px rgba(2, 6, 23, 0.58);
+  backdrop-filter: blur(8px);
+}
+.causal-item {
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-left: 4px solid #f59e0b;
+  border-radius: 0.42rem;
+  padding: 0.48rem 0.6rem;
+  margin-top: 0.45rem;
+}
+.causal-item.critical { border-left-color: #ef4444; }
+.causal-item-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+}
+.drama-card-root {
+  position: fixed;
+  left: 5.2rem;
+  bottom: 3.1rem;
+  z-index: 7400;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  width: min(24rem, 88vw);
+  pointer-events: none;
+}
+.drama-card {
+  pointer-events: auto;
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(30, 41, 59, 0.95));
+  color: #f8fafc;
+  border: 1px solid rgba(96, 165, 250, 0.55);
+  border-left: 4px solid #38bdf8;
+  border-radius: 0.55rem;
+  padding: 0.58rem 0.72rem;
+  box-shadow: 0 14px 34px rgba(2, 6, 23, 0.5);
+  animation: toast-in 0.18s ease-out both;
+}
+.drama-diff-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin: 0.34rem 0;
+  font-size: 0.77rem;
+  padding: 0.28rem 0.45rem;
+  border-radius: 0.34rem;
+  background: rgba(15, 23, 42, 0.7);
+}
+
+
 
 
 

@@ -41,6 +41,7 @@
         org.personnelBudgetUnitScale = rawUnits > 0 ? (org.annualBudgetManYen / 12) * 0.162 / rawUnits : 45;
       }
       Models.ensureOrgReorgState(org);
+      if (!org.enterpriseSubItems) org.enterpriseSubItems = {};
       org.units.forEach((u) => {
         if (!u.unitType) u.unitType = u.parentId === null ? '本省・本庁' : u.domains && u.domains.length > 0 ? '係' : '課';
         if (!u.overheadTier) u.overheadTier = u.parentId === null ? 'root' : Data.getUnitTypeMeta(u.unitType).overheadTier;
@@ -51,6 +52,7 @@
         if (!u.staffPriority) u.staffPriority = 'normal';
         if (u.preferredJobType === undefined) u.preferredJobType = null;
         if (u.staffLocked === undefined) u.staffLocked = false;
+        if (u.isEnterprise && Models.ensureEnterpriseConfig) Models.ensureEnterpriseConfig(org, u);
       });
       const fallbackPos = org.positions[org.positions.length - 2] || org.positions[0];
       org.staff.forEach((s) => {
@@ -97,6 +99,8 @@
         key === 'zoneDemands' ||
         key === 'mapRuntime' ||
         key === 'supervisorCommandPct' ||
+        key === 'dramaQueue' ||
+        key === 'lastEnterpriseSummary' ||
         key === '_seamless' ||
         key === '_seamlessSig'
       ) {
@@ -1089,6 +1093,9 @@
         UI.renderChrome(app);
         return;
       }
+      if (UI.uiState.causalPopoverOpen && action !== 'toggle-causal-panel' && target.closest && target.closest('#causal-diag-root')) {
+        UI.uiState.causalPopoverOpen = false;
+      }
       if (action === 'adj-ui-scale') {
         const delta = parseFloat(target.getAttribute('data-delta')) || 0;
         applyUiScale((UI.uiState.uiScale || 1.0) + delta, true);
@@ -1805,6 +1812,66 @@
           const res = Models.adjustEnterpriseFeeAction(app.state, org, target.getAttribute('data-unit-id'), delta);
           if (!res.ok) return UI.showToast('料金改定エラー', res.error, 'warn');
           UI.renderAll(app, false);
+          break;
+        }
+        case 'invest-enterprise-renewal': {
+          const res = Models.investEnterpriseRenewalAction(app.state, org, target.getAttribute('data-unit-id'));
+          if (!res.ok) return UI.showToast('施設更新エラー', res.error, 'warn');
+          UI.uiState.causalPopoverOpen = false;
+          UI.renderAll(app, false);
+          UI.showToast('🔧 施設更新投資を完了', `${res.unit.name}：老朽化 ${res.beforeAging}% → ${res.afterAging}%（${Data.formatMoney(res.cost)}）`, 'info');
+          break;
+        }
+        case 'set-enterprise-mode': {
+          const mode = target.getAttribute('data-mode');
+          const res = Models.setEnterpriseManagementModeAction(app.state, org, target.getAttribute('data-unit-id'), mode);
+          if (!res.ok) return UI.showToast('経営形態変更エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast('🏭 公営企業の経営形態を変更', `${res.unit.name}（-${res.costPt}Pt）`, 'info');
+          break;
+        }
+        case 'toggle-enterprise-subsidy': {
+          const res = Models.toggleEnterpriseSubsidyAction(app.state, org, target.getAttribute('data-unit-id'));
+          if (!res.ok) return UI.showToast('繰出設定エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast(
+            res.subsidyMode === 'support' ? '💸 計画繰出をONにしました' : '💸 計画繰出をOFFにしました',
+            `${res.unit.name}（${res.subsidyMode === 'support' ? '一般会計支援で老朽化＆不満抑制' : '独立採算厳守'}）`,
+            'info'
+          );
+          break;
+        }
+        case 'transfer-sub-enterprise': {
+          const subId = target.getAttribute('data-sub-id');
+          const entId = target.getAttribute('data-unit-id') || null;
+          const res = Models.transferSubItemEnterpriseAction(app.state, org, subId, entId);
+          if (!res.ok) return UI.showToast('公営企業移管エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast(
+            res.transferred ? '🏭 公営企業（特別会計）へ移管' : '🏛️ 一般会計直営へ復帰',
+            res.transferred ? `「${res.sub.name}」を「${res.enterprise.name}」へ法適用移管しました。` : `「${res.sub.name}」を一般会計直営へ戻しました。`,
+            'info'
+          );
+          break;
+        }
+        case 'open-enterprise-tab': {
+          UI.uiState.causalPopoverOpen = false;
+          UI.uiState.statsSubTab = 'enterprise';
+          UI.openWindow(app, 'stats');
+          UI.renderAll(app, false);
+          break;
+        }
+        case 'toggle-causal-panel': {
+          UI.uiState.causalPopoverOpen = !UI.uiState.causalPopoverOpen;
+          UI.renderChrome(app);
+          break;
+        }
+        case 'dismiss-drama-card': {
+          const drId = target.getAttribute('data-drama-id') || null;
+          if (GovSim.Campaigns && GovSim.Campaigns.dismissDramaCard) {
+            GovSim.Campaigns.dismissDramaCard(app.state, drId);
+          }
+          UI.renderChrome(app);
           break;
         }
         case 'toggle-demand-breakdown': {

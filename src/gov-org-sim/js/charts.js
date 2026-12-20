@@ -376,12 +376,18 @@
     `;
   }
 
-  // 4. 地方公営企業会計（特別会計・独立採算制）パネル
+  // 4. 地方公営企業会計（特別会計・独立採算制・老朽化＆経営改革）パネル
   function renderEnterprisesHtml(state, org) {
     const fin = Sim.computeMonthlyFinance(state, org);
     const entSum = fin.enterpriseSummary || { items: [] };
     const canEdit = !org.aiControlled;
-    const topUnits = Models.getChildrenUnits(org, org.rootUnitId).filter((u) => !u.isEnterprise);
+    const topUnits = Models.getChildrenUnits(org, org.rootUnitId).filter((u) => !u.isEnterprise && !u.isRegionalOffice && !u.regionId);
+    const Juris = GovSim.Juris;
+    const ownedEligibleSubs =
+      Juris && org.tier !== 'ministry'
+        ? Juris.getOwnedSubs(state, org).filter((s) => s.enterpriseEligible)
+        : [];
+    const entSubMap = org.enterpriseSubItems || {};
 
     const cardsHtml =
       entSum.items.length === 0
@@ -393,32 +399,52 @@
                 it.transferToGeneral > 0
                   ? `<span class="mini-pill good">一般会計へ黒字繰出 +${esc(Data.formatMoney(it.transferToGeneral))}/月</span>`
                   : it.transferToGeneral < 0
-                  ? `<span class="mini-pill danger">一般会計から赤字補填 −${esc(Data.formatMoney(-it.transferToGeneral))}/月</span>`
+                  ? `<span class="mini-pill danger">一般会計から繰出補填 −${esc(Data.formatMoney(-it.transferToGeneral))}/月</span>`
                   : '<span class="mini-pill">一般会計繰出なし（独立採算維持）</span>';
+              const agingColor = it.agingPct >= 70 ? '#dc2626' : it.agingPct >= 50 ? '#d97706' : '#059669';
+              const modeBadges = {
+                direct: '🏛️ 単独直営',
+                outsourced: '🤝 民間委託中',
+                consortium: '🌐 広域企業団'
+              };
+              const dutiesHtml = (it.subDuties || [])
+                .map((d) => `<span class="mini-pill" style="background:#f1f5f9; color:#334155;">${esc(d)}</span>`)
+                .join(' ');
+              const xferSubsHtml = (it.transferredSubIds || [])
+                .map((sid) => {
+                  const s = Juris && Juris.SUB_MAP ? Juris.SUB_MAP[sid] : null;
+                  return s
+                    ? `<button type="button" class="btn btn-sm" style="font-size:0.72rem; padding:1px 6px;" data-action="transfer-sub-enterprise" data-sub-id="${esc(sid)}" ${!canEdit ? 'disabled' : ''} title="クリックで一般会計直営へ戻す（-3Pt）">🏭 ${esc(s.name)} ↩</button>`
+                    : '';
+                })
+                .join(' ');
               return `
-                <div style="border:1.5px solid #99f6e4; border-left:4px solid #0d9488; border-radius:0.48rem; padding:0.65rem 0.8rem; margin-bottom:0.6rem; background:#ffffff;">
+                <div style="border:1.5px solid #99f6e4; border-left:4px solid #0d9488; border-radius:0.48rem; padding:0.65rem 0.8rem; margin-bottom:0.65rem; background:#ffffff;">
                   <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
-                    <div>
+                    <div style="display:flex; align-items:center; gap:0.35rem; flex-wrap:wrap;">
                       <strong style="font-size:0.98rem; color:#0f172a;">${it.icon} ${esc(it.name)}</strong>
                       <span class="mini-pill" style="background:#ccfbf1; color:#115e59;">${esc(it.kindLabel)}</span>
-                      <span style="font-size:0.8rem; color:#64748b;">正規${it.headcount}名${it.fiscalCount > 0 ? `＋臨任${it.fiscalCount}名` : ''}</span>
+                      <span class="mini-pill" style="background:#eef2ff; color:#3730a3;">${modeBadges[it.managementMode] || modeBadges.direct}</span>
+                      <span style="font-size:0.78rem; color:#64748b;">正規${it.headcount}名(目安${it.effectiveNeededStaff}名)${it.fiscalCount > 0 ? `＋臨任${it.fiscalCount}名` : ''} ／ 充足<strong>${it.fulfillmentPct}%</strong></span>
                     </div>
                     <div style="display:flex; gap:0.35rem; align-items:center;">
                       <button type="button" class="btn btn-sm" data-action="focus-unit-in-org" data-unit-id="${esc(it.unitId)}">🗂️ 組織図</button>
                       <button type="button" class="btn btn-sm btn-danger" data-action="toggle-enterprise" data-unit-id="${esc(it.unitId)}" ${!canEdit ? 'disabled' : ''}>一般会計へ戻す</button>
                     </div>
                   </div>
+                  ${dutiesHtml ? `<div style="display:flex; gap:0.25rem; flex-wrap:wrap; margin-top:0.32rem;">${dutiesHtml}</div>` : ''}
+
                   <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:0.4rem; margin:0.5rem 0; font-size:0.8rem;">
                     <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:4px; padding:0.32rem 0.45rem;">
                       <div style="color:#64748b; font-size:0.74rem;">月次料金収入</div>
                       <strong>${esc(Data.formatMoney(it.revenue))}</strong>
                     </div>
                     <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:4px; padding:0.32rem 0.45rem;">
-                      <div style="color:#64748b; font-size:0.74rem;">月次事業費用</div>
+                      <div style="color:#64748b; font-size:0.74rem;">月次事業費用${it.outsourceFee > 0 ? ` (委託${esc(Data.formatMoney(it.outsourceFee))})` : ''}</div>
                       <strong>${esc(Data.formatMoney(it.expense))}</strong>
                     </div>
                     <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:4px; padding:0.32rem 0.45rem;">
-                      <div style="color:#64748b; font-size:0.74rem;">企業月次収支</div>
+                      <div style="color:#64748b; font-size:0.74rem;">企業月次純損益</div>
                       <strong class="${balCls}">${it.balance >= 0 ? '+' : ''}${esc(Data.formatMoney(it.balance))}</strong>
                     </div>
                     <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:4px; padding:0.32rem 0.45rem;">
@@ -426,8 +452,34 @@
                       <strong>${esc(Data.formatMoney(it.reserveFund))}</strong>
                     </div>
                   </div>
-                  <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; font-size:0.82rem;">
-                    <div>${trTxt}</div>
+
+                  <div style="display:flex; align-items:center; gap:0.55rem; margin:0.38rem 0; flex-wrap:wrap; font-size:0.78rem;">
+                    <span style="font-weight:700; color:${agingColor};">🏗️ 施設老朽化 ${Math.round(it.agingPct)}%</span>
+                    <div class="ent-aging-track" style="flex:1; min-width:7rem;">
+                      <div class="ent-aging-fill" style="width:${Math.min(100, Math.round(it.agingPct))}%; background:${agingColor};"></div>
+                    </div>
+                    <span style="color:${it.accidentRiskPct > 0 ? '#dc2626' : '#64748b'}; font-weight:${it.accidentRiskPct > 0 ? '700' : '400'};">
+                      ${it.accidentRiskPct > 0 ? `⚠事故リスク ${it.accidentRiskPct}%` : '稼働安定'}
+                    </span>
+                    <button type="button" class="btn btn-sm btn-primary" data-action="invest-enterprise-renewal" data-unit-id="${esc(it.unitId)}" ${!canEdit || it.agingPct <= 8 ? 'disabled' : ''} title="老朽化度を-35%改善します（企業留保金を優先充当・不足分は一般基金）">
+                      🔧 更新投資 (${esc(Data.formatMoney(it.renewalCost))})
+                    </button>
+                  </div>
+
+                  <div class="ent-mode-bar">
+                    <div style="display:flex; align-items:center; gap:0.25rem; flex-wrap:wrap;">
+                      <span style="font-size:0.76rem; color:#475569; font-weight:700;">経営形態:</span>
+                      <button type="button" class="btn btn-sm ${it.managementMode === 'direct' ? 'btn-primary' : ''}" data-action="set-enterprise-mode" data-unit-id="${esc(it.unitId)}" data-mode="direct" ${!canEdit ? 'disabled' : ''} title="自治体単独直営（独自料金80〜130%・フル権限）">🏛️ 直営</button>
+                      <button type="button" class="btn btn-sm ${it.managementMode === 'outsourced' ? 'btn-primary' : ''}" data-action="set-enterprise-mode" data-unit-id="${esc(it.unitId)}" data-mode="outsourced" ${!canEdit ? 'disabled' : ''} title="指定管理者・コンセッション委託（必要人員-45%・委託費発生・監督手薄時リスク増／-5Pt）">🤝 民間委託 (-5Pt)</button>
+                      <button type="button" class="btn btn-sm ${it.managementMode === 'consortium' ? 'btn-primary' : ''}" data-action="set-enterprise-mode" data-unit-id="${esc(it.unitId)}" data-mode="consortium" ${!canEdit ? 'disabled' : ''} title="県市共同の広域企業団を設立（固定・更新費-25%／単独権限低下＆料金幅90〜115%／議会過半数・-8Pt）">🌐 広域企業団 (-8Pt)</button>
+                      <button type="button" class="btn btn-sm ${it.subsidyMode === 'support' ? 'btn-primary' : ''}" data-action="toggle-enterprise-subsidy" data-unit-id="${esc(it.unitId)}" ${!canEdit ? 'disabled' : ''} title="一般会計から計画繰出を行い料金負担と老朽化進行を抑えます">
+                        ${it.subsidyMode === 'support' ? '💸 計画繰出ON' : '💸 計画繰出OFF'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; font-size:0.82rem; margin-top:0.42rem;">
+                    <div>${trTxt}${it.underSupervised ? ' <span class="mini-pill danger">⚠委託監督不足(2名未満)</span>' : ''}</div>
                     <div style="display:flex; align-items:center; gap:0.3rem;">
                       <span style="color:#475569;">${esc(it.feeLabel)}水準:</span>
                       <button type="button" class="btn btn-sm" data-action="adj-enterprise-fee" data-unit-id="${esc(it.unitId)}" data-delta="-5" ${!canEdit ? 'disabled' : ''}>−5%</button>
@@ -435,16 +487,34 @@
                       <button type="button" class="btn btn-sm" data-action="adj-enterprise-fee" data-unit-id="${esc(it.unitId)}" data-delta="5" ${!canEdit ? 'disabled' : ''}>＋5%</button>
                     </div>
                   </div>
+                  ${xferSubsHtml ? `<div style="margin-top:0.38rem; display:flex; align-items:center; gap:0.3rem; flex-wrap:wrap;"><span style="font-size:0.74rem; color:#0f766e; font-weight:700;">法適用移管済み細目:</span>${xferSubsHtml}</div>` : ''}
                 </div>
               `;
             })
             .join('');
 
+    const subTransferHtml =
+      ownedEligibleSubs.length > 0 && entSum.items.length > 0
+        ? `
+          <div style="background:#f0fdfa; border:1px solid #99f6e4; border-radius:0.45rem; padding:0.55rem 0.7rem; margin-top:0.65rem;">
+            <strong style="font-size:0.84rem; color:#115e59; display:block; margin-bottom:0.32rem;">🔄 一般会計の対象細目を公営企業（特別会計）へ移管 / 再直営化</strong>
+            <div style="display:flex; flex-wrap:wrap; gap:0.32rem;">
+              ${ownedEligibleSubs
+                .map((s) => {
+                  const inEnt = Boolean(entSubMap[s.id]);
+                  return `<button type="button" class="btn btn-sm ${inEnt ? 'btn-primary' : ''}" data-action="transfer-sub-enterprise" data-sub-id="${esc(s.id)}" ${!canEdit ? 'disabled' : ''}>${inEnt ? '🏭 特別会計中' : '➕ 公営化(-4Pt)'}: ${esc(s.name)}</button>`;
+                })
+                .join('')}
+            </div>
+          </div>
+        `
+        : '';
+
     const convertHtml =
-      topUnits.length > 0
+      topUnits.length > 0 && org.tier !== 'ministry'
         ? `
           <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:0.45rem; padding:0.55rem 0.7rem; margin-top:0.65rem;">
-            <strong style="font-size:0.85rem; display:block; margin-bottom:0.35rem;">🏭 既存の直轄部局を地方公営企業化（独立採算・一般会計から分離）</strong>
+            <strong style="font-size:0.85rem; display:block; margin-bottom:0.35rem;">🏭 既存の直轄部局を地方公営企業化（独立採算・一般会計から分離／議会承認・12Pt）</strong>
             <div style="display:flex; flex-wrap:wrap; gap:0.35rem;">
               ${topUnits
                 .map(
@@ -458,8 +528,9 @@
         : '';
 
     return `
-      <div class="hint-text">地方公営企業は一般会計とは別の「企業会計（独立採算制）」で運営されます。料金収入で人件費と施設費を賄い、黒字は内部留保＆一般会計へ繰出、赤字は一般会計から補填されます。また一般会計の予算制約を受けません。</div>
+      <div class="hint-text">地方公営企業は一般会計とは別の「企業会計（独立採算制）」で運営されます。料金水準・施設更新投資（老朽化放置で漏水/障害リスク）・民間委託（人員削減と委託費）・広域企業団（固定費-25%と権限低下）の経営判断が求められます。</div>
       ${cardsHtml}
+      ${subTransferHtml}
       ${convertHtml}
     `;
   }

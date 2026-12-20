@@ -973,11 +973,34 @@
     const defaultFiscalType = fiscalTypes.part_time || { outputMult: 0.60, welfareRate: 0.10 };
 
     entUnits.forEach((ent) => {
-      if (!ent.enterpriseConfig) {
-        ent.enterpriseConfig = { kind: 'general', feeIndex: 100, reserveFund: 0, lastRevenue: 0, lastExpense: 0, lastBalance: 0, lastTransferToGeneral: 0 };
-      }
-      const cfg = ent.enterpriseConfig;
-      const kindDef = (Data.ENTERPRISE_KINDS && Data.ENTERPRISE_KINDS[cfg.kind]) || { label: '公営事業', icon: '🏭', feeLabel: '料金', baseMargin: 1.03 };
+      const cfg = Models.ensureEnterpriseConfig
+        ? Models.ensureEnterpriseConfig(org, ent)
+        : (ent.enterpriseConfig = ent.enterpriseConfig || {
+            kind: 'general',
+            feeIndex: 100,
+            reserveFund: 0,
+            agingPct: 28,
+            managementMode: 'direct',
+            subsidyMode: 'auto',
+            incidentCount: 0,
+            accidentRiskPct: 0,
+            lastRevenue: 0,
+            lastExpense: 0,
+            lastBalance: 0,
+            lastTransferToGeneral: 0
+          });
+      const kindDef = (Data.ENTERPRISE_KINDS && Data.ENTERPRISE_KINDS[cfg.kind]) || {
+        label: '公営事業',
+        icon: '🏭',
+        feeLabel: '料金',
+        baseMargin: 1.03,
+        subDuties: [],
+        agingRate: 0.4,
+        accidentThreshold: 70,
+        outsourceStaffSave: 0.45,
+        outsourceFeeRatio: 0.24,
+        consortiumCostSave: 0.25
+      };
       const descIds = [ent.id].concat(Models.getDescendantUnitIds(org, ent.id));
       const descSet = {};
       descIds.forEach((id) => {
@@ -985,6 +1008,8 @@
       });
 
       const agg = Models.getUnitAggregate(org, ent.id);
+      const headcount = agg ? agg.headcount : 0;
+      const quota = agg ? agg.quota : 0;
       const regSalary = agg ? agg.totalSalaryCost : 0;
       let entFiscalCost = 0;
       let entFiscalWelfare = 0;
@@ -999,12 +1024,6 @@
           entFiscalWelfare += Math.max(1, Math.round(w * rate));
         }
       });
-
-      const entWelfareCost = Math.round(regSalary * 0.06) + entFiscalWelfare;
-      const facilityMaint = Math.round((regSalary + entFiscalCost) * 0.55);
-      const totalExpense = Math.max(100, regSalary + entFiscalCost + entWelfareCost + facilityMaint);
-      const feeIndex = cfg.feeIndex || 100;
-      const feeFactor = feeIndex / 100;
 
       // 需要ベース収益モデル（利用者規模×料金×満足度）：過剰人員を増やしても売上は増えず赤字になる！
       const totalUnitsByDom = {};
@@ -1034,34 +1053,73 @@
           entDemandShare += dem * share;
         }
       });
+      // 一般会計から法適用移管された細目の需要分を特別会計収益基盤へ加算
+      const transferredSubIds = Models.getEnterpriseSubItems ? Models.getEnterpriseSubItems(org, ent.id) : [];
+      transferredSubIds.forEach((subId) => {
+        const sub = Juris && Juris.SUB_MAP ? Juris.SUB_MAP[subId] : null;
+        if (!sub) return;
+        const dStat = org.domainStats && org.domainStats[sub.domainId];
+        const dem = (dStat && dStat.demand) || 100;
+        entDemandShare += dem * Math.min(0.45, (sub.w || 0.3) * 0.55);
+      });
+
       const demandFrac = totalOrgDemand > 0 ? entDemandShare / totalOrgDemand : 0;
       const monthlyOrgBudget = (org.annualBudgetManYen || 14400000) / 12;
-      // 基準市場規模（需要シェア比例・人員数とは完全に独立）
       const marketBase = monthlyOrgBudget * 0.275 * demandFrac;
-      const avgF = domCnt > 0 ? domFulfillSum / domCnt : 100;
-      const serviceFactor = Models.clamp(0.75 + Math.min(115, avgF) * 0.0025, 0.75, 1.04);
+      const feeIndex = cfg.feeIndex || 100;
+      const feeFactor = feeIndex / 100;
+      const agingPct = Models.clamp(typeof cfg.agingPct === 'number' ? cfg.agingPct : 28, 0, 100);
+      const mode = cfg.managementMode || 'direct';
+      const subsidyMode = cfg.subsidyMode || 'auto';
+
+      const entWelfareCost = Math.round(regSalary * 0.06) + entFiscalWelfare;
+      const agingMaintMult = 1 + Math.max(0, (agingPct - 50) * 0.004);
+      const consortiumMult = mode === 'consortium' ? 1 - (kindDef.consortiumCostSave || 0.25) : 1.0;
+      const baseMaintRate = mode === 'outsourced' ? 0.36 : 0.55;
+      const facilityMaint = Math.round((regSalary + entFiscalCost) * baseMaintRate * agingMaintMult * consortiumMult);
+      const outsourceFee = mode === 'outsourced' ? Math.round(marketBase * (kindDef.outsourceFeeRatio || 0.24)) : 0;
+      const totalExpense = Math.max(100, regSalary + entFiscalCost + entWelfareCost + facilityMaint + outsourceFee);
+
+      const effectiveNeededStaff = Math.max(1, Math.round((quota || 4) * (mode === 'outsourced' ? 1 - (kindDef.outsourceStaffSave || 0.45) : 1)));
+      const effectiveStaff = headcount + entFiscalCount * 0.7;
+      const staffRatio = Models.clamp(effectiveStaff / effectiveNeededStaff, 0.2, 1.2);
+      const baseFulfill = domCnt > 0 ? domFulfillSum / domCnt : Math.round(staffRatio * 100);
+      const agingPenalty = Math.max(0, (agingPct - 60) * 0.35);
+      const fulfillmentPct = Math.round(Models.clamp((baseFulfill * 0.65 + staffRatio * 100 * 0.35) - agingPenalty, 20, 120));
+      const serviceFactor = Models.clamp(0.75 + Math.min(115, fulfillmentPct) * 0.0025, 0.75, 1.04);
       // 料金値上げによる需要弾力性（110%超から利用離れがじわり発生）
       const elasticity = feeIndex > 110 ? Math.max(0.82, 1.0 - (feeIndex - 110) * 0.006) : 1.0;
 
       const revenue = Math.round(marketBase * (kindDef.baseMargin || 1.03) * feeFactor * serviceFactor * elasticity);
-      const balance = revenue - totalExpense;
-      let transferToGeneral = 0;
+      const plannedSubsidy = subsidyMode === 'support' ? Math.round(totalExpense * 0.12) : 0;
+      const balance = revenue + plannedSubsidy - totalExpense;
+      let transferToGeneral = -plannedSubsidy;
       if (balance > 0) {
-        transferToGeneral = Math.round(balance * 0.35); // 黒字の35%を一般会計へ繰出
+        transferToGeneral += Math.round(balance * 0.35); // 黒字の35%を一般会計へ繰出
       } else if (balance < 0) {
         const deficit = -balance;
         const fromReserve = Math.min(cfg.reserveFund || 0, deficit);
-        transferToGeneral = -(deficit - fromReserve); // 留保金で賄えない赤字は一般会計から繰出補填
+        transferToGeneral -= deficit - fromReserve; // 留保金で賄えない赤字は一般会計から繰出補填
       }
 
-      if (feeIndex > 105) feeDissatDelta += (feeIndex - 105) * 0.0022;
+      const accThresh = kindDef.accidentThreshold || 68;
+      const underSupervised = mode === 'outsourced' && headcount < 2;
+      const accidentRiskPct =
+        agingPct >= accThresh || underSupervised
+          ? Math.round(Models.clamp(Math.max(0, agingPct - accThresh) * 1.2 + (underSupervised ? 8 : 0), 0, 48))
+          : 0;
+      cfg.accidentRiskPct = accidentRiskPct;
+
+      if (feeIndex > 105) feeDissatDelta += (feeIndex - 105) * (mode === 'outsourced' ? 0.0028 : 0.0022);
       else if (feeIndex < 95) feeDissatDelta -= (95 - feeIndex) * 0.0015;
+      if (subsidyMode === 'support') feeDissatDelta -= 0.004;
 
       totalEntSalary += regSalary;
       totalEntFiscalCost += entFiscalCost;
       totalEntFiscalWelfare += entFiscalWelfare;
       netGeneralTransfer += transferToGeneral;
 
+      const renewalCost = Models.calcEnterpriseRenewalCost ? Models.calcEnterpriseRenewalCost(org, ent) : 1500;
       items.push({
         unitId: ent.id,
         name: ent.name,
@@ -1070,13 +1128,29 @@
         icon: kindDef.icon,
         feeLabel: kindDef.feeLabel,
         feeIndex,
-        headcount: agg ? agg.headcount : 0,
+        headcount,
+        quota,
+        effectiveNeededStaff,
         fiscalCount: entFiscalCount,
         revenue,
         expense: totalExpense,
+        outsourceFee,
+        plannedSubsidy,
         balance,
         reserveFund: cfg.reserveFund || 0,
-        transferToGeneral
+        transferToGeneral,
+        agingPct: Math.round(agingPct * 10) / 10,
+        accidentRiskPct,
+        incidentCount: cfg.incidentCount || 0,
+        renewalCost,
+        managementMode: mode,
+        subsidyMode,
+        fulfillmentPct,
+        demand: Math.round(entDemandShare),
+        capacity: Math.round(entDemandShare * (fulfillmentPct / 100)),
+        subDuties: kindDef.subDuties || [],
+        transferredSubIds,
+        underSupervised
       });
     });
 
@@ -1351,12 +1425,13 @@
     const fin = computeMonthlyFinance(state, org);
     org.finance.fund += fin.balance;
     if (fin.enterpriseSummary && fin.enterpriseSummary.items) {
+      org.finance.lastEnterpriseSummary = fin.enterpriseSummary;
       fin.enterpriseSummary.items.forEach((it) => {
         const u = Models.getUnitById(org, it.unitId);
         if (!u || !u.enterpriseConfig) return;
         const cfg = u.enterpriseConfig;
         if (it.balance >= 0) {
-          cfg.reserveFund = (cfg.reserveFund || 0) + (it.balance - it.transferToGeneral);
+          cfg.reserveFund = (cfg.reserveFund || 0) + (it.balance - Math.max(0, it.transferToGeneral));
         } else {
           const deficit = -it.balance;
           const used = Math.min(cfg.reserveFund || 0, deficit);
@@ -1366,6 +1441,39 @@
         cfg.lastExpense = it.expense;
         cfg.lastBalance = it.balance;
         cfg.lastTransferToGeneral = it.transferToGeneral;
+        // 施設老朽化の月次進行と老朽放置時の突発漏水・設備障害リスク
+        const kd = (Data.ENTERPRISE_KINDS && Data.ENTERPRISE_KINDS[cfg.kind]) || { agingRate: 0.42, accidentThreshold: 68 };
+        const agingStep =
+          (kd.agingRate || 0.42) *
+          (cfg.subsidyMode === 'support' ? 0.55 : 1.0) *
+          (cfg.managementMode === 'consortium' ? 0.85 : 1.0);
+        cfg.agingPct = Math.min(100, Math.round(((cfg.agingPct || 28) + agingStep) * 10) / 10);
+        if (it.accidentRiskPct > 0 && Math.random() * 100 < it.accidentRiskPct * 0.25) {
+          const repairCost = Math.max(300, Math.round((it.renewalCost || 1500) * 0.3));
+          const fromRes = Math.min(cfg.reserveFund || 0, repairCost);
+          cfg.reserveFund = Math.max(0, (cfg.reserveFund || 0) - fromRes);
+          if (repairCost > fromRes) org.finance.fund -= repairCost - fromRes;
+          org.dissatisfaction = Models.clamp((org.dissatisfaction || 0) + 2.2, 0, 100);
+          cfg.incidentCount = (cfg.incidentCount || 0) + 1;
+          Models.addHistory(state, org, {
+            category: 'event',
+            subType: 'enterprise_incident',
+            title: `【設備障害】「${u.name}」で老朽化による漏水・運行障害が発生`,
+            detail: `老朽化度 ${Math.round(cfg.agingPct)}% ／ 緊急修繕費 ${Data.formatMoney(repairCost)}・住民不満 +2.2pt`
+          });
+          if (GovSim.Campaigns && GovSim.Campaigns.pushDramaCard && !org.aiControlled) {
+            GovSim.Campaigns.pushDramaCard(state, {
+              kind: 'enterprise_incident',
+              badge: '🚨 老朽施設トラブル',
+              title: `${u.name} で突発設備障害が発生`,
+              before: `老朽化 ${Math.round(cfg.agingPct)}%（更新先送り）`,
+              after: `緊急修繕 ${Data.formatMoney(repairCost)} ／ 不満 +2.2pt`,
+              detail: '老朽施設の更新投資を先送りしたことで事故が発生しました。公営企業会計から更新投資を検討してください。',
+              action: 'open-enterprise-tab',
+              actionLabel: '🔧 公営企業会計で更新投資'
+            });
+          }
+        }
       });
     }
     org.finance.lastMonthlyRevenue = fin.monthlyRevenue;
@@ -1631,6 +1739,29 @@
     state.organizations.forEach((org) => {
       Models.addHistory(state, org, { category: 'event', subType: chosen.severity, title: `【時事発生】${chosen.title}`, detail: chosen.desc });
     });
+    if (GovSim.Campaigns && GovSim.Campaigns.pushDramaCard) {
+      const actOrg = (state.organizations || []).find((o) => o.id === state.activeOrgId) || (state.organizations || [])[0];
+      if (actOrg && !actOrg.aiControlled) {
+        const sc = GovSim.GeoMap ? GovSim.GeoMap.getMapScaleForTier(actOrg.tier) : 'municipality';
+        const epiId = instance.epicenterZoneIds && instance.epicenterZoneIds[sc];
+        const zLayer = epiId && GovSim.GeoMap ? GovSim.GeoMap.getMapLayerForOrg(state, actOrg) : null;
+        const zObj = zLayer && epiId ? GovSim.GeoMap.getZoneById(zLayer, epiId) : null;
+        const zCov = zObj && actOrg.spatialSummary && actOrg.spatialSummary.zones && actOrg.spatialSummary.zones[epiId]
+          ? actOrg.spatialSummary.zones[epiId].coveragePct
+          : null;
+        GovSim.Campaigns.pushDramaCard(state, {
+          kind: 'event_epicenter',
+          badge: chosen.severity === 'critical' ? '🚨 緊急時事発生' : '📰 時事イベント発生',
+          title: chosen.title,
+          before: zObj ? `震源：${zObj.name}${zCov !== null ? `（カバー率 ${zCov}%）` : ''}` : '平常業務体制',
+          after: `${chosen.durationDays || 120}日間の需要変動フェーズ開始`,
+          detail: chosen.desc || '',
+          action: epiId ? 'focus-region-on-map' : 'open-win',
+          actionLabel: epiId ? `🗺️ 震源「${zObj ? zObj.name : epiId}」へ移動` : '📊 需要・時事を確認',
+          actionAttrs: epiId ? { 'data-region-id': epiId } : { 'data-win-type': 'demand' }
+        });
+      }
+    }
 
     return instance;
   }

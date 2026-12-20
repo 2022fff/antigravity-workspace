@@ -3,14 +3,28 @@
 最終更新日: 2026-12-20
 
 ## 現在のステータス
-- **役所組織運営ゲーム『庁舎の系譜』v2.0.0 Phase 2** を実装・全自動＆実ブラウザ目視検証まで完了し、`origin/main` へプッシュ済み。
-  - **リアル規模の地方機関網（初期生成＆地図配置）**: 省庁18拠点・県庁17拠点・市役所11拠点・公社7拠点を初期自動生成し、既存の `福祉事務所`/`保健所`/`土木事務所`/`中央〜` を保持しつつ本庁および近隣中核ゾーンへ配置（最外縁ゾーンは初日未カバーとして残し、出先拡充のゲーム性を維持）。
-  - **組織図の本庁／地方機関エリア分離 ＆ 主管課（`supervisorUnitId`）統率リンク・地図直接操作**: 組織図を `🏛️ 本庁（内部部局）` と `📍 地方機関（出先機関）` へエリア分離＆フィルター切替し、本庁主管課の管理職統率力（`commandMult`）と疲労軽減を所管地方機関へ伝播。双方向ジャンプ・主管課変更、さらに地図右ドシエ（`#map-dossier-panel`）からの直接操作（`⚡補充`・配属優先度切替・主管課変更・`🛠️改編`）を実装。
-  - **ハイブリッド人事システム**: 部署ごとの配属優先度（`🔴最優先`/`⚪標準`/`🔵抑制`）・希望職種タグ・部署配属ロック（`staffLocked`）・`⚡ 1クリック適正補充`、および `人事`/`政策` 両方から切替可能な **幹部（5級以上）手動任命＋一般職員（1〜4級）毎月マクロ自動配置（`macroGeneralAutoAssign`）** を実装。
-- 全テスト合格：`tests/unit_map.js`（**89/89**）、`tests/run_all.js`（全14セクション・全件合格）、`tests/e2e/run_e2e.js --tier all`（**58/58**・Tier 4 Playwright Headless Chromium **8/8**・実画面スクリーンショット目視確認・コンソールエラー0件）。
+- **役所組織運営ゲーム『庁舎の系譜』v2.0.0 全3フェーズ（Phase 1〜3）** を実装・全自動＆実ブラウザ目視検証まで完了し、`origin/main` へプッシュ済み。
+  - **Phase 3（地方公営企業の完全体系化 ＋ 因果診断＆ドラマ成果カード）**:
+    - 5種の専用公営企業種別（上水道・下水道・公営交通・公立病院・工業用水/電気ガス）、施設老朽化（0〜100%）＆更新投資＆突発障害リスク、一般会計対象14細目の法適用移管／再直営化、民間委託（人員-40〜55%・委託費・監督リスク）、広域企業団（固定＆更新費-25%・単独権限低下・料金幅制限）、計画繰出トグルを実装。
+    - HUD 上部の **`🩺 優先課題` 因果診断ポップオーバー**（財政・分野不足・未カバー地域・公営企業・不満の5軸から最大原因トップ3＋1クリック解決導線）と、機構改革発令・選挙結果・震源イベント・公営企業改革の **ビフォー／アフター ドラマ成果カード** を実装。
+  - **Phase 2**: 省庁18・県庁17・市役所11・公社7拠点の初期地方機関網、組織図の本庁/地方機関分離＆主管課統率リンク＆地図直接操作、ハイブリッド人事（配属優先度/希望職種/ロック/1クリック補充・幹部手動＋一般自動）。
+  - **Phase 1**: PC `.exe` 専用化・地図主役SLGレイアウト・1枚の連続空間シームレスLOD地図＆他自治体比較。
+- 全テスト合格：`tests/unit_map.js`（**89/89**）、`tests/run_all.js`（全15セクション・全件合格）、`tests/e2e/run_e2e.js --tier all`（**59/59**・Tier 4 Playwright Headless Chromium **9/9**・実画面スクリーンショット目視確認・コンソールエラー0件）。
 - ※ `src/launcher/Program.cs` にセキュリティ＆安定化修正（パストラバーサル厳密化・20MB制限・アトミック保存・65秒ハートビート）を反映済みのため、Windows実機で **`src/launcher/build-exe.bat`** を1回実行すると `src/gov-org-sim/庁舎の系譜.exe` にも最新版ランチャーが反映されます（ゲーム本体は既存 `.exe` からも即座に `v2.0.0` で動作します）。
 
 ## 完了したこと（関連ファイルパス付き）
+- **v2.0.0 Phase 3（`docs/plan-v2.0-grand-overhaul.md` Phase 3 完了）**:
+  - `src/gov-org-sim/js/data.js`・`src/gov-org-sim/js/jurisdiction.js`
+    - `Data.ENTERPRISE_KINDS` を5専用種別（上水道・下水道・公営交通・公立病院・工業用水/電気ガス＋汎用）へ拡充し、専用細目・老朽化速度・更新費・事故閾値・民間委託・広域企業団パラメータを定義
+    - `Juris.SUB_ITEMS` の一般会計対象14細目に `enterpriseEligible: true`／`enterpriseKind` を付与し、`Juris.computePower` に広域企業団の単独権限トレードオフを統合
+  - `src/gov-org-sim/js/models-enterprise.js`・`src/gov-org-sim/js/simulation.js`
+    - `ensureEnterpriseConfig`・`calcEnterpriseRenewalCost`・`investEnterpriseRenewalAction`・`setEnterpriseManagementModeAction`（直営/民間委託/広域企業団）・`toggleEnterpriseSubsidyAction`・`transferSubItemEnterpriseAction` を実装
+    - `computeEnterprisesFinance`／`processMonthlyOrg` に移管細目の収益基盤加算・老朽化月次進行＆突発設備障害リスク・民間委託の人員圧縮＆委託費＆監督不足警告・広域企業団のコスト-25%＆料金幅制限・計画繰出を統合
+  - `src/gov-org-sim/js/campaigns.js`・`src/gov-org-sim/js/models-reorg.js`・`src/gov-org-sim/js/parliament.js`
+    - `Campaigns.computeCausalDiagnostics`（5軸から最大原因トップ3＋1クリック解決導線）および `pushDramaCard`/`dismissDramaCard` を実装し、機構改革発令・議会改選・震源イベント・公営企業更新/改革/障害からビフォー／アフター成果カードを発行
+  - `src/gov-org-sim/js/charts.js`・`src/gov-org-sim/js/ui-juris.js`・`src/gov-org-sim/js/ui.js`・`src/gov-org-sim/js/main.js`・`src/gov-org-sim/index.html`・`src/gov-org-sim/css/style.css`
+    - 公営企業会計タブ（老朽化ゲージ・更新投資・3種経営形態・計画繰出・細目移管）、所掌マップの `🏭 公営企業化可` 移管ボタン、HUD `🩺 優先課題` ポップオーバー、左下ドラマ成果カード、`dramaQueue`/`lastEnterpriseSummary` セーブ除外を実装
+  - `tests/run_all.js`（Section 15追加）・`tests/e2e/tier4_browser.py`（`T4-S8` 実ブラウザE2E追加）・`docs/design-v2.0-phase3-enterprise-drama.md`（新規）・`docs/README.md`・`docs/game-design.md`・`docs/how-to-play.md`・`README.md` を更新
 - **v2.0.0 Phase 2（`docs/plan-v2.0-grand-overhaul.md` Phase 2 完了）**:
   - `src/gov-org-sim/js/models-map.js`
     - `INITIAL_REGIONAL_ARCHETYPES` と `GeoMap.seedInitialRegionalNetwork` を実装し、全4階層（省庁18・県庁17・市役所11・公社7）のリアル規模地方機関網を初期生成＆本庁/中核ゾーンへ配置
@@ -184,10 +198,10 @@
 - チャット履歴は各PCローカル保持のため、仕様変更やフィードバック対応時は必ず `docs/` と本 `HANDOVER.md` を更新してコミット＆自動プッシュする（ユーザーより今後の自動プッシュ承認済み）。
 
 ## 次回やるべきタスク
-1. **`docs/plan-v2.0-grand-overhaul.md` に基づく v2.0 抜本刷新の次フェーズ実行**：
+1. **`docs/plan-v2.0-grand-overhaul.md` v2.0 抜本刷新ロードマップ（全3フェーズ完了！）**：
    - ✅ **Phase 1（完了）**：PC `.exe` 専用アプリ一本化 ＋ 地図主役の現代SLGレイアウト刷新 ＋ 1枚の連続国土空間でのシームレスLOD地図（全国→全県市町村→自市地区＋他自治体比較）
    - ✅ **Phase 2（完了）**：リアル規模の地方機関網（国18/県17/市11/公社7拠点）＋ 組織図の本庁/出先分離＆主管課統率リンク＆地図直接操作 ＋ 配属優先度/ロック/1クリック補充＆幹部手動＋一般自動ハイブリッド人事
-   - 🔜 **Phase 3（次期 `/goal`）**：地方公営企業の専用所掌・一般事業移管・民間委託・広域企業団 ＋ 因果診断＆ドラマ演出
-2. Windows実機で `src/launcher/build-exe.bat` を実行し、セキュリティ＆安定化対応済みの `src/launcher/Program.cs` を `src/gov-org-sim/庁舎の系譜.exe` へ反映する。
+   - ✅ **Phase 3（完了）**：地方公営企業の完全体系化（5専用種別・老朽化更新・細目移管・民間委託・広域企業団）＋ HUD因果診断トップ3＆ビフォー／アフター ドラマ成果カード
+2. Windows実機で `src/launcher/build-exe.bat` を実行し、セキュリティ＆安定化対応済みの `src/launcher/Program.cs` を `src/gov-org-sim/庁舎の系譜.exe` へ反映し、実機での通しプレイ感触をフィードバックする。
 3. 機能追加や調整時は `node tests/unit_map.js`・`node tests/run_all.js`・`node tests/e2e/run_e2e.js --tier all` を実行して全テスト合格を確認する。
 

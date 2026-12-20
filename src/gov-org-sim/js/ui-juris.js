@@ -234,7 +234,23 @@
             <span class="mini-pill">現所掌: <span class="tier-tag ${ownerTier}" style="margin-left:0.2rem;">${Juris.TIER_META[ownerTier].short}</span> ${esc(ownerOrg.name)}</span>
             <span class="mini-pill">業務量 ${selSub.w.toFixed(2)}</span>
             <span class="mini-pill">事業費 ${esc(Data.formatMoney(Juris.subMonthlyCost(ownerOrg, selSub)))}/月</span>
+            ${selSub.enterpriseEligible ? '<span class="enterprise-chip">🏭 公営企業化可</span>' : ''}
           </div>
+          ${
+            selSub.enterpriseEligible && ownerTier === org.tier && org.tier !== 'ministry'
+              ? (() => {
+                  const inEnt = Boolean(org.enterpriseSubItems && org.enterpriseSubItems[selSub.id]);
+                  return `
+                    <div style="margin-bottom:0.55rem; padding:0.42rem 0.55rem; background:#f0fdfa; border:1px solid #99f6e4; border-radius:0.36rem; display:flex; justify-content:space-between; align-items:center; gap:0.4rem; flex-wrap:wrap;">
+                      <span style="font-size:0.78rem; color:#115e59;"><strong>${inEnt ? '🏭 公営企業（特別会計）で運営中' : '🏛️ 一般会計直営（公営企業へ法適用移管可）'}</strong></span>
+                      <button type="button" class="btn btn-sm ${inEnt ? '' : 'btn-primary'}" data-action="transfer-sub-enterprise" data-sub-id="${esc(selSub.id)}" ${org.aiControlled ? 'disabled' : ''}>
+                        ${inEnt ? '↩ 一般会計へ戻す (-3Pt)' : '🏭 公営企業へ移管 (-4Pt)'}
+                      </button>
+                    </div>
+                  `;
+                })()
+              : ''
+          }
           <div style="font-weight:700; font-size:0.8rem; color:#334155; margin-bottom:0.3rem;">移管先を選択</div>
           <div style="display:flex; flex-wrap:wrap; gap:0.35rem;">${targetBtns}</div>
           ${negoHtml}

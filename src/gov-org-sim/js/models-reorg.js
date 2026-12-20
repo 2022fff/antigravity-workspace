@@ -447,6 +447,16 @@
       org.reorgPoints -= extraCost;
     }
 
+    const beforeUnitsCount = org.units.length;
+    const calcAvgF = () => {
+      let s = 0;
+      Data.DOMAINS.forEach((d) => {
+        s += (org.domainStats && org.domainStats[d.id] && org.domainStats[d.id].fulfillment) || 100;
+      });
+      return Math.round(s / Math.max(1, Data.DOMAINS.length));
+    };
+    const beforeAvgF = calcAvgF();
+
     org.pendingReorgs = [];
     let executed = 0;
     let skipped = 0;
@@ -521,6 +531,21 @@
       }
       if (GovSim.Sim && GovSim.Sim.recalculateOrg) {
         GovSim.Sim.recalculateOrg(state, org);
+      }
+      if (GovSim.Campaigns && GovSim.Campaigns.pushDramaCard && !org.aiControlled) {
+        const afterUnitsCount = org.units.length;
+        const afterAvgF = calcAvgF();
+        GovSim.Campaigns.pushDramaCard(state, {
+          kind: 'reorg_enacted',
+          badge: triggerMode === 'scheduled' ? '🌸 定期機構改革 発令' : '⚡ 機構改革 発令完了',
+          title: `${org.name}：計${executed}件の組織改編を断行`,
+          before: `部署数 ${beforeUnitsCount} ／ 平均充足 ${beforeAvgF}%`,
+          after: `部署数 ${afterUnitsCount} ／ 平均充足 ${afterAvgF}%`,
+          detail: summaryLines.slice(0, 2).join('・') + (summaryLines.length > 2 ? ` ほか${summaryLines.length - 2}件` : ''),
+          action: 'open-win',
+          actionLabel: '🗂️ 新組織図を見る',
+          actionAttrs: { 'data-win-type': 'org' }
+        });
       }
       captureSnapshot(
         state,

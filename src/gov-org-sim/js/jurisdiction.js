@@ -210,6 +210,24 @@
     ]]
   ];
 
+  // 一般会計から地方公営企業（特別会計）へ法適用・移管可能な事業細目マップ（v2.0 Phase 3）
+  const ENTERPRISE_ELIGIBLE_SUB_KINDS = {
+    iu_waterworks: 'water',
+    es_plant: 'sewerage',
+    es_crematorium: 'general',
+    iu_housing: 'general',
+    iu_port_rail: 'transit',
+    iu_redevelop: 'general',
+    mh_hospital: 'hospital',
+    mh_emergency: 'hospital',
+    mh_clinic_net: 'hospital',
+    ew_facility: 'general',
+    it_facility: 'general',
+    it_event_tour: 'general',
+    ag_market: 'general',
+    pr_service: 'general'
+  };
+
   const SUB_ITEMS = [];
   const SUB_MAP = {};
   const SUBS_BY_DOMAIN = {};
@@ -218,7 +236,8 @@
     INTERNAL_WEIGHT[domainId] = internalW;
     SUBS_BY_DOMAIN[domainId] = [];
     list.forEach(([id, name, owner, allowed, w, power]) => {
-      const sub = { id, domainId, name, owner, allowed, w, power };
+      const enterpriseKind = ENTERPRISE_ELIGIBLE_SUB_KINDS[id] || null;
+      const sub = { id, domainId, name, owner, allowed, w, power, enterpriseEligible: Boolean(enterpriseKind), enterpriseKind };
       SUB_ITEMS.push(sub);
       SUB_MAP[id] = sub;
       SUBS_BY_DOMAIN[domainId].push(sub);
@@ -350,7 +369,14 @@
     getOwnedSubs(state, org).forEach((s) => {
       p += s.power;
     });
-    return p;
+    // 広域企業団（共同運営）へ参加中の公営企業は単独権限がやや低下するトレードオフ
+    (org && org.units ? org.units : []).forEach((u) => {
+      if (u.isEnterprise && u.enterpriseConfig && u.enterpriseConfig.managementMode === 'consortium') {
+        const kd = Data.ENTERPRISE_KINDS && Data.ENTERPRISE_KINDS[u.enterpriseConfig.kind];
+        p += kd && typeof kd.consortiumPowerDelta === 'number' ? kd.consortiumPowerDelta : -5;
+      }
+    });
+    return Math.max(0, p);
   }
 
   function relKey(a, b) {

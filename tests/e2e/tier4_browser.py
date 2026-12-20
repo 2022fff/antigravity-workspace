@@ -650,6 +650,89 @@ def build_scenarios(session: BrowserSession, repo_root: str, five_year_save_path
 
             h.assert_no_errors("T4-S7 Phase 2 regional network, supervisor & hybrid HR")
 
+    def s8_phase3_enterprise_causal_drama():
+        with session.open_page(
+            viewport=(1440, 900),
+            dismiss_newgame=True,
+            tier="municipality",
+            difficulty="normal",
+        ) as h:
+            p = h.page
+
+            # 1. Open HUD causal diagnostic popover and verify top-3 root causes + 1-click fix
+            diag_btn = require_locator(p, '#chrome-kpi-row [data-action="toggle-causal-panel"]', "HUD causal diagnostic button missing").first
+            diag_btn.click()
+            require_locator(p, "#causal-diag-root .causal-popover", "Causal popover did not open")
+            first_fix = require_locator(p, "#causal-diag-root .causal-item button[data-action]", "1-click fix button missing in causal popover").first
+            first_fix.click()
+            assert p.locator("#causal-diag-root .causal-popover").count() == 0, "Causal popover should close after clicking 1-click fix"
+
+            # 2. Open Public Enterprise Accounting tab & verify Phase 3 controls
+            open_nav_panel(p, "parliament", "stats")
+            p.locator('#body-win_stats [data-action="set-stats-sub"][data-sub="enterprise"]').first.click()
+            require_locator(p, '#body-win_stats [data-action="invest-enterprise-renewal"]', "Enterprise renewal button missing")
+            require_locator(p, '#body-win_stats [data-action="set-enterprise-mode"][data-mode="outsourced"]', "Outsourced mode button missing")
+            require_locator(p, '#body-win_stats [data-action="set-enterprise-mode"][data-mode="consortium"]', "Consortium mode button missing")
+
+            # 3. Switch to outsourced mode -> verify state update & Before/After Drama Card pops up
+            p.locator('#body-win_stats [data-action="set-enterprise-mode"][data-mode="outsourced"]').first.click()
+            mode_now = p.evaluate(
+                """() => {
+                    const org = window.GovSim.UI.getActiveOrg(window.GovSim.App.state);
+                    const eu = window.GovSim.Models.getEnterpriseUnits(org)[0];
+                    return eu && eu.enterpriseConfig ? eu.enterpriseConfig.managementMode : null;
+                }"""
+            )
+            assert mode_now == "outsourced", f"Expected outsourced mode, got {mode_now!r}"
+            require_locator(p, "#drama-card-root .drama-card", "Drama outcome card missing after enterprise mode change")
+
+            # 4. Run facility renewal investment -> aging drops cleanly
+            aging_before = p.evaluate(
+                """() => {
+                    const org = window.GovSim.UI.getActiveOrg(window.GovSim.App.state);
+                    const eu = window.GovSim.Models.getEnterpriseUnits(org)[0];
+                    return eu.enterpriseConfig.agingPct;
+                }"""
+            )
+            p.locator('#body-win_stats [data-action="invest-enterprise-renewal"]').first.click()
+            aging_after = p.evaluate(
+                """() => {
+                    const org = window.GovSim.UI.getActiveOrg(window.GovSim.App.state);
+                    const eu = window.GovSim.Models.getEnterpriseUnits(org)[0];
+                    return eu.enterpriseConfig.agingPct;
+                }"""
+            )
+            assert aging_after < aging_before, f"Renewal did not reduce aging: {aging_before} -> {aging_after}"
+
+            # 5. Transfer eligible general sub-item into public enterprise (special account)
+            # Ensure parliament majority for clean approval in test
+            p.evaluate(
+                """() => {
+                    const st = window.GovSim.App.state;
+                    const org = window.GovSim.UI.getActiveOrg(st);
+                    const parl = window.GovSim.Parliament.ensureParliamentState(st, org);
+                    parl.parties.forEach((pt, idx) => { pt.seats = idx === 0 ? parl.totalSeats : 0; });
+                }"""
+            )
+            xfer_btn = require_locator(p, '#body-win_stats [data-action="transfer-sub-enterprise"]', "Sub-item enterprise transfer button missing").first
+            sub_id = xfer_btn.get_attribute("data-sub-id")
+            xfer_btn.click()
+            in_ent = p.evaluate(
+                """(sid) => {
+                    const org = window.GovSim.UI.getActiveOrg(window.GovSim.App.state);
+                    return Boolean(org.enterpriseSubItems && org.enterpriseSubItems[sid]);
+                }""",
+                sub_id,
+            )
+            assert in_ent, f"Sub-item {sub_id} was not transferred to enterprise special account"
+
+            # 6. Dismiss drama cards cleanly
+            while p.locator('#drama-card-root [data-action="dismiss-drama-card"]').count() > 0:
+                p.locator('#drama-card-root [data-action="dismiss-drama-card"]').first.click()
+            assert p.locator("#drama-card-root .drama-card").count() == 0
+
+            h.assert_no_errors("T4-S8 Phase 3 enterprise reform, causal diagnostics & drama cards")
+
     return [
         ("T4-S1", "Desktop (1440x900) & WQHD (2560x1440) v2.0 Map-First SLG boot, 6-nav drawers, hotkeys & 0 errors", s1_boot_responsive),
         ("T4-S2", "Seamless Canvas LOD transitions (national->prefecture->municipality), foreign city comparison & map controls", s2_seamless_lod_and_foreign_comparison),
@@ -658,6 +741,7 @@ def build_scenarios(session: BrowserSession, repo_root: str, five_year_save_path
         ("T4-S5", "Real legacy saves/autosave.json (v0.3.0) browser import, seamless world lazy-init & save cache strip", s5_legacy_autosave_import),
         ("T4-S6B", "5-year campaign save browser reload spot-check (date +5y, seamless canvas, stats trend, 0 errors)", s6b_five_year_browser_reload),
         ("T4-S7", "Phase 2 realistic regional hubs, HQ/Regional org split, supervisor links, map direct controls & hybrid HR", s7_phase2_regional_supervisor_hybrid_hr),
+        ("T4-S8", "Phase 3 public enterprise reform (aging/outsource/consortium/sub-item), causal diagnostics & drama cards", s8_phase3_enterprise_causal_drama),
     ]
 
 

@@ -530,6 +530,20 @@
       detail: `${topParty.shortTag}が主導権を握りました。${diffs.join('、')}`
     });
 
+    if (GovSim.Campaigns && GovSim.Campaigns.pushDramaCard && !org.aiControlled) {
+      GovSim.Campaigns.pushDramaCard(state, {
+        kind: 'election',
+        badge: `🗳️ ${parl.assemblyName} 改選結果`,
+        title: `${topParty.icon} ${topParty.name} が第1党（${topParty.seats}/${parl.totalSeats}${parl.unitLabel}）`,
+        before: '改選前の議席勢力',
+        after: diffs.length ? diffs.slice(0, 3).join('・') : `${topParty.name} 現状維持`,
+        detail: `${topParty.shortTag}が議会主導権を掌握しました。次年度予算審議への影響を確認してください。`,
+        action: 'open-win',
+        actionLabel: '🏛️ 議会勢力を見る',
+        actionAttrs: { 'data-win-type': 'parliament' }
+      });
+    }
+
     return { topParty, summary, newSeats };
   }
 

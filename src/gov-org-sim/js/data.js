@@ -56,13 +56,104 @@
     { id: 'charge', label: '担当', overheadTier: 'small', roleLevel: 'section', color: '#6d28d9' }
   ];
 
-  // 地方公営企業（独立採算制・公営企業会計）の事業種別
+  // 地方公営企業（独立採算制・公営企業会計）の専用事業種別（v2.0 Phase 3）
   const ENTERPRISE_KINDS = {
-    water: { id: 'water', label: '上下水道事業', icon: '💧', feeLabel: '上下水道料金', baseMargin: 1.05 },
-    utility: { id: 'utility', label: '電気・工業用水事業', icon: '⚡', feeLabel: '供給料金', baseMargin: 1.07 },
-    hospital: { id: 'hospital', label: '公立病院事業', icon: '🏥', feeLabel: '診療・病床収益', baseMargin: 0.99 },
-    transit: { id: 'transit', label: '公営交通事業', icon: '🚌', feeLabel: '運賃収入', baseMargin: 1.01 },
-    general: { id: 'general', label: 'その他公営事業', icon: '🏭', feeLabel: '使用料・手数料', baseMargin: 1.03 }
+    water: {
+      id: 'water',
+      label: '上水道事業',
+      icon: '💧',
+      feeLabel: '水道料金',
+      baseMargin: 1.05,
+      relatedDomain: 'infra_urban',
+      subDuties: ['浄水場運転・水質検査', '配水管網維持・老朽管更新', '給水契約・水道料金徴収'],
+      agingRate: 0.42,
+      renewalCostMult: 1.8,
+      accidentThreshold: 68,
+      outsourceStaffSave: 0.45,
+      outsourceFeeRatio: 0.24,
+      consortiumCostSave: 0.25,
+      consortiumPowerDelta: -5
+    },
+    sewerage: {
+      id: 'sewerage',
+      label: '下水道事業',
+      icon: '🚰',
+      feeLabel: '下水道使用料',
+      baseMargin: 1.02,
+      relatedDomain: 'env_sanitation',
+      subDuties: ['終末処理場運転・放流水管理', '雨水・汚水管渠の点検更生', '受益者負担金・使用料徴収'],
+      agingRate: 0.46,
+      renewalCostMult: 1.9,
+      accidentThreshold: 66,
+      outsourceStaffSave: 0.48,
+      outsourceFeeRatio: 0.25,
+      consortiumCostSave: 0.27,
+      consortiumPowerDelta: -5
+    },
+    transit: {
+      id: 'transit',
+      label: '公営交通事業',
+      icon: '🚌',
+      feeLabel: '運賃収入',
+      baseMargin: 1.01,
+      relatedDomain: 'infra_urban',
+      subDuties: ['市営バス・軌道線の運行管理', '車両整備・停留所/駅施設保全', '路線ダイヤ編成・定期券販売'],
+      agingRate: 0.50,
+      renewalCostMult: 1.7,
+      accidentThreshold: 65,
+      outsourceStaffSave: 0.55,
+      outsourceFeeRatio: 0.28,
+      consortiumCostSave: 0.22,
+      consortiumPowerDelta: -4
+    },
+    hospital: {
+      id: 'hospital',
+      label: '公立病院事業',
+      icon: '🏥',
+      feeLabel: '診療・病床収益',
+      baseMargin: 0.99,
+      relatedDomain: 'medical_hosp',
+      subDuties: ['地域中核病院・救急医療の運営', '病棟看護・高度医療機器管理', '診療報酬請求・地域医療連携'],
+      agingRate: 0.40,
+      renewalCostMult: 2.0,
+      accidentThreshold: 70,
+      outsourceStaffSave: 0.40,
+      outsourceFeeRatio: 0.26,
+      consortiumCostSave: 0.24,
+      consortiumPowerDelta: -6
+    },
+    utility: {
+      id: 'utility',
+      label: '工業用水・公営電気/ガス事業',
+      icon: '⚡',
+      feeLabel: '供給料金',
+      baseMargin: 1.07,
+      relatedDomain: 'industry_tour',
+      subDuties: ['県営水力発電・売電設備運営', '工業用水道・導水路維持管理', '大口需要家契約・供給安定制御'],
+      agingRate: 0.38,
+      renewalCostMult: 1.85,
+      accidentThreshold: 68,
+      outsourceStaffSave: 0.46,
+      outsourceFeeRatio: 0.24,
+      consortiumCostSave: 0.28,
+      consortiumPowerDelta: -5
+    },
+    general: {
+      id: 'general',
+      label: 'その他公営事業',
+      icon: '🏭',
+      feeLabel: '使用料・手数料',
+      baseMargin: 1.03,
+      relatedDomain: 'env_sanitation',
+      subDuties: ['公営市場・港湾・廃棄物施設運営', '公営住宅・観光施設の独立採算管理', '施設利用料徴収・修繕積立'],
+      agingRate: 0.40,
+      renewalCostMult: 1.6,
+      accidentThreshold: 70,
+      outsourceStaffSave: 0.50,
+      outsourceFeeRatio: 0.24,
+      consortiumCostSave: 0.22,
+      consortiumPowerDelta: -4
+    }
   };
 
   const UNIT_TYPE_MAP = {};
