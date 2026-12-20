@@ -3114,6 +3114,105 @@ textarea:focus-visible,
   background: #ffffff;
 }
 
+/* ====== v2.0.0 Phase 2: 本庁/地方機関分離・主管課リンク・ハイブリッド人事・地図直接操作 ====== */
+.org-area-header {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0.45rem 0 0.35rem 0;
+  padding: 0.28rem 0.6rem;
+  border-radius: 0.4rem;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e3a8a;
+  font-size: 0.82rem;
+  font-weight: 800;
+}
+.org-area-header:first-child { margin-top: 0; }
+.org-area-header.regional {
+  margin-top: 0.75rem;
+  background: #f0fdfa;
+  border-color: #99f6e4;
+  color: #115e59;
+}
+.supervisor-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.04rem 0.36rem;
+  border-radius: 99px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: #eef2ff;
+  border: 1px solid #a5b4fc;
+  color: #3730a3;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.supervisor-chip:hover { background: #e0e7ff; }
+.supervisor-chip.hq {
+  background: #ecfeff;
+  border-color: #67e8f9;
+  color: #0e7490;
+  cursor: default;
+}
+.prio-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.04rem 0.34rem;
+  border-radius: 99px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.prio-chip.high { background: #fee2e2; border: 1px solid #fca5a5; color: #b91c1c; }
+.prio-chip.low { background: #e0f2fe; border: 1px solid #7dd3fc; color: #0369a1; }
+.prio-chip.lock { background: #fef3c7; border: 1px solid #fcd34d; color: #92400e; }
+.hr-prefs-bar {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.4rem;
+  padding: 0.42rem 0.6rem;
+}
+.map-office-row.stacked {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.32rem;
+}
+.map-office-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+.map-office-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+}
+.map-office-actions .btn-sm {
+  padding: 0.14rem 0.38rem;
+  font-size: 0.71rem;
+  background: rgba(30, 41, 59, 0.88);
+  color: #e2e8f0;
+  border-color: rgba(148, 163, 184, 0.4);
+}
+.map-office-actions .btn-sm:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.35);
+  border-color: #60a5fa;
+  color: #ffffff;
+}
+.map-sup-select {
+  max-width: 7.4rem;
+  padding: 0.12rem 0.28rem;
+  font-size: 0.7rem;
+  border-radius: 0.28rem;
+  background: rgba(15, 23, 42, 0.92);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+}
+
 
 
 

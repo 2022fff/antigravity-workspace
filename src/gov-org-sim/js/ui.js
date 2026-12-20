@@ -28,6 +28,7 @@
     selectedUnitId: null,
     collapsedUnits: {},
     orgTreeFilter: '',
+    orgAreaFilter: 'all', // 'all' | 'hq' | 'regional'
     reorgTab: 'edit',
     pickedMoveParentId: null,
     pickedSplitParentBId: null,
@@ -1040,10 +1041,28 @@
       if (p.targetUnitId) pendingUnitCountMap[p.targetUnitId] = (pendingUnitCountMap[p.targetUnitId] || 0) + 1;
     });
 
-    function renderNode(uId) {
+    const areaFilter = uiState.orgAreaFilter || 'all';
+    const allUnitsWithPlanned = org.units.slice();
+    const isRegionalNode = (u) => Boolean(u && (u.isRegionalOffice || u.regionId));
+    const unitByIdMap = {};
+    allUnitsWithPlanned.forEach((u) => {
+      unitByIdMap[u.id] = u;
+    });
+    const topRegionalUnits = org.units
+      .filter((u) => isRegionalNode(u) && !isRegionalNode(unitByIdMap[u.parentId]))
+      .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+    const supervisedByMap = {};
+    org.units.forEach((u) => {
+      if (isRegionalNode(u) && u.supervisorUnitId) {
+        supervisedByMap[u.supervisorUnitId] = (supervisedByMap[u.supervisorUnitId] || 0) + 1;
+      }
+    });
+
+    function renderNode(uId, skipRegional) {
       const u = Models.getProjectedUnitById(org, uId);
       if (!u) return '';
-      const children = Models.getProjectedChildrenUnits(org, uId);
+      const rawChildren = Models.getProjectedChildrenUnits(org, uId);
+      const children = skipRegional ? rawChildren.filter((c) => !isRegionalNode(c)) : rawChildren;
       const agg = u.isPlanned ? { headcount: 0, quota: u.quota || 0 } : Models.getUnitAggregate(org, uId);
       const meta = Data.getUnitTypeMeta(u.unitType);
       const isSel = uiState.selectedUnitId === u.id;
@@ -1098,6 +1117,21 @@
           regionBadge = `<span class="map-region-badge" title="地方機関の所管地域：${esc(zObj.name)}">📍${esc(zObj.name)}</span>`;
         }
       }
+      let supervisorBadge = '';
+      if (!u.isPlanned && isRegionalNode(u) && u.supervisorUnitId && unitByIdMap[u.supervisorUnitId]) {
+        const sup = unitByIdMap[u.supervisorUnitId];
+        supervisorBadge = `<button type="button" class="supervisor-chip" data-action="select-unit" data-unit-id="${esc(sup.id)}" title="主務課・主管課「${esc(sup.name)}」へジャンプ">🔗主管:${esc(sup.name)}</button>`;
+      } else if (!u.isPlanned && supervisedByMap[u.id]) {
+        supervisorBadge = `<span class="supervisor-chip hq" title="この部署が指揮・所管する地方機関 ${supervisedByMap[u.id]}拠点">📍出先${supervisedByMap[u.id]}</span>`;
+      }
+      const prioBadge =
+        !u.isPlanned && u.staffPriority === 'high'
+          ? '<span class="prio-chip high" title="自動配属で最優先充足">🔴最優先</span>'
+          : !u.isPlanned && u.staffPriority === 'low'
+          ? '<span class="prio-chip low" title="自動配属で配置抑制">🔵抑制</span>'
+          : '';
+      const lockBadge = !u.isPlanned && u.staffLocked ? '<span class="prio-chip lock" title="部署配属ロック中">🔒固定</span>' : '';
+
       const unitFiscalCnt = !u.isPlanned && Models.getFiscalStaffByUnit ? Models.getFiscalStaffByUnit(org, u.id).length : 0;
       const fiscalBadge = unitFiscalCnt > 0 ? `<span class="fiscal-unit-chip" title="定員外の会計年度任用職員 ${unitFiscalCnt}名所属">🕒臨${unitFiscalCnt}</span>` : '';
 
@@ -1147,6 +1181,9 @@
               <strong>${esc(u.name)}</strong>
               ${entBadge}
               ${regionBadge}
+              ${supervisorBadge}
+              ${prioBadge}
+              ${lockBadge}
               ${mgrBadgeHtml}
               ${fiscalBadge}
               ${plannedChip}
@@ -1158,7 +1195,7 @@
           </div>
           ${
             children.length > 0 && !isCollapsed
-              ? `<div class="tree-children">${children.map((c) => renderNode(c.id)).join('')}</div>`
+              ? `<div class="tree-children">${children.map((c) => renderNode(c.id, skipRegional)).join('')}</div>`
               : ''
           }
         </div>
@@ -1231,10 +1268,88 @@
     const selMgrInfo = !isSelPlanned ? sel.managerSummary : null;
     const shieldPct = sel.mgrFatigueShield ? Math.round((1 - sel.mgrFatigueShield) * 100) : 0;
 
+    // 地方機関の主管課リンク & 本庁主管課の所管出先一覧
+    const hqSupervisorOptions = org.units.filter(
+      (u) => u.parentId !== null && !isRegionalNode(u) && (!u.domains || u.domains.length === 0)
+    );
+    const selSupervisedOffices = !isSelPlanned && Models.getSupervisedRegionalOffices ? Models.getSupervisedRegionalOffices(org, sel.id) : [];
+    const selSupervisorHtml =
+      !isSelPlanned && isRegionalNode(sel)
+        ? `
+          <div class="hr-prefs-bar" style="margin-top:8px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+              <strong style="font-size:0.84rem; color:#1e3a8a;">🔗 主務課・主管課（統率伝播 ${sel.supervisorCommandPct || 100}%）</strong>
+              <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap;">
+                <select class="form-select" style="width:auto; min-width:10rem; padding:2px 6px; font-size:0.82rem;" data-action-change="set-unit-supervisor" data-unit-id="${esc(sel.id)}" ${org.aiControlled ? 'disabled' : ''}>
+                  <option value="">（直轄・主管課なし）</option>
+                  ${hqSupervisorOptions
+                    .map((su) => `<option value="${esc(su.id)}" ${sel.supervisorUnitId === su.id ? 'selected' : ''}>[${esc(su.unitType)}] ${esc(su.name)}</option>`)
+                    .join('')}
+                </select>
+                ${sel.supervisorUnitId ? `<button type="button" class="btn btn-sm" data-action="select-unit" data-unit-id="${esc(sel.supervisorUnitId)}">🏛️ 主管課へ</button>` : ''}
+                ${sel.regionId ? `<button type="button" class="btn btn-sm" data-action="focus-region-on-map" data-region-id="${esc(sel.regionId)}">🗺️ 地図表示</button>` : ''}
+              </div>
+            </div>
+          </div>
+        `
+        : '';
+
+    const selSupervisedListHtml =
+      selSupervisedOffices.length > 0
+        ? `
+          <div class="hr-prefs-bar" style="margin-top:8px;">
+            <strong style="font-size:0.84rem; color:#0f766e; display:block; margin-bottom:4px;">📍 この部署が所管する地方機関（${selSupervisedOffices.length}拠点 ― 管理職統率が伝播）</strong>
+            <div style="display:flex; gap:4px; flex-wrap:wrap;">
+              ${selSupervisedOffices
+                .map((ro) => {
+                  const rAgg = Models.getUnitAggregate(org, ro.id);
+                  return `<button type="button" class="btn btn-sm" data-action="select-unit" data-unit-id="${esc(ro.id)}">📍 ${esc(ro.name)} (${rAgg.headcount}/${rAgg.quota})</button>`;
+                })
+                .join('')}
+            </div>
+          </div>
+        `
+        : '';
+
+    const orgJobs = Data.getJobTypesForOrg ? Data.getJobTypesForOrg(org) : Data.JOB_TYPES || [];
+    const curPrio = sel.staffPriority || 'normal';
+    const selVacancy = Math.max(0, (sel.quota || 0) - selAgg.directHeadcount);
+    const hrPrefsHtml =
+      !isSelPlanned && sel.parentId !== null
+        ? `
+          <div class="hr-prefs-bar" style="margin-top:8px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+              <strong style="font-size:0.84rem; color:#0f172a;">🎯 配属制御（ハイブリッド人事）</strong>
+              <button type="button" class="btn btn-sm btn-primary" data-action="quick-reinforce-unit" data-unit-id="${esc(sel.id)}" ${org.aiControlled || selVacancy <= 0 ? 'disabled' : ''} title="待機・余剰部署から適性の高い職員を自動で欠員補充します">⚡ 1クリック適正補充${selVacancy > 0 ? ` (欠${selVacancy})` : ' (満員)'}</button>
+            </div>
+            <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-top:5px;">
+              <span style="font-size:0.78rem; color:#475569;">優先度:</span>
+              <button type="button" class="btn btn-sm ${curPrio === 'high' ? 'btn-primary' : ''}" data-action="set-unit-priority" data-unit-id="${esc(sel.id)}" data-priority="high" ${org.aiControlled ? 'disabled' : ''}>🔴最優先</button>
+              <button type="button" class="btn btn-sm ${curPrio === 'normal' ? 'btn-primary' : ''}" data-action="set-unit-priority" data-unit-id="${esc(sel.id)}" data-priority="normal" ${org.aiControlled ? 'disabled' : ''}>⚪標準</button>
+              <button type="button" class="btn btn-sm ${curPrio === 'low' ? 'btn-primary' : ''}" data-action="set-unit-priority" data-unit-id="${esc(sel.id)}" data-priority="low" ${org.aiControlled ? 'disabled' : ''}>🔵抑制</button>
+              <select class="form-select" style="width:auto; padding:2px 6px; font-size:0.78rem;" data-action-change="set-unit-pref-job" data-unit-id="${esc(sel.id)}" ${org.aiControlled ? 'disabled' : ''} title="この部署に優先配置したい職種タグ">
+                <option value="">希望職種: 自動</option>
+                ${orgJobs
+                  .map((jt) => `<option value="${esc(jt.id)}" ${sel.preferredJobType === jt.id ? 'selected' : ''}>希望: ${esc(jt.clearLabel || jt.name)}</option>`)
+                  .join('')}
+              </select>
+              <button type="button" class="btn btn-sm ${sel.staffLocked ? 'btn-primary' : ''}" data-action="toggle-unit-staff-lock" data-unit-id="${esc(sel.id)}" ${org.aiControlled ? 'disabled' : ''} title="ONにすると自動配属エンジンはこの部署の所属職員を動かしません">${sel.staffLocked ? '🔒 配属ロック中' : '🔓 配属ロック'}</button>
+            </div>
+          </div>
+        `
+        : '';
+
+    const regionalTreeHtml = topRegionalUnits.map((ro) => renderNode(ro.id, false)).join('');
+
     return `
       <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px; flex-wrap:wrap;">
         <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
-          <input type="text" class="form-input" id="org-tree-search" style="width:14rem; padding:0.25rem 0.55rem; font-size:0.88rem;" placeholder="🔍 部署名で検索..." value="${esc(uiState.orgTreeFilter)}">
+          <input type="text" class="form-input" id="org-tree-search" style="width:13rem; padding:0.25rem 0.55rem; font-size:0.88rem;" placeholder="🔍 部署名で検索..." value="${esc(uiState.orgTreeFilter)}">
+          <div style="display:inline-flex; gap:2px; background:#f1f5f9; padding:2px; border-radius:6px; border:1px solid #cbd5e1;">
+            <button type="button" class="btn btn-sm ${areaFilter === 'all' ? 'btn-primary' : ''}" data-action="set-org-area-filter" data-area="all">すべて</button>
+            <button type="button" class="btn btn-sm ${areaFilter === 'hq' ? 'btn-primary' : ''}" data-action="set-org-area-filter" data-area="hq">🏛️ 本庁</button>
+            <button type="button" class="btn btn-sm ${areaFilter === 'regional' ? 'btn-primary' : ''}" data-action="set-org-area-filter" data-area="regional">📍 地方機関(${topRegionalUnits.length})</button>
+          </div>
           <button class="btn btn-sm" data-action="collapse-to-divisions" title="課・所まで表示して係を折りたたみます（課・部ごとに傘下充足率％と管理職直属人数を表示）">課・所まで表示</button>
           <button class="btn btn-sm" data-action="expand-all-units">全係を展開</button>
           <button class="btn btn-sm btn-primary" data-action="open-win" data-win-type="org_editor" title="ドラッグ＆ドロップで部の移管や建制順（並び順）を直感的に編集できます">🧭 D&D構造編集</button>
@@ -1245,7 +1360,8 @@
 
       <div class="org-split-pane">
         <div class="org-tree-scroll" id="org-tree-nodes-root">
-          ${renderNode(org.rootUnitId)}
+          ${areaFilter !== 'regional' ? `<div class="org-area-header">🏛️ 本庁（内部部局）</div>${renderNode(org.rootUnitId, true)}` : ''}
+          ${areaFilter !== 'hq' ? `<div class="org-area-header regional">📍 地方機関（出先機関・${topRegionalUnits.length}拠点）</div>${regionalTreeHtml || '<div style="font-size:0.84rem; color:#64748b; padding:6px;">地方機関はまだ設置されていません。</div>'}` : ''}
         </div>
 
         <div class="org-dossier-scroll">
@@ -1274,6 +1390,10 @@
                 <strong class="${selMgrInfo && selMgrInfo.vacant ? 'surface-bad' : ''}">${selDiag.commandPct || 100}%${selMgrInfo && selMgrInfo.vacant ? ' ⚠不在' : ''}</strong>
               </div>
             </div>
+
+            ${selSupervisorHtml}
+            ${selSupervisedListHtml}
+            ${hrPrefsHtml}
 
             <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:8px;">
               ${
@@ -1458,7 +1578,15 @@
           ? Models.getUnitNameById(org, uiState.boardDestUnitId)
           : '（右ツリーからクリック選択）';
 
+      const macroGenOn = Boolean(org.automation && org.automation.macroGeneralAutoAssign);
       body = `
+        <label style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 9px; margin-bottom:8px; border:1px solid ${macroGenOn ? '#93c5fd' : '#cbd5e1'}; border-radius:6px; background:${macroGenOn ? '#eff6ff' : '#f8fafc'}; cursor:pointer; font-size:0.84rem;">
+          <span style="display:flex; align-items:center; gap:6px;">
+            <input type="checkbox" data-action="toggle-automation" data-auto-key="macroGeneralAutoAssign" ${macroGenOn ? 'checked' : ''} ${!canEdit ? 'disabled' : ''}>
+            <strong>🎯 ハイブリッド人事（幹部5級以上は手動任命 ＋ 一般職員1〜4級は毎月マクロ自動配置）</strong>
+          </span>
+          <span style="font-size:0.76rem; color:#475569;">優先度・希望職種・ロック厳守</span>
+        </label>
         <div class="transfer-board-grid">
           <div>
             <strong style="font-size:0.92rem; display:block; margin-bottom:4px;">① 送り出し元部署をクリック選択</strong>
@@ -2156,7 +2284,8 @@
       { key: 'autoPromote', title: '③ 年次昇任の自動発令（採用区分の上級・中級・初級スピード反映）', desc: '勤続年数に応じて自動昇任し、5級（課長補佐）以上に昇格した職員は自動的に係から上位の課・部ポストへ異動します。' },
       { key: 'autoQuotaTune', title: '④ 繁忙係の定員枠 自動微調整（3〜7名の範囲で調整）', desc: '極端に忙しい単一業務係の定員を総務課が四半期ごとに微調整します。' },
       { key: 'autoFiscalHire', title: '⑤ 繁忙期の会計年度任用職員（定員外）自動任用', desc: '時事イベントや人員不足（充足率88%未満など）が発生した分野へ定員外の会計年度任用職員を自動配置します。' },
-      { key: 'autoFiscalRenew', title: '⑥ 会計年度任用職員の年度継続再任用（人件費抑制運用）', desc: 'ONにすると毎年4月1日に任期満了せず自動再任用します。1号パート/2号フルを継続活用して正職員より人件費を低く抑えられます。' }
+      { key: 'autoFiscalRenew', title: '⑥ 会計年度任用職員の年度継続再任用（人件費抑制運用）', desc: 'ONにすると毎年4月1日に任期満了せず自動再任用します。1号パート/2号フルを継続活用して正職員より人件費を低く抑えられます。' },
+      { key: 'macroGeneralAutoAssign', title: '⑦ ハイブリッド人事：幹部(5級以上)は手動任命 ＋ 一般職員(1〜4級)は毎月マクロ自動配置', desc: 'ONにすると課長・部長などの管理職は一切自動異動させず、一般職員（1〜4級）のみ各部署・地方機関の配属優先度・希望職種・ロックを厳守して毎月自動で最適配置します。' }
     ];
 
     return `

@@ -361,6 +361,25 @@
     }
     propagateCommand(org.rootUnitId, 1.0, 1.0);
 
+    // Phase 2: 主務課・主管課（supervisorUnitId）の統率力を所管の地方機関およびその傘下へ連動伝播
+    function applySupervisorCascade(unitId, supMult, supShield) {
+      const target = unitMap[unitId];
+      if (!target) return;
+      target.commandMult = Models.clamp(target.commandMult * 0.45 + supMult * 0.55, 0.78, 1.24);
+      target.mgrFatigueShield = Models.clamp((target.mgrFatigueShield || 1.0) * 0.5 + supShield * 0.5, 0.80, 1.20);
+      const ch = childrenMap[unitId] || [];
+      for (let i = 0; i < ch.length; i++) applySupervisorCascade(ch[i].id, supMult, supShield);
+    }
+    org.units.forEach((u) => {
+      if ((u.isRegionalOffice || u.regionId) && u.supervisorUnitId && unitMap[u.supervisorUnitId]) {
+        const sup = unitMap[u.supervisorUnitId];
+        u.supervisorCommandPct = Math.round((sup.commandMult || 1.0) * 100);
+        applySupervisorCascade(u.id, sup.commandMult || 1.0, sup.mgrFatigueShield || 1.0);
+      } else {
+        u.supervisorCommandPct = null;
+      }
+    });
+
     const yearsElapsed = Math.max(0, year - state.startYear + ((state.date.month || 1) - 1) / 12);
     const organicGrowth = 1 + Math.min(0.35, yearsElapsed * 0.008);
     const dScale = org.demandScale || 1.0;
@@ -382,7 +401,10 @@
     markTopDept(org.rootUnitId, null);
 
     const allOpUnitsCount = org.units.filter(
-      (u) => u.parentId !== null && ((u.domains && u.domains.length > 0) || (childrenMap[u.id] || []).length === 0)
+      (u) =>
+        u.parentId !== null &&
+        ((u.domains && u.domains.length > 0) || (childrenMap[u.id] || []).length === 0) &&
+        ((u.agg && u.agg.headcount > 0) || (u.quota || 0) > 0)
     ).length;
     if (!org.initialOpUnitsCount) org.initialOpUnitsCount = Math.max(10, allOpUnitsCount);
     // 実働係が増えるほど庶務・入札・経理の業務量も比例増加する
@@ -488,9 +510,10 @@
       (u) => u.parentId !== null && ((u.domains && u.domains.length > 0) || (childrenMap[u.id] || []).length === 0)
     );
 
+    const activeOpCount = opUnits.filter((u) => (u.agg && u.agg.headcount > 0) || (u.quota || 0) > 0).length;
     let siloMult = 1.0;
-    if (opUnits.length > 0 && middleUnits.length > opUnits.length * 0.65) {
-      const excess = middleUnits.length - opUnits.length * 0.65;
+    if (activeOpCount > 0 && middleUnits.length > activeOpCount * 0.65) {
+      const excess = middleUnits.length - activeOpCount * 0.65;
       siloMult = 1.0 - Math.min(0.18, excess * 0.015) * welfareEff.siloPenaltyMult;
     }
 
@@ -1144,10 +1167,10 @@
         remoteOfficeCount++;
       }
     });
-    const deptFactor = 0.082 + largeCount * 0.0022 + mediumCount * 0.0007;
+    const deptFactor = 0.079 + largeCount * 0.0022 + mediumCount * 0.0007;
     const prLvl = (org.recruitPlan && org.recruitPlan.prLevel) || 0;
     const recruitPrCost = prLvl === 2 ? Math.round(unitScale * 2.2) : prLvl === 1 ? Math.round(unitScale * 0.9) : 0;
-    const regionalOfficeOverhead = remoteOfficeCount > 0 ? Math.round(baseMonthly * remoteOfficeCount * 0.0018 * overheadSave) : 0;
+    const regionalOfficeOverhead = remoteOfficeCount > 0 ? Math.round(baseMonthly * remoteOfficeCount * 0.00035 * overheadSave) : 0;
     const overheadTotal = Math.round(baseMonthly * deptFactor * overheadSave) + recruitPrCost + regionalOfficeOverhead;
 
     const enterpriseSubsidyOut = entFin.netGeneralTransfer < 0 ? -entFin.netGeneralTransfer : 0;
@@ -1313,7 +1336,10 @@
           else if (ds && ds.fulfillment > 140 && u.quota > 3) u.quota -= 1;
         });
       }
-      if (org.automation.autoStaffAssign) {
+      if (org.automation.macroGeneralAutoAssign) {
+        // ハイブリッド省力モード：幹部(5級以上)はプレイヤー手動固定のまま、一般職員(1〜4級)を毎月自動最適配置
+        Models.autoAssignStaffAction(state, org, false, true, { generalOnly: true });
+      } else if (org.automation.autoStaffAssign) {
         if (org.idleStaffCount > 0) {
           Models.autoAssignStaffAction(state, org, true, true);
         } else if (state.date.month === 4 || state.date.month === 10) {
@@ -1933,15 +1959,18 @@
     if (GovSim.GeoMap) {
       GovSim.GeoMap.ensureMapState(state, config.mapSeed);
       state.organizations.forEach((org) => {
-        const layer = GovSim.GeoMap.getMapLayerForOrg(state, org);
-        const hqZone = layer && Array.isArray(layer.zones) ? layer.zones.find((z) => z.isHq) || layer.zones[0] : null;
-        if (!hqZone) return;
-        org.units.forEach((u) => {
-          if (u.parentId !== null && u.unitType === '所・支所・事務所' && !u.regionId) {
-            u.regionId = hqZone.id;
-            u.isRegionalOffice = true;
+        if (GovSim.GeoMap.seedInitialRegionalNetwork) {
+          GovSim.GeoMap.seedInitialRegionalNetwork(state, org);
+          let rawSalaryUnits = 0;
+          org.staff.forEach((s) => {
+            const p = Models.getPositionById(org, s.positionId);
+            rawSalaryUnits += p ? p.salaryMult : 1.0;
+          });
+          if (rawSalaryUnits > 0) {
+            org.personnelBudgetUnitScale = ((org.annualBudgetManYen / 12) * 0.162) / rawSalaryUnits;
           }
-        });
+          org.initialStaffCount = org.staff.length;
+        }
       });
     }
     if (Parliament) state.organizations.forEach((org) => Parliament.ensureParliamentState(state, org));
@@ -1954,6 +1983,14 @@
         for (let it = 0; it < 3; it++) {
           Juris.calibrateDifficulty(state, org, state.difficulty, seedTargets);
           recalculateOrg(state, org, { forceSnapDemand: true });
+        }
+        for (let settle = 0; settle < 4; settle++) {
+          const pDx = org.domainStats.digital_dx ? org.domainStats.digital_dx.fulfillment : 0;
+          const pGa = org.domainStats.general_affairs ? org.domainStats.general_affairs.fulfillment : 0;
+          recalculateOrg(state, org, { forceSnapDemand: true });
+          const nDx = org.domainStats.digital_dx ? org.domainStats.digital_dx.fulfillment : 0;
+          const nGa = org.domainStats.general_affairs ? org.domainStats.general_affairs.fulfillment : 0;
+          if (nDx === pDx && nGa === pGa) break;
         }
         org.basePower = Juris.computePower(state, org);
       }

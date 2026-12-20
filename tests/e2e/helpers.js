@@ -13,7 +13,7 @@ const SAVES_DIR = path.join(ROOT, 'saves');
 const STORAGE_KEY = 'gov_org_sim_save_v3';
 
 // Precise stale fiscal regex (per Explorer 3) avoiding false positives on unrelated comments/achievements.
-const STALE_FISCAL_REGEX = /48%|正職員比72%|72%報酬|報酬72%|65%出力|処理力\s*65%|90%出力|処理力\s*90%/;
+const STALE_FISCAL_REGEX = /正職員比48%|48%報酬|報酬48%|正職員比72%|72%報酬|報酬72%|65%出力|処理力\s*65%|90%出力|処理力\s*90%/;
 
 // Contract 2 domain spatial sensitivity classification (9 field + 3 moderate + 5 hq = 17).
 const FIELD_DOMAINS = [

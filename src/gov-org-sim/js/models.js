@@ -256,7 +256,9 @@
     const meta = Data.getUnitTypeMeta(unit.unitType);
     if (meta.roleLevel === 'bureau' || meta.roleLevel === 'dept') return meta.roleLevel;
     const hasChildren = getChildrenUnits(org, unit.id).length > 0;
-    if (hasChildren || meta.roleLevel === 'division') return 'division';
+    if (hasChildren) return 'division';
+    if (unit.domains && unit.domains.length > 0) return 'section';
+    if (meta.roleLevel === 'division') return 'division';
     return 'section';
   }
 
@@ -974,6 +976,10 @@
         : null,
       regionId,
       isRegionalOffice,
+      supervisorUnitId: params.supervisorUnitId || null,
+      staffPriority: params.staffPriority || 'normal',
+      preferredJobType: params.preferredJobType || null,
+      staffLocked: Boolean(params.staffLocked),
       quota,
       domains,
       customDuties: [],
@@ -986,6 +992,9 @@
         }
       ]
     };
+    if (isRegionalOffice && !newUnit.supervisorUnitId) {
+      newUnit.supervisorUnitId = inferSupervisorUnitId(org, newUnit);
+    }
     org.units.push(newUnit);
 
     const domainNames = domains.map((id) => (Data.DOMAIN_MAP[id] ? Data.DOMAIN_MAP[id].shortName : id)).join('・');
@@ -1378,6 +1387,11 @@
         f.unitId = dest ? dest.id : org.rootUnitId;
       }
     });
+    org.units.forEach((u) => {
+      if (u.supervisorUnitId && removedMap[u.supervisorUnitId]) {
+        u.supervisorUnitId = inferSupervisorUnitId(org, u);
+      }
+    });
 
     addHistory(state, org, {
       category: 'reorg',
@@ -1667,7 +1681,8 @@
       }
       if (sc > best) best = sc;
     }
-    return gradeFit + (best > -999 ? best : 0);
+    const prefJobBonus = unit && unit.preferredJobType && staff.jobType === unit.preferredJobType ? 32 : 0;
+    return gradeFit + prefJobBonus + (best > -999 ? best : 0);
   }
 
   function transferStaffAction(state, org, staffId, targetUnitId, silent) {
@@ -1766,6 +1781,7 @@
         candidates.push({ st, priority: 300 + scoreStaffForUnit(org, st, target) });
       } else {
         const curU = getUnitById(org, st.unitId);
+        if (curU && curU.staffLocked) return;
         const cnt = unitCounts[st.unitId] || 0;
         const q = curU ? curU.quota || 0 : 0;
         if (cnt > q || (cnt >= 5 && cnt >= q)) {
@@ -1785,20 +1801,34 @@
     return moved;
   }
 
-  // 管理職階層と係階層を厳格に区別して配置する自動人事エンジン
-  function autoAssignStaffAction(state, org, onlyIdle, silent) {
+  // 管理職階層と係階層を厳格に区別し、配属優先度・ロック・幹部手動(generalOnly)を厳守する自動人事エンジン
+  function autoAssignStaffAction(state, org, onlyIdle, silent, opts) {
+    opts = opts || {};
+    const generalOnly = Boolean(opts.generalOnly || (org.automation && org.automation.macroGeneralAutoAssign && !org.aiControlled));
     const allUnits = org.units.filter((u) => u.quota > 0);
     if (allUnits.length === 0) return { ok: false, error: '配属先がありません。' };
 
     const unitCounts = {};
     const unitRoleMap = {};
+    const unitLockedMap = {};
     org.units.forEach((u) => {
       unitCounts[u.id] = 0;
       unitRoleMap[u.id] = getUnitRoleLevel(org, u);
+      unitLockedMap[u.id] = Boolean(u.staffLocked);
     });
     org.staff.forEach((s) => {
       if (s.unitId && unitCounts[s.unitId] !== undefined) unitCounts[s.unitId]++;
     });
+
+    function isStaffMovable(st) {
+      if (st.lockedUnit) return false;
+      if (st.unitId && unitLockedMap[st.unitId]) return false;
+      if (generalOnly) {
+        const p = getPositionById(org, st.positionId);
+        if (p && p.grade >= 5) return false;
+      }
+      return true;
+    }
 
     let movedCount = 0;
 
@@ -1823,8 +1853,9 @@
           const ds = org.domainStats && org.domainStats[dId];
           if (ds && ds.fulfillment < 100) urgency += 100 - ds.fulfillment;
         });
+        const prioBoost = u.staffPriority === 'high' ? 95 : u.staffPriority === 'low' ? -75 : 0;
         const stayBonus = st.unitId === u.id ? 16 : 0;
-        const sc = vacancy * 32 + urgency * 0.7 + scoreStaffForUnit(org, st, u) + stayBonus;
+        const sc = vacancy * 32 + prioBoost + urgency * 0.7 + scoreStaffForUnit(org, st, u) + stayBonus;
         if (sc > bestSc) {
           bestSc = sc;
           bestU = u;
@@ -1834,7 +1865,7 @@
     }
 
     if (onlyIdle) {
-      const idleList = org.staff.filter((s) => s.unitId === null && !s.lockedUnit);
+      const idleList = org.staff.filter((s) => s.unitId === null && isStaffMovable(s));
       idleList.forEach((st) => {
         const bestU = pickBestCompatibleUnit(st);
         if (bestU) {
@@ -1845,10 +1876,11 @@
       });
     } else {
       const pool = [];
-      // 1. 階層不適合者（昇任したのに係に残っている管理職など）＋定員超過者＋一部ローテーション対象を抽出
+      // 1. 階層不適合者＋定員超過者＋抑制部署余剰＋一部ローテーション対象を抽出（ロック職員・ロック部署・幹部手動時は除外）
       org.units.forEach((u) => {
+        if (u.staffLocked) return;
         const rLvl = unitRoleMap[u.id];
-        const members = org.staff.filter((s) => s.unitId === u.id && !s.lockedUnit);
+        const members = org.staff.filter((s) => s.unitId === u.id && isStaffMovable(s));
         const stayMembers = [];
         members.forEach((m) => {
           const pos = getPositionById(org, m.positionId);
@@ -1863,8 +1895,9 @@
 
         stayMembers.sort((a, b) => scoreStaffForUnit(org, a, u) - scoreStaffForUnit(org, b, u));
         const excess = Math.max(0, (unitCounts[u.id] || 0) - (u.quota || 0));
-        const rot = rLvl === 'section' ? Math.floor(stayMembers.length * 0.14) : 0;
-        const releaseCount = Math.min(stayMembers.length, excess + rot);
+        const lowSpare = u.staffPriority === 'low' && stayMembers.length > 2 ? Math.ceil((stayMembers.length - 2) * 0.5) : 0;
+        const rot = u.staffPriority === 'high' ? 0 : rLvl === 'section' ? Math.floor(stayMembers.length * 0.14) : 0;
+        const releaseCount = Math.min(stayMembers.length, excess + lowSpare + rot);
         for (let i = 0; i < releaseCount; i++) {
           pool.push(stayMembers[i]);
           unitCounts[u.id]--;
@@ -1872,7 +1905,7 @@
       });
 
       org.staff.forEach((s) => {
-        if (s.unitId === null && !s.lockedUnit) pool.push(s);
+        if (s.unitId === null && isStaffMovable(s)) pool.push(s);
       });
 
       pool.forEach((st) => {
@@ -1891,13 +1924,161 @@
           category: 'hr',
           subType: 'reshuffle',
           title: `【全庁適材適所異動】計 ${movedCount}名の配置転換を発令`,
-          detail: '管理職の部課配置および各係の定員・専門適性を最適化しました。'
+          detail: generalOnly
+            ? '幹部（5級以上）を固定したまま、一般職員の定員・配属優先度・専門適性を最適化しました。'
+            : '配属優先度・ロック設定を守りつつ各部署の定員・専門適性を最適化しました。'
         });
       }
     }
 
     if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
     return { ok: true, movedCount };
+  }
+
+  // ====== Phase 2: 主務課・主管課リンク ＆ 意図厳守ハイブリッド人事アクション ======
+  function inferSupervisorUnitId(org, unit) {
+    if (!org || !Array.isArray(org.units) || !unit) return null;
+    const uDomains = getEffectiveUnitDomains(org, unit);
+    const hqCandidates = org.units.filter((c) => {
+      if (!c || c.id === unit.id || c.parentId === null || c.abolishedDate) return false;
+      if (c.isRegionalOffice || c.regionId) return false;
+      // 本庁の課・室・部・局レベルを主管候補にする
+      return /課|室|部|局|官房/.test(c.unitType || '') || getChildrenUnits(org, c.id).length > 0;
+    });
+    if (hqCandidates.length === 0) return null;
+
+    let best = null;
+    let bestScore = -1;
+    for (let i = 0; i < hqCandidates.length; i++) {
+      const c = hqCandidates[i];
+      const cDoms = getEffectiveUnitDomains(org, c);
+      let overlap = 0;
+      for (let k = 0; k < uDomains.length; k++) {
+        if (cDoms.indexOf(uDomains[k]) !== -1) overlap++;
+      }
+      // 課・室（実務主管課）を部・局より優先
+      const isDiv = /課|室/.test(c.unitType || '');
+      const sc = overlap * 20 + (isDiv ? 8 : 2) + (c.id === unit.parentId ? 6 : 0);
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = c;
+      }
+    }
+    return best ? best.id : hqCandidates[0].id;
+  }
+
+  function getSupervisedRegionalOffices(org, supervisorUnitId) {
+    if (!org || !Array.isArray(org.units) || !supervisorUnitId) return [];
+    return org.units.filter((u) => u && !u.abolishedDate && (u.isRegionalOffice || u.regionId) && u.supervisorUnitId === supervisorUnitId);
+  }
+
+  function setUnitSupervisorAction(state, org, unitId, supervisorUnitId) {
+    const unit = getUnitById(org, unitId);
+    if (!unit || unit.parentId === null) return { ok: false, error: '対象部署が見つかりません。' };
+    if (!supervisorUnitId) {
+      unit.supervisorUnitId = null;
+      if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
+      return { ok: true, unit, supervisor: null };
+    }
+    const sup = getUnitById(org, supervisorUnitId);
+    if (!sup || sup.id === unit.id || sup.parentId === null || sup.isRegionalOffice || sup.regionId) {
+      return { ok: false, error: '主管課には本庁の部・課・室を指定してください。' };
+    }
+    unit.supervisorUnitId = sup.id;
+    addHistory(state, org, {
+      category: 'reorg',
+      subType: 'supervisor',
+      title: `【主管課指定】「${unit.name}」の主務課を「${sup.name}」へ設定`,
+      detail: `${sup.name}の管理職統率力が当拠点の現場効率へ連動します。`
+    });
+    if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
+    return { ok: true, unit, supervisor: sup };
+  }
+
+  function setUnitHrPrefsAction(state, org, unitId, prefs) {
+    const unit = getUnitById(org, unitId);
+    if (!unit || unit.parentId === null) return { ok: false, error: '対象部署が見つかりません。' };
+    prefs = prefs || {};
+    if (prefs.staffPriority && (prefs.staffPriority === 'high' || prefs.staffPriority === 'normal' || prefs.staffPriority === 'low')) {
+      unit.staffPriority = prefs.staffPriority;
+    }
+    if (prefs.preferredJobType !== undefined) {
+      unit.preferredJobType = prefs.preferredJobType && prefs.preferredJobType !== 'auto' ? String(prefs.preferredJobType) : null;
+    }
+    if (prefs.staffLocked !== undefined) {
+      unit.staffLocked = Boolean(prefs.staffLocked);
+    }
+    return { ok: true, unit };
+  }
+
+  function quickReinforceUnitAction(state, org, unitId) {
+    const target = getUnitById(org, unitId);
+    if (!target || target.parentId === null) return { ok: false, error: '対象部署が見つかりません。' };
+    const quota = Math.max(1, target.quota || 0);
+    const curCount = org.staff.filter((s) => s.unitId === target.id).length;
+    const needed = quota - curCount;
+    if (needed <= 0) return { ok: false, error: `「${target.name}」はすでに定員（${curCount}/${quota}名）を満たしています。` };
+
+    const roleLvl = getUnitRoleLevel(org, target);
+    const unitCounts = {};
+    org.staff.forEach((s) => {
+      if (s.unitId) unitCounts[s.unitId] = (unitCounts[s.unitId] || 0) + 1;
+    });
+
+    const candidates = [];
+    org.staff.forEach((st) => {
+      if (st.unitId === target.id || st.lockedUnit) return;
+      const pos = getPositionById(org, st.positionId);
+      const grade = pos ? pos.grade : 2;
+      if (!isGradeCompatibleWithUnit(org, grade, roleLvl)) return;
+
+      if (st.unitId === null) {
+        candidates.push({ st, priority: 400 + scoreStaffForUnit(org, st, target) });
+        return;
+      }
+      const curU = getUnitById(org, st.unitId);
+      if (!curU || curU.staffLocked) return;
+      const cnt = unitCounts[st.unitId] || 0;
+      const q = curU.quota || 0;
+      // 優先度「抑制」または定員超過または十分な余裕(3名以上)がある非ロック部署から適正職員を抽出
+      if (cnt > q) {
+        candidates.push({ st, priority: 240 + scoreStaffForUnit(org, st, target) });
+      } else if (curU.staffPriority === 'low' && cnt >= 2) {
+        candidates.push({ st, priority: 180 + scoreStaffForUnit(org, st, target) });
+      } else if (curU.staffPriority !== 'high' && cnt >= 3) {
+        candidates.push({ st, priority: 60 + scoreStaffForUnit(org, st, target) });
+      }
+    });
+
+    candidates.sort((a, b) => b.priority - a.priority);
+    let moved = 0;
+    const movedNames = [];
+    for (let i = 0; i < candidates.length && moved < needed; i++) {
+      const c = candidates[i].st;
+      const fromId = c.unitId;
+      if (fromId) {
+        const fromU = getUnitById(org, fromId);
+        const minKeep = fromU && fromU.staffPriority === 'low' ? 1 : 2;
+        if ((unitCounts[fromId] || 0) <= minKeep) continue;
+        unitCounts[fromId]--;
+      }
+      transferStaffAction(state, org, c.id, target.id, true);
+      moved++;
+      movedNames.push(c.name);
+    }
+
+    if (moved === 0) {
+      return { ok: false, error: '補充可能な待機・余剰職員が見つかりませんでした（採用または他部署の優先度を「抑制」にしてください）。' };
+    }
+
+    addHistory(state, org, {
+      category: 'hr',
+      subType: 'reinforce',
+      title: `【1クリック適正補充】「${target.name}」へ ${moved}名を緊急補充`,
+      detail: `配属職員：${movedNames.slice(0, 3).join('・')}${moved > 3 ? ` ほか` : ''}（現員 ${curCount + moved}/${quota}名）`
+    });
+    if (GovSim.Sim && GovSim.Sim.recalculateOrg) GovSim.Sim.recalculateOrg(state, org);
+    return { ok: true, movedCount: moved, movedNames, unit: target };
   }
 
   function emergencyRecruitAction(state, org, jobType, count, targetUnitId) {
@@ -1999,6 +2180,11 @@
     toggleStaffLockAction,
     autoBalanceUnitStaff,
     autoAssignStaffAction,
+    inferSupervisorUnitId,
+    getSupervisedRegionalOffices,
+    setUnitSupervisorAction,
+    setUnitHrPrefsAction,
+    quickReinforceUnitAction,
     emergencyRecruitAction
   };
 })();

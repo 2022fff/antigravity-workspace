@@ -3494,7 +3494,153 @@
   }
 
   // =========================================================================
-  // Public Contract 2 Exports (13 core + v1.5 organic + v2.0 seamless LOD)
+  // Phase 2: Realistic Initial Regional Office Network Seeding (10–25 hubs)
+  // =========================================================================
+  const INITIAL_REGIONAL_ARCHETYPES = {
+    ministry: [
+      { suffix: '地方整備局', domains: ['infra_urban', 'disaster'], jobType: 'civil_eng' },
+      { suffix: '地方厚生局', domains: ['elder_welfare', 'medical_hosp'], jobType: 'welfare' },
+      { suffix: '財務局', domains: ['budget_fin', 'tax_rev'], jobType: 'admin' },
+      { suffix: '国税局', domains: ['tax_rev'], jobType: 'admin' },
+      { suffix: '地方農政局', domains: ['agri_forest'], jobType: 'civil_eng' },
+      { suffix: '地方環境事務所', domains: ['env_energy'], jobType: 'civil_eng' },
+      { suffix: '地方運輸局', domains: ['infra_urban', 'industry_tour'], jobType: 'admin' },
+      { suffix: '管区行政評価局', domains: ['legal_audit', 'general_affairs'], jobType: 'admin' }
+    ],
+    prefecture: [
+      { suffix: '地域振興局', domains: ['industry_tour', 'general_affairs'], jobType: 'admin' },
+      { suffix: '土木事務所', domains: ['infra_urban', 'disaster'], jobType: 'civil_eng' },
+      { suffix: '保健所', domains: ['health_infect', 'medical_hosp'], jobType: 'medical' },
+      { suffix: '福祉事務所', domains: ['elder_welfare', 'child_edu'], jobType: 'welfare' },
+      { suffix: '農林振興事務所', domains: ['agri_forest', 'env_energy'], jobType: 'civil_eng' },
+      { suffix: '県税事務所', domains: ['tax_rev'], jobType: 'admin' },
+      { suffix: '教育事務所', domains: ['child_edu'], jobType: 'admin' }
+    ],
+    municipality: [
+      { suffix: '総合支所', domains: ['civil_reg', 'elder_welfare'], jobType: 'admin' },
+      { suffix: '市民サービスセンター', domains: ['civil_reg', 'pr_citizen'], jobType: 'admin' },
+      { suffix: '地域福祉事務所', domains: ['elder_welfare', 'child_edu'], jobType: 'welfare' },
+      { suffix: '保健センター', domains: ['health_infect', 'medical_hosp'], jobType: 'medical' },
+      { suffix: '土木管理事務所', domains: ['infra_urban', 'disaster'], jobType: 'civil_eng' },
+      { suffix: '出張所', domains: ['civil_reg', 'tax_rev'], jobType: 'admin' },
+      { suffix: '地域防災センター', domains: ['disaster', 'police_fire'], jobType: 'admin' }
+    ],
+    agency: [
+      { suffix: '地域管理センター', domains: ['infra_urban', 'general_affairs'], jobType: 'admin' },
+      { suffix: '広域施設事務所', domains: ['infra_urban', 'env_energy'], jobType: 'civil_eng' },
+      { suffix: '医療支援センター', domains: ['medical_hosp', 'health_infect'], jobType: 'medical' },
+      { suffix: '設備保全事務所', domains: ['disaster', 'digital_dx'], jobType: 'it' }
+    ]
+  };
+
+  function seedInitialRegionalNetwork(state, org) {
+    if (!state || !org || !Array.isArray(org.units)) return 0;
+    const Models = getModels();
+    const layer = getMapLayerForOrg(state, org);
+    if (!layer || !Array.isArray(layer.zones) || layer.zones.length === 0) return 0;
+
+    const hqZone = layer.zones.find((z) => z.isHq) || layer.zones[0];
+    // 1. Ensure existing template offices have regionId & supervisorUnitId
+    org.units.forEach((u) => {
+      if (u.parentId === null) return;
+      if (u.unitType === '所・支所・事務所' && !u.regionId) {
+        u.regionId = hqZone.id;
+        u.isRegionalOffice = true;
+      }
+      if ((u.isRegionalOffice || u.regionId) && !u.supervisorUnitId && Models && Models.inferSupervisorUnitId) {
+        u.supervisorUnitId = Models.inferSupervisorUnitId(org, u);
+      }
+    });
+
+    const targetTotal =
+      org.tier === 'ministry' ? 18 :
+      org.tier === 'prefecture' ? 17 :
+      org.tier === 'municipality' ? 11 : 7;
+
+    const existingOffices = getRegionalOffices(org);
+    const needed = Math.max(0, targetTotal - existingOffices.length);
+    if (needed === 0) return 0;
+
+    const archetypes = INITIAL_REGIONAL_ARCHETYPES[org.tier] || INITIAL_REGIONAL_ARCHETYPES.municipality;
+    const usedNames = new Set(org.units.map((u) => u.name));
+
+    // Reserve outer ~55% of remote zones as uncovered frontier so Day-1 spatial expansion remains meaningful
+    const sortedZones = layer.zones.slice().sort((a, b) => (a.distanceFromHq || 0) - (b.distanceFromHq || 0) || (b.population || 0) - (a.population || 0));
+    const maxNonHqHubZones =
+      org.tier === 'municipality' ? Math.max(1, Math.min(2, Math.floor((sortedZones.length - 1) * 0.30))) :
+      org.tier === 'prefecture' ? Math.max(2, Math.min(4, Math.floor((sortedZones.length - 1) * 0.38))) :
+      Math.max(3, Math.min(6, Math.floor((sortedZones.length - 1) * 0.38)));
+    const eligibleZones = [hqZone].concat(sortedZones.filter((z) => z.id !== hqZone.id).slice(0, maxNonHqHubZones));
+
+    // Prefer placing offices under root so HQ/Regional org split stays clean while supervisorUnitId links to HQ division
+    const foundedStr = Models && Models.formatYearMonth ? Models.formatYearMonth(state.date) : `${state.date.year}年4月`;
+    let created = 0;
+
+    for (let i = 0; i < needed; i++) {
+      const arch = archetypes[i % archetypes.length];
+      // First ~40% of generated offices reinforce HQ/core zone; remainder spread across inner regional hub zones
+      const zIdx = i < Math.ceil(needed * 0.38) ? 0 : 1 + ((i - Math.ceil(needed * 0.38)) % Math.max(1, eligibleZones.length - 1));
+      const zone = eligibleZones[Math.min(zIdx, eligibleZones.length - 1)] || hqZone;
+      const zShort = zone.name.replace(/(地区|市|町|村|県|府|都)$/, '') || zone.name;
+
+      let baseName = `${zShort}${arch.suffix}`;
+      if (usedNames.has(baseName)) {
+        const dirs = ['東', '西', '南', '北', '中央', '第2', '第3'];
+        for (let d = 0; d < dirs.length; d++) {
+          const cand = `${zShort}${dirs[d]}${arch.suffix}`;
+          if (!usedNames.has(cand)) { baseName = cand; break; }
+        }
+      }
+      if (usedNames.has(baseName)) baseName = `${zShort}${arch.suffix}（${i + 1}）`;
+      usedNames.add(baseName);
+
+      const uId = Models && Models.nextId ? Models.nextId(state, 'u') : `u_reg_${org.tier}_${i}`;
+      const newUnit = {
+        id: uId,
+        name: baseName,
+        parentId: org.rootUnitId,
+        unitType: '所・支所・事務所',
+        overheadTier: 'small',
+        sortOrder: 500 + i * 10,
+        isEnterprise: false,
+        enterpriseConfig: null,
+        regionId: zone.id,
+        isRegionalOffice: true,
+        supervisorUnitId: null,
+        staffPriority: 'normal',
+        preferredJobType: null,
+        staffLocked: false,
+        quota: 3,
+        domains: arch.domains.slice(),
+        customDuties: [`${zone.name}管内における${arch.suffix}の現地窓口・現場対応に関すること。`],
+        foundedDate: foundedStr,
+        lineage: [{ dateStr: foundedStr, type: 'init', text: `発足時の地方機関網として${zone.name}に設置` }]
+      };
+      if (Models && Models.inferSupervisorUnitId) {
+        newUnit.supervisorUnitId = Models.inferSupervisorUnitId(org, newUnit);
+      }
+      org.units.push(newUnit);
+
+      // Compact initial staffing (2 staff per office, leaving 1 vacancy for player reinforcement)
+      if (Models && Models.generateStaff) {
+        const enabledJobs = Models.ensureOrgJobConfig ? Models.ensureOrgJobConfig(org) : ['admin'];
+        const pickJob = enabledJobs.indexOf(arch.jobType) !== -1 ? arch.jobType : 'admin';
+        for (let k = 0; k < 2; k++) {
+          org.staff.push(Models.generateStaff(state, org, {
+            unitId: newUnit.id,
+            grade: k === 0 ? 4 : 2,
+            jobType: k === 0 ? pickJob : 'admin',
+            domains: newUnit.domains
+          }));
+        }
+      }
+      created++;
+    }
+    return created;
+  }
+
+  // =========================================================================
+  // Public Contract 2 Exports (13 core + v1.5 organic + v2.0 seamless LOD & network)
   // =========================================================================
   GovSim.GeoMap = {
     FIELD_SENSITIVITY,
@@ -3518,7 +3664,8 @@
     getSeamlessLodForZoom,
     hitTestSeamlessWorld,
     getCameraTargetFor,
-    buildComparisonMetrics
+    buildComparisonMetrics,
+    seedInitialRegionalNetwork
   };
 })();
 

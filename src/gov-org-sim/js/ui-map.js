@@ -1148,22 +1148,57 @@
     const coveringOffices = ((spatial && spatial.offices) || []).filter(
       (o) => coveringIds.indexOf(o.unitId) !== -1 || o.regionId === selZ.id
     );
+    const hqSupOptions = org.units.filter(
+      (u) => u.parentId !== null && !u.isRegionalOffice && !u.regionId && (!u.domains || u.domains.length === 0)
+    );
     const coveringHtml =
       coveringOffices.length === 0
         ? '<div style="font-size:0.78rem; color:#94a3b8;">直接カバーする地方機関がありません（本庁から遠隔対応中）。</div>'
         : coveringOffices
             .map((off) => {
+              const uObj = Models.getUnitById(org, off.unitId);
+              const uAgg = uObj ? Models.getUnitAggregate(org, uObj.id) : null;
+              const uDirectQuota = uObj ? uObj.quota || 0 : 0;
+              const uTotalQuota = uAgg ? uAgg.quota : uDirectQuota;
+              const uVacancy = uObj && uAgg ? Math.max(0, uDirectQuota - uAgg.directHeadcount) : 0;
+              const supObj = uObj && uObj.supervisorUnitId ? Models.getUnitById(org, uObj.supervisorUnitId) : null;
+              const prio = (uObj && uObj.staffPriority) || 'normal';
+              const prioLabel = prio === 'high' ? '🔴最優先' : prio === 'low' ? '🔵抑制' : '⚪標準';
               const effBadge = off.isEffective
-                ? `<span class="mini-pill good">稼働 ${off.effectiveStaffCount}名</span>`
+                ? `<span class="mini-pill good">稼働 ${off.effectiveStaffCount}${uTotalQuota > 0 ? '/' + uTotalQuota : ''}名</span>`
                 : '<span class="mini-pill danger">⚠職員0名</span>';
               const isDirect = off.regionId === selZ.id;
+              const canOperate = isSameScaleAsActiveOrg && !org.aiControlled && Boolean(uObj);
               return `
-                <div class="map-office-row">
-                  <div style="min-width:0;">
-                    <button type="button" class="link-btn" data-action="focus-unit-in-org" data-unit-id="${esc(off.unitId)}">🏢 ${esc(off.name)}</button>
-                    <div style="font-size:0.73rem; color:#94a3b8;">${isDirect ? '域内設置' : `隣接(${esc(off.zoneName)})`}・処理力${Math.round(off.output || 0)}</div>
+                <div class="map-office-row stacked">
+                  <div class="map-office-head">
+                    <div style="min-width:0;">
+                      <button type="button" class="link-btn" data-action="focus-unit-in-org" data-unit-id="${esc(off.unitId)}">🏢 ${esc(off.name)}</button>
+                      <div style="font-size:0.72rem; color:#94a3b8;">
+                        ${isDirect ? '域内設置' : `隣接(${esc(off.zoneName)})`}・処理力${Math.round(off.output || 0)}${
+                          supObj ? `・<button type="button" class="link-btn" style="font-size:0.72rem;" data-action="focus-unit-in-org" data-unit-id="${esc(supObj.id)}">🔗${esc(supObj.name)}</button>` : ''
+                        }
+                      </div>
+                    </div>
+                    ${effBadge}
                   </div>
-                  ${effBadge}
+                  ${
+                    canOperate
+                      ? `
+                        <div class="map-office-actions">
+                          <button type="button" class="btn btn-sm" data-action="quick-reinforce-unit" data-unit-id="${esc(off.unitId)}" ${uVacancy <= 0 ? 'disabled' : ''} title="待機・余剰部署から適正職員を1クリック補充">⚡補充${uVacancy > 0 ? `(${uVacancy})` : ''}</button>
+                          <button type="button" class="btn btn-sm" data-action="cycle-unit-priority" data-unit-id="${esc(off.unitId)}" title="クリックで配属優先度を切替（最優先→標準→抑制）">${prioLabel}</button>
+                          <button type="button" class="btn btn-sm" data-action="open-reorg-for-unit" data-unit-id="${esc(off.unitId)}" data-reorg-tab="edit" title="この地方機関の名称・所掌・定員を改編">🛠️改編</button>
+                          <select class="map-sup-select" data-action-change="set-unit-supervisor" data-unit-id="${esc(off.unitId)}" title="主務課・主管課を変更">
+                            <option value="">主管:直轄</option>
+                            ${hqSupOptions
+                              .map((su) => `<option value="${esc(su.id)}" ${uObj.supervisorUnitId === su.id ? 'selected' : ''}>主管:${esc(su.name)}</option>`)
+                              .join('')}
+                          </select>
+                        </div>
+                      `
+                      : ''
+                  }
                 </div>
               `;
             })
@@ -1662,12 +1697,27 @@
     if (uId) {
       UI.uiState.selectedUnitId = uId;
       let cur = Models.getUnitById(org, uId);
+      if (cur) {
+        const isReg = Boolean(cur.isRegionalOffice || cur.regionId);
+        if (isReg && UI.uiState.orgAreaFilter === 'hq') UI.uiState.orgAreaFilter = 'all';
+        if (!isReg && UI.uiState.orgAreaFilter === 'regional') UI.uiState.orgAreaFilter = 'all';
+      }
       while (cur && cur.parentId) {
         UI.uiState.collapsedUnits[cur.parentId] = false;
         cur = Models.getUnitById(org, cur.parentId);
       }
       UI.openWindow(app, 'org');
       UI.renderAll(app, false);
+    }
+  };
+
+  ActionHandlers['focus-region-on-map'] = ({ app, target }) => {
+    const rId = target.getAttribute('data-region-id');
+    if (rId) {
+      UI.uiState.mapSelectedRegionId = rId;
+      UI.uiState.mapDossierCollapsed = false;
+      if (typeof UI.closeDrawer === 'function') UI.closeDrawer(app);
+      flyTo(app, null, rId, false);
     }
   };
 

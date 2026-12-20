@@ -1,16 +1,26 @@
 # 作業引き継ぎメモ (HANDOVER.md)
 
-最終更新日: 2026-12-19
+最終更新日: 2026-12-20
 
 ## 現在のステータス
-- **役所組織運営ゲーム『庁舎の系譜』v2.0.0 Phase 1** を実装・全自動＆実ブラウザ目視検証まで完了し、`origin/main` へプッシュ済み。
-  - **PC `.exe` 専用アプリ一本化**: `庁舎の系譜.exe`（ローカル `/api/saves` 直接保存・最大20MB）を前提に、PC大画面・WQHD向けレイアウトと 60fps HiDPI Canvas 2D 描画を正式採用。
-  - **地図主役の現代グランドストラテジーSLGレイアウト刷新**: 上部2段スリムHUD＋左6カテゴリ縦ナビゲーションレール（`地図`/`組織`/`需要`/`財政`/`人事`/`記録`）＋スライドイン統合ワークスペースドロワー（サブタブ・標準/ワイド切替・`Esc`即復帰）＋中央モーダル（職員カード・保存/読込・新規開始・ガイド）へ全面刷新。
-  - **1枚の連続空間シームレスLOD地図＆他自治体比較**: 単一国土ポリゴンを全16〜20都道府県→全県の約110〜160市町村→自市6〜9地区へT字接合＆フラクタル境界一致で3階層入れ子分割。カーソル中心ホイールズーム（`0.95x〜18.0x`）・ドラッグパン・ダブルクリック拡大・滑らかなカメラグライドで自動LOD切替し、他県・他市町村クリックで自自治体との比較ドシエ（人口比・高齢化率差・災害リスク差・推定歳出規模）を表示。
-- 全テスト合格：`tests/unit_map.js`（**89/89**）、`tests/run_all.js`（全13セクション **115/115**）、`tests/e2e/run_e2e.js --tier all`（**57/57**・Tier 4 Playwright Headless Chromium 7/7・デスクトップ `1440×900` & WQHD `2560×1440` 実画面スクリーンショット目視確認・コンソールエラー0件）。
+- **役所組織運営ゲーム『庁舎の系譜』v2.0.0 Phase 2** を実装・全自動＆実ブラウザ目視検証まで完了し、`origin/main` へプッシュ済み。
+  - **リアル規模の地方機関網（初期生成＆地図配置）**: 省庁18拠点・県庁17拠点・市役所11拠点・公社7拠点を初期自動生成し、既存の `福祉事務所`/`保健所`/`土木事務所`/`中央〜` を保持しつつ本庁および近隣中核ゾーンへ配置（最外縁ゾーンは初日未カバーとして残し、出先拡充のゲーム性を維持）。
+  - **組織図の本庁／地方機関エリア分離 ＆ 主管課（`supervisorUnitId`）統率リンク・地図直接操作**: 組織図を `🏛️ 本庁（内部部局）` と `📍 地方機関（出先機関）` へエリア分離＆フィルター切替し、本庁主管課の管理職統率力（`commandMult`）と疲労軽減を所管地方機関へ伝播。双方向ジャンプ・主管課変更、さらに地図右ドシエ（`#map-dossier-panel`）からの直接操作（`⚡補充`・配属優先度切替・主管課変更・`🛠️改編`）を実装。
+  - **ハイブリッド人事システム**: 部署ごとの配属優先度（`🔴最優先`/`⚪標準`/`🔵抑制`）・希望職種タグ・部署配属ロック（`staffLocked`）・`⚡ 1クリック適正補充`、および `人事`/`政策` 両方から切替可能な **幹部（5級以上）手動任命＋一般職員（1〜4級）毎月マクロ自動配置（`macroGeneralAutoAssign`）** を実装。
+- 全テスト合格：`tests/unit_map.js`（**89/89**）、`tests/run_all.js`（全14セクション・全件合格）、`tests/e2e/run_e2e.js --tier all`（**58/58**・Tier 4 Playwright Headless Chromium **8/8**・実画面スクリーンショット目視確認・コンソールエラー0件）。
 - ※ `src/launcher/Program.cs` にセキュリティ＆安定化修正（パストラバーサル厳密化・20MB制限・アトミック保存・65秒ハートビート）を反映済みのため、Windows実機で **`src/launcher/build-exe.bat`** を1回実行すると `src/gov-org-sim/庁舎の系譜.exe` にも最新版ランチャーが反映されます（ゲーム本体は既存 `.exe` からも即座に `v2.0.0` で動作します）。
 
 ## 完了したこと（関連ファイルパス付き）
+- **v2.0.0 Phase 2（`docs/plan-v2.0-grand-overhaul.md` Phase 2 完了）**:
+  - `src/gov-org-sim/js/models-map.js`
+    - `INITIAL_REGIONAL_ARCHETYPES` と `GeoMap.seedInitialRegionalNetwork` を実装し、全4階層（省庁18・県庁17・市役所11・公社7）のリアル規模地方機関網を初期生成＆本庁/中核ゾーンへ配置
+  - `src/gov-org-sim/js/models.js`
+    - `inferSupervisorUnitId`・`getSupervisedRegionalOffices`・`setUnitSupervisorAction`・`setUnitHrPrefsAction`・`quickReinforceUnitAction` を実装し、`autoAssignStaffAction`／`autoBalanceUnitStaff` を優先度・希望職種・部署ロック・`generalOnly`（5級以上手動固定＋1〜4級自動配置）厳守へ刷新、実働葉地方機関の `roleLevel` を `'section'` に適正化、廃止時の主管課参照クリーンアップを追加
+  - `src/gov-org-sim/js/simulation.js`
+    - `recalculateOrg` へ主管課→所管地方機関の `commandMult`／`mgrFatigueShield` 伝播（`applySupervisorCascade`）、`processMonthlyOrg` へ `macroGeneralAutoAssign` 月次一般職員自動最適化、`createNewGameState` へ初期地方機関網生成＋人件費係数再正規化＋Day-1固定点収束、空箱（0職員0定員）による `siloMult`／`general_affairs` 抜け道封鎖、`regionalOfficeOverhead` 係数適正化を実装
+  - `src/gov-org-sim/js/ui.js`・`src/gov-org-sim/js/ui-map.js`・`src/gov-org-sim/js/main.js`・`src/gov-org-sim/css/style.css`
+    - 組織図の本庁/地方機関エリア分離＆フィルター、主管課チップ/所管出先一覧/主管課変更セレクト、部署ごとの配属優先度・希望職種・配属ロック・1クリック補充、`人事`/`政策` のハイブリッド人事トグル、地図ドシエからの直接補充/優先度切替/主管課変更/改編ジャンプ、旧セーブ移行補完・`supervisorCommandPct` セーブ除外を実装
+  - `tests/run_all.js`（Section 14追加）・`tests/e2e/tier4_browser.py`（`T4-S7` 実ブラウザE2E追加）・`docs/design-v2.0-phase2-regional-hr.md`（新規）・`docs/README.md`・`docs/game-design.md`・`docs/how-to-play.md`・`README.md` を更新
 - **v2.0.0 Phase 1（`docs/plan-v2.0-grand-overhaul.md` Phase 1 完了）**:
   - `src/gov-org-sim/js/models-map.js`
     - 1枚の連続国土空間を3階層入れ子分割する `ensureSeamlessWorld`（`subdivideConvexPolyVoronoi`＋Lloyd緩和・`insertTJunctions`・`organicizeWorldPolygon`）・`getSeamlessLodForZoom`・`hitTestSeamlessWorld`・`getCameraTargetFor`・`buildComparisonMetrics` を実装（他県市町村の人口合計は親県人口と厳密保存、セーブ時は `_seamless`/`_seamlessSig` 除外で肥大化0バイト）
@@ -176,8 +186,8 @@
 ## 次回やるべきタスク
 1. **`docs/plan-v2.0-grand-overhaul.md` に基づく v2.0 抜本刷新の次フェーズ実行**：
    - ✅ **Phase 1（完了）**：PC `.exe` 専用アプリ一本化 ＋ 地図主役の現代SLGレイアウト刷新 ＋ 1枚の連続国土空間でのシームレスLOD地図（全国→全県市町村→自市地区＋他自治体比較）
-   - 🔜 **Phase 2（次期 `/goal`）**：リアル規模の地方機関網（国/県15〜25拠点・市10〜15拠点）＋ 組織図の本庁/出先分離＆主管課リンク ＋ 配属優先度/ロック＆幹部個別/一般自動ハイブリッド人事
-   - 🔜 **Phase 3**：地方公営企業の専用所掌・一般事業移管・民間委託・広域企業団 ＋ 因果診断＆ドラマ演出
+   - ✅ **Phase 2（完了）**：リアル規模の地方機関網（国18/県17/市11/公社7拠点）＋ 組織図の本庁/出先分離＆主管課統率リンク＆地図直接操作 ＋ 配属優先度/ロック/1クリック補充＆幹部手動＋一般自動ハイブリッド人事
+   - 🔜 **Phase 3（次期 `/goal`）**：地方公営企業の専用所掌・一般事業移管・民間委託・広域企業団 ＋ 因果診断＆ドラマ演出
 2. Windows実機で `src/launcher/build-exe.bat` を実行し、セキュリティ＆安定化対応済みの `src/launcher/Program.cs` を `src/gov-org-sim/庁舎の系譜.exe` へ反映する。
 3. 機能追加や調整時は `node tests/unit_map.js`・`node tests/run_all.js`・`node tests/e2e/run_e2e.js --tier all` を実行して全テスト合格を確認する。
 

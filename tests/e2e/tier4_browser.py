@@ -545,6 +545,111 @@ def build_scenarios(session: BrowserSession, repo_root: str, five_year_save_path
             require_locator(p, "#body-win_stats svg", "Stats trend SVG missing on 5y save")
             h.assert_no_errors("T4-S6B 5-year campaign browser reload")
 
+    def s7_phase2_regional_supervisor_hybrid_hr():
+        with session.open_page(
+            viewport=(1440, 900),
+            dismiss_newgame=True,
+            tier="municipality",
+            difficulty="normal",
+        ) as h:
+            p = h.page
+
+            # 1. Verify realistic regional office counts across all 4 tiers
+            tier_counts = p.evaluate(
+                """() => {
+                    const out = {};
+                    window.GovSim.App.state.organizations.forEach((o) => {
+                        out[o.tier] = window.GovSim.GeoMap.getRegionalOffices(o).length;
+                    });
+                    return out;
+                }"""
+            )
+            assert 15 <= tier_counts["ministry"] <= 25, f"ministry hubs out of range: {tier_counts}"
+            assert 15 <= tier_counts["prefecture"] <= 25, f"prefecture hubs out of range: {tier_counts}"
+            assert 10 <= tier_counts["municipality"] <= 15, f"municipality hubs out of range: {tier_counts}"
+            assert 6 <= tier_counts["agency"] <= 10, f"agency hubs out of range: {tier_counts}"
+
+            # 2. Org Chart HQ/Regional split, filter pills, 1-click reinforce & supervisor jump
+            open_nav_panel(p, "org", "org")
+            require_locator(p, "#org-tree-nodes-root .org-area-header", "HQ area header missing")
+            require_locator(p, "#org-tree-nodes-root .org-area-header.regional", "Regional area header missing")
+            p.locator('#body-win_org [data-action="set-org-area-filter"][data-area="regional"]').first.click()
+            assert p.locator("#org-tree-nodes-root .org-area-header.regional").count() == 1
+            assert p.locator("#org-tree-nodes-root .org-area-header:not(.regional)").count() == 0
+
+            # Select a vacant regional office and click 1-click reinforce
+            vacant_office_id = p.evaluate(
+                """() => {
+                    const org = window.GovSim.UI.getActiveOrg(window.GovSim.App.state);
+                    const off = window.GovSim.GeoMap.getRegionalOffices(org).find(
+                        (u) => u.domains && u.domains.length > 0 && window.GovSim.Models.getUnitAggregate(org, u.id).directHeadcount < u.quota
+                    );
+                    return off ? off.id : null;
+                }"""
+            )
+            assert vacant_office_id, "Expected a vacant initial regional office"
+            p.locator(f'#org-tree-nodes-root .unit-node-card[data-unit-id="{vacant_office_id}"]').first.click()
+            require_locator(p, '#body-win_org [data-action-change="set-unit-supervisor"]', "Supervisor select missing")
+            before_cnt = p.evaluate(
+                """(uid) => {
+                    const org = window.GovSim.UI.getActiveOrg(window.GovSim.App.state);
+                    return window.GovSim.Models.getUnitAggregate(org, uid).directHeadcount;
+                }""",
+                vacant_office_id,
+            )
+            p.locator(f'#body-win_org [data-action="quick-reinforce-unit"][data-unit-id="{vacant_office_id}"]').first.click()
+            after_cnt = p.evaluate(
+                """(uid) => {
+                    const org = window.GovSim.UI.getActiveOrg(window.GovSim.App.state);
+                    return window.GovSim.Models.getUnitAggregate(org, uid).directHeadcount;
+                }""",
+                vacant_office_id,
+            )
+            assert after_cnt > before_cnt, f"1-click reinforce did not add staff: {before_cnt} -> {after_cnt}"
+
+            # Jump from regional office to its HQ supervisor division
+            p.locator('#body-win_org .org-dossier-scroll button:has-text("主管課へ")').first.click()
+            dossier_txt = p.locator("#body-win_org .org-dossier-scroll").first.text_content() or ""
+            assert "所管する地方機関" in dossier_txt, f"HQ supervisor dossier missing supervised list: {dossier_txt[:200]}"
+
+            # 3. Map dossier direct regional office controls (priority cycle)
+            p.locator('[data-action="drawer-close"]').first.click()
+            hq_id = p.evaluate(
+                "() => window.GovSim.UI.getActiveOrg(window.GovSim.App.state).spatialSummary.hqZoneId"
+            )
+            p.evaluate(
+                """(zid) => {
+                    window.GovSim.UI.uiState.mapSelectedRegionId = zid;
+                    window.GovSim.UI.uiState.mapDossierCollapsed = false;
+                    window.GovSim.UI.renderAll(window.GovSim.App, false);
+                }""",
+                hq_id,
+            )
+            prio_btn = require_locator(p, '#map-dossier-panel [data-action="cycle-unit-priority"]', "Map dossier priority button missing").first
+            before_lbl = (prio_btn.text_content() or "").strip()
+            prio_btn.click()
+            after_lbl = (p.locator('#map-dossier-panel [data-action="cycle-unit-priority"]').first.text_content() or "").strip()
+            assert before_lbl != after_lbl, f"Priority button did not cycle: {before_lbl!r}"
+
+            # 4. Hybrid HR macro-general toggle synced between HR & Policy drawers
+            open_nav_panel(p, "hr", "hr")
+            hr_chk = require_locator(
+                p,
+                '#body-win_hr input[data-action="toggle-automation"][data-auto-key="macroGeneralAutoAssign"]',
+                "HR hybrid toggle missing",
+            ).first
+            hr_chk.click()
+            assert p.evaluate("() => window.GovSim.UI.getActiveOrg(window.GovSim.App.state).automation.macroGeneralAutoAssign === true")
+            open_nav_panel(p, "hr", "policy")
+            pol_chk = require_locator(
+                p,
+                '#body-win_policy input[data-action="toggle-automation"][data-auto-key="macroGeneralAutoAssign"]',
+                "Policy hybrid toggle missing",
+            ).first
+            assert pol_chk.is_checked(), "Policy hybrid toggle should reflect HR toggle"
+
+            h.assert_no_errors("T4-S7 Phase 2 regional network, supervisor & hybrid HR")
+
     return [
         ("T4-S1", "Desktop (1440x900) & WQHD (2560x1440) v2.0 Map-First SLG boot, 6-nav drawers, hotkeys & 0 errors", s1_boot_responsive),
         ("T4-S2", "Seamless Canvas LOD transitions (national->prefecture->municipality), foreign city comparison & map controls", s2_seamless_lod_and_foreign_comparison),
@@ -552,6 +657,7 @@ def build_scenarios(session: BrowserSession, repo_root: str, five_year_save_path
         ("T4-S4", "Fiscal staff hiring UI across HR/Demand/Org drawers, org_ministry wages & Stats donut chart", s4_fiscal_ui_all_entrypoints),
         ("T4-S5", "Real legacy saves/autosave.json (v0.3.0) browser import, seamless world lazy-init & save cache strip", s5_legacy_autosave_import),
         ("T4-S6B", "5-year campaign save browser reload spot-check (date +5y, seamless canvas, stats trend, 0 errors)", s6b_five_year_browser_reload),
+        ("T4-S7", "Phase 2 realistic regional hubs, HQ/Regional org split, supervisor links, map direct controls & hybrid HR", s7_phase2_regional_supervisor_hybrid_hr),
     ]
 
 

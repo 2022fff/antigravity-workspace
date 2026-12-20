@@ -22,7 +22,9 @@
         org.positions = Data.DEFAULT_POSITIONS_BY_TIER[key].map((p) => Object.assign({}, p));
       }
       if (!org.automation) {
-        org.automation = { autoStaffAssign: true, autoAnnualRecruit: true, autoPromote: true, autoQuotaTune: false };
+        org.automation = { autoStaffAssign: true, autoAnnualRecruit: true, autoPromote: true, autoQuotaTune: false, macroGeneralAutoAssign: false };
+      } else if (org.automation.macroGeneralAutoAssign === undefined) {
+        org.automation.macroGeneralAutoAssign = false;
       }
       if (!org.budgetPolicy) {
         org.budgetPolicy = { publicWorksPct: 21, welfareMedPct: 29, industryDxPct: 19 };
@@ -45,6 +47,10 @@
         if (!u.customDuties) u.customDuties = [];
         if (u.regionId === undefined) u.regionId = null;
         if (u.isRegionalOffice === undefined) u.isRegionalOffice = Boolean(u.regionId);
+        if (u.supervisorUnitId === undefined) u.supervisorUnitId = null;
+        if (!u.staffPriority) u.staffPriority = 'normal';
+        if (u.preferredJobType === undefined) u.preferredJobType = null;
+        if (u.staffLocked === undefined) u.staffLocked = false;
       });
       const fallbackPos = org.positions[org.positions.length - 2] || org.positions[0];
       org.staff.forEach((s) => {
@@ -60,6 +66,13 @@
       if (o.domainWeights && o.domainWeights.general_affairs === undefined) o.domainWeights.general_affairs = 1.05;
       if (o.domainStats && !o.domainStats.general_affairs) {
         o.domainStats.general_affairs = { demand: 40, capacity: 40, fulfillment: 100, backlog: 0, assignedUnits: 0 };
+      }
+      if (Models.inferSupervisorUnitId) {
+        o.units.forEach((u) => {
+          if ((u.isRegionalOffice || u.regionId) && !u.supervisorUnitId) {
+            u.supervisorUnitId = Models.inferSupervisorUnitId(o, u);
+          }
+        });
       }
       if (Parliament) Parliament.ensureParliamentState(parsed, o);
       Models.ensureFiscalStaffState(o);
@@ -83,6 +96,7 @@
         key === 'spatialSummary' ||
         key === 'zoneDemands' ||
         key === 'mapRuntime' ||
+        key === 'supervisorCommandPct' ||
         key === '_seamless' ||
         key === '_seamlessSig'
       ) {
@@ -1251,11 +1265,23 @@
         }
 
         // 組織図操作
-        case 'select-unit':
-          UI.uiState.selectedUnitId = target.getAttribute('data-unit-id');
+        case 'select-unit': {
+          const nextUid = target.getAttribute('data-unit-id');
+          UI.uiState.selectedUnitId = nextUid;
           UI.uiState.pickedSplitParentBId = null;
           UI.uiState.splitFormDraft = null;
           UI.uiState.moveFormMemo = '';
+          const selNode = Models.getUnitById(org, nextUid);
+          if (selNode) {
+            const isReg = Boolean(selNode.isRegionalOffice || selNode.regionId);
+            if (isReg && UI.uiState.orgAreaFilter === 'hq') UI.uiState.orgAreaFilter = 'all';
+            if (!isReg && UI.uiState.orgAreaFilter === 'regional') UI.uiState.orgAreaFilter = 'all';
+            let cur = selNode;
+            while (cur && cur.parentId) {
+              UI.uiState.collapsedUnits[cur.parentId] = false;
+              cur = Models.getUnitById(org, cur.parentId);
+            }
+          }
           if (GovSim.Campaigns && !org.aiControlled) {
             GovSim.Campaigns.markOnboardingStep(app.state, 'stepInspect');
             UI.renderChrome(app);
@@ -1264,6 +1290,64 @@
             if (w.type === 'org' || w.type === 'reorg') UI.renderSingleWindow(app, w, false);
           });
           break;
+        }
+        case 'set-org-area-filter': {
+          const area = target.getAttribute('data-area') || 'all';
+          UI.uiState.orgAreaFilter = area === 'hq' || area === 'regional' ? area : 'all';
+          UI.uiState.windows.forEach((w) => {
+            if (w.type === 'org') UI.renderSingleWindow(app, w, false);
+          });
+          break;
+        }
+        case 'set-unit-priority': {
+          if (org.aiControlled) return UI.showToast('操作不可', 'AI委任中の機関は編集できません。', 'warn');
+          const uId = target.getAttribute('data-unit-id');
+          const prio = target.getAttribute('data-priority') || 'normal';
+          const res = Models.setUnitHrPrefsAction(app.state, org, uId, { staffPriority: prio });
+          if (!res.ok) return UI.showToast('設定エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          break;
+        }
+        case 'cycle-unit-priority': {
+          if (org.aiControlled) return UI.showToast('操作不可', 'AI委任中の機関は編集できません。', 'warn');
+          const uId = target.getAttribute('data-unit-id');
+          const u = Models.getUnitById(org, uId);
+          if (!u) break;
+          const order = ['normal', 'high', 'low'];
+          const nextPrio = order[(order.indexOf(u.staffPriority || 'normal') + 1) % order.length];
+          const res = Models.setUnitHrPrefsAction(app.state, org, uId, { staffPriority: nextPrio });
+          if (!res.ok) return UI.showToast('設定エラー', res.error, 'warn');
+          const lbl = nextPrio === 'high' ? '🔴最優先' : nextPrio === 'low' ? '🔵抑制' : '⚪標準';
+          UI.renderAll(app, false);
+          UI.showToast('配属優先度を変更しました', `${u.name} → ${lbl}`, 'info');
+          break;
+        }
+        case 'toggle-unit-staff-lock': {
+          if (org.aiControlled) return UI.showToast('操作不可', 'AI委任中の機関は編集できません。', 'warn');
+          const uId = target.getAttribute('data-unit-id');
+          const u = Models.getUnitById(org, uId);
+          if (!u) break;
+          const res = Models.setUnitHrPrefsAction(app.state, org, uId, { staffLocked: !u.staffLocked });
+          if (!res.ok) return UI.showToast('設定エラー', res.error, 'warn');
+          UI.renderAll(app, false);
+          UI.showToast(u.staffLocked ? '🔒 配属ロックを設定' : '🔓 配属ロックを解除', `${u.name}`, 'info');
+          break;
+        }
+        case 'quick-reinforce-unit': {
+          if (org.aiControlled) return UI.showToast('操作不可', 'AI委任中の機関は操作できません。', 'warn');
+          const uId = target.getAttribute('data-unit-id');
+          const res = Models.quickReinforceUnitAction(app.state, org, uId);
+          if (!res.ok) return UI.showToast('補充できません', res.error, 'warn');
+          Sim.recalculateOrg(app.state, org);
+          UI.renderAll(app, false);
+          const namesStr = Array.isArray(res.movedNames) && res.movedNames.length > 0 ? `（${res.movedNames.join('・')}）` : '';
+          UI.showToast(
+            '⚡ 適正職員を補充しました',
+            `${res.unit.name} へ ${res.movedCount}名配置${namesStr}`,
+            'info'
+          );
+          break;
+        }
         case 'toggle-collapse-unit': {
           e.stopPropagation();
           const uId = target.getAttribute('data-unit-id');
@@ -2281,6 +2365,32 @@
         UI.uiState.windows.forEach((w) => {
           if (w.type === 'org_editor') UI.renderSingleWindow(app, w, false);
         });
+        return;
+      }
+      if (actionChange === 'set-unit-supervisor') {
+        const orgNow = UI.getActiveOrg(app.state);
+        if (!orgNow || orgNow.aiControlled) return;
+        const uId = e.target.getAttribute('data-unit-id');
+        const supId = e.target.value || null;
+        const res = Models.setUnitSupervisorAction(app.state, orgNow, uId, supId);
+        if (!res.ok) return UI.showToast('主管課設定エラー', res.error, 'warn');
+        Sim.recalculateOrg(app.state, orgNow);
+        UI.renderAll(app, false);
+        UI.showToast(
+          '🔗 主管課を更新しました',
+          `${res.unit.name} → ${res.supervisor ? res.supervisor.name : '直轄（主管課なし）'}`,
+          'info'
+        );
+        return;
+      }
+      if (actionChange === 'set-unit-pref-job') {
+        const orgNow = UI.getActiveOrg(app.state);
+        if (!orgNow || orgNow.aiControlled) return;
+        const uId = e.target.getAttribute('data-unit-id');
+        const jobId = e.target.value || null;
+        const res = Models.setUnitHrPrefsAction(app.state, orgNow, uId, { preferredJobType: jobId });
+        if (!res.ok) return UI.showToast('希望職種エラー', res.error, 'warn');
+        UI.renderAll(app, false);
         return;
       }
       const id = e.target.id;

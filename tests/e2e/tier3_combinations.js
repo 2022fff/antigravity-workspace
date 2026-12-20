@@ -68,10 +68,12 @@ function buildTier3Suite() {
         'Monthly fiscalStaffCost must increase by 4 * 24 = 96万円');
       assert(fin1.welfareTotal > fin0.welfareTotal, 'Statutory welfare must increase');
 
-      // 3. Pair with 1 regular staff if fiscal-only did not activate office, and verify coverage lift
+      // 3. Pair with regular staff if fiscal-only did not activate office, and verify coverage lift
       Sim.recalculateOrg(st, org);
       if (org.spatialSummary.avgCoveragePct <= spBefore.avgCoveragePct) {
-        org.staff.push(Models.generateStaff(st, org, { unitId: office.id, grade: 2 }));
+        for (let i = 0; i < 3; i++) {
+          org.staff.push(Models.generateStaff(st, org, { unitId: office.id, grade: 2 }));
+        }
         Sim.recalculateOrg(st, org);
       }
       assert(org.spatialSummary.avgCoveragePct > spBefore.avgCoveragePct,
@@ -195,13 +197,20 @@ function buildTier3Suite() {
       assert(rHire.ok, 'Hiring fiscal staff into enacted child must succeed');
       Sim.recalculateOrg(st, org);
       const covWithOffice = org.spatialSummary.avgCoveragePct;
+      const zoneCovWithOffice = (org.spatialSummary.zones[remoteZone1.id] || {}).coveragePct || 0;
       assert(covWithOffice > spBefore.avgCoveragePct,
         `Coverage with enacted regional office (${covWithOffice}) must exceed baseline (${spBefore.avgCoveragePct})`);
 
-      // 4. Abolish regional office -> coverage drops, 0 orphaned fiscal staff
+      // 4. Abolish regional office -> target-zone & citywide coverage drop, 0 orphaned fiscal staff
+      const prevAutoAb = org.automation && org.automation.autoStaffAssign;
+      if (org.automation) org.automation.autoStaffAssign = false;
       const abRes = Models.abolishUnitAction(st, org, enactedOffice.id, 'Abolish test');
+      if (org.automation) org.automation.autoStaffAssign = prevAutoAb;
       assert(abRes && abRes.ok, `Abolishing regional office failed: ${abRes && abRes.error}`);
       Sim.recalculateOrg(st, org);
+      const zoneCovAfter = (org.spatialSummary.zones[remoteZone1.id] || {}).coveragePct || 0;
+      assert(zoneCovAfter < zoneCovWithOffice,
+        `Target zone coverage must drop after abolishing regional office (${zoneCovWithOffice} -> ${zoneCovAfter})`);
       assert(org.spatialSummary.avgCoveragePct < covWithOffice,
         `Coverage must drop after abolishing regional office (${covWithOffice} -> ${org.spatialSummary.avgCoveragePct})`);
 

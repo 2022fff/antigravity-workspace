@@ -800,6 +800,8 @@ function loadApp() {
     const muniLayer = GeoMap.getMapLayerForOrg(stM, muniM);
     const targetZone = GeoMap.getZoneById(muniLayer, targetZoneId);
     const preset = GeoMap.suggestRegionalOfficePreset(muniM, targetZone);
+    const prevAutoM = muniM.automation.autoStaffAssign;
+    muniM.automation.autoStaffAssign = false;
     const cr = Models.createUnitAction(stM, muniM, {
       parentId: preset.parentId || muniM.rootUnitId,
       name: preset.name,
@@ -810,6 +812,7 @@ function loadApp() {
       isRegionalOffice: true,
       skipSnapshot: true
     });
+    muniM.automation.autoStaffAssign = prevAutoM;
     Sim.recalculateOrg(stM, muniM);
     const emptyCov = muniM.spatialSummary.avgCoveragePct;
     check(cr.ok && emptyCov === baseCov, `empty 0-staff regional office yields 0 coverage lift (${baseCov}% -> ${emptyCov}%)`);
@@ -1019,6 +1022,147 @@ function loadApp() {
       `save serialization strips _seamless runtime cache (${Math.round(savedPayload.length / 1024)} KB)`
     );
     App.state = prevSt20;
+  }
+
+  // ── 14. v2.0.0 Phase 2: Realistic Regional Network, Supervisor Cascade & Hybrid HR ──
+  console.log('\n=== 14. v2.0.0 Phase 2: Realistic Regional Network, Supervisor Cascade & Hybrid HR ===');
+  {
+    const GeoMap = ctx.GovSim.GeoMap;
+    const stP2 = Sim.createNewGameState({ year: 2025, difficulty: 'normal', selectedTier: 'municipality', mapSeed: 20251220 });
+    const minOrg = Juris.getOrgByTier(stP2, 'ministry');
+    const prefOrg = Juris.getOrgByTier(stP2, 'prefecture');
+    const muniOrg = Juris.getOrgByTier(stP2, 'municipality');
+    const agOrg = Juris.getOrgByTier(stP2, 'agency');
+    const cntOf = (o) => GeoMap.getRegionalOffices(o).length;
+    const minCnt = cntOf(minOrg), prefCnt = cntOf(prefOrg), muniCnt = cntOf(muniOrg), agCnt = cntOf(agOrg);
+    check(
+      minCnt >= 15 && minCnt <= 25 && prefCnt >= 15 && prefCnt <= 25 && muniCnt >= 10 && muniCnt <= 15 && agCnt >= 6 && agCnt <= 10,
+      `realistic initial regional network sizes (min=${minCnt}, pref=${prefCnt}, muni=${muniCnt}, agency=${agCnt})`
+    );
+    const muniRegOffices = GeoMap.getRegionalOffices(muniOrg);
+    check(
+      muniRegOffices.every((u) => Boolean(u.regionId && u.supervisorUnitId && Models.getUnitById(muniOrg, u.supervisorUnitId))),
+      `all ${muniRegOffices.length} municipal regional offices have valid regionId and HQ supervisorUnitId`
+    );
+
+    // Supervisor command cascade & reassignment
+    const sampleOffice = muniRegOffices.find((u) => u.domains && u.domains.length > 0 && u.quota >= 3);
+    const hqDivs = muniOrg.units.filter((u) => u.parentId !== null && !u.isRegionalOffice && !u.regionId && (!u.domains || u.domains.length === 0));
+    const altSup = hqDivs.find((u) => u.id !== sampleOffice.supervisorUnitId && u.parentId !== muniOrg.rootUnitId) || hqDivs[0];
+    const supRes = Models.setUnitSupervisorAction(stP2, muniOrg, sampleOffice.id, altSup.id);
+    check(supRes.ok && sampleOffice.supervisorUnitId === altSup.id, `setUnitSupervisorAction reassigns ${sampleOffice.name} -> ${altSup.name}`);
+    check(
+      Models.getSupervisedRegionalOffices(muniOrg, altSup.id).some((u) => u.id === sampleOffice.id),
+      'getSupervisedRegionalOffices returns supervised office under HQ division'
+    );
+    const badSup = Models.setUnitSupervisorAction(stP2, muniOrg, sampleOffice.id, sampleOffice.id);
+    check(!badSup.ok, 'setUnitSupervisorAction rejects self/non-HQ supervisor');
+
+    Sim.recalculateOrg(stP2, muniOrg);
+    const fullSupCmd = sampleOffice.supervisorCommandPct;
+    const removedMgrs = muniOrg.staff.filter((s) => s.unitId === altSup.id);
+    removedMgrs.forEach((s) => { s.unitId = null; });
+    Sim.recalculateOrg(stP2, muniOrg);
+    const vacantSupCmd = sampleOffice.supervisorCommandPct;
+    removedMgrs.forEach((s) => { s.unitId = altSup.id; });
+    Sim.recalculateOrg(stP2, muniOrg);
+    check(
+      vacantSupCmd < fullSupCmd,
+      `supervisor manager vacancy propagates command penalty to regional office (${fullSupCmd}% -> ${vacantSupCmd}%)`
+    );
+
+    // Hybrid HR: priority, staffLocked, preferredJobType & 1-click quick reinforce
+    const vacantOffice = muniRegOffices.find((u) => u.domains && u.domains.length > 0 && Models.getUnitAggregate(muniOrg, u.id).directHeadcount < u.quota);
+    const beforeCnt = Models.getUnitAggregate(muniOrg, vacantOffice.id).directHeadcount;
+    const qrRes = Models.quickReinforceUnitAction(stP2, muniOrg, vacantOffice.id);
+    const afterCnt = Models.getUnitAggregate(muniOrg, vacantOffice.id).directHeadcount;
+    check(
+      qrRes.ok && qrRes.movedCount >= 1 && afterCnt > beforeCnt,
+      `quickReinforceUnitAction reinforces ${vacantOffice.name} in 1 click (${beforeCnt} -> ${afterCnt})`
+    );
+
+    // Staff lock & priority ordering
+    const lockedOffice = muniRegOffices[0];
+    Models.setUnitHrPrefsAction(stP2, muniOrg, lockedOffice.id, { staffLocked: true, staffPriority: 'low' });
+    const lockedIdsBefore = muniOrg.staff.filter((s) => s.unitId === lockedOffice.id).map((s) => s.id).sort().join(',');
+    Models.autoAssignStaffAction(stP2, muniOrg, false, true);
+    const lockedIdsAfter = muniOrg.staff.filter((s) => s.unitId === lockedOffice.id).map((s) => s.id).sort().join(',');
+    check(lockedIdsBefore === lockedIdsAfter, 'autoAssignStaffAction strictly preserves staffLocked unit roster');
+
+    // Macro-general / Manual-executive mode (Grade 5+ untouched while Grade 1-4 auto-assigned)
+    const execStaff = muniOrg.staff.find((s) => {
+      const p = Models.getPositionById(muniOrg, s.positionId);
+      return p && p.grade >= 5 && s.unitId;
+    });
+    const genStaff = muniOrg.staff.find((s) => {
+      const p = Models.getPositionById(muniOrg, s.positionId);
+      return p && p.grade <= 4 && s.unitId && !s.lockedUnit;
+    });
+    const origExecUnit = execStaff.unitId;
+    const origGenUnit = genStaff.unitId;
+    execStaff.unitId = null;
+    genStaff.unitId = null;
+    muniOrg.automation.macroGeneralAutoAssign = true;
+    Models.autoAssignStaffAction(stP2, muniOrg, false, true, { generalOnly: true });
+    check(
+      execStaff.unitId === null && genStaff.unitId !== null,
+      'macroGeneralAutoAssign leaves Grade 5+ executive untouched while auto-assigning Grade 1-4 staff'
+    );
+    execStaff.unitId = origExecUnit;
+    if (!genStaff.unitId) genStaff.unitId = origGenUnit;
+
+    // UI rendering checks for Org split, Map direct controls, HR/Policy toggles & save strip
+    const prevStP2 = App.state;
+    const prevSelU = UI.uiState.selectedUnitId;
+    const prevRegSel = UI.uiState.mapSelectedRegionId;
+    const prevHrSub = UI.uiState.hrSubTab;
+    App.state = stP2;
+    UI.uiState.selectedUnitId = sampleOffice.id;
+    const orgW = UI.openWindow(App, 'org');
+    UI.renderSingleWindow(App, orgW, false);
+    const orgHtml = elMap[`body-${orgW.id}`] ? elMap[`body-${orgW.id}`].innerHTML : '';
+    check(
+      orgHtml.includes('🏛️ 本庁（内部部局）') &&
+        orgHtml.includes('📍 地方機関（出先機関') &&
+        orgHtml.includes('🔗主管:') &&
+        orgHtml.includes('data-action-change="set-unit-supervisor"') &&
+        orgHtml.includes('data-action="quick-reinforce-unit"') &&
+        orgHtml.includes('data-action="set-org-area-filter"'),
+      'Org Chart renders HQ/Regional split, supervisor selector/badge, and hybrid HR controls'
+    );
+    const polW = UI.openWindow(App, 'policy');
+    UI.renderSingleWindow(App, polW, false);
+    const polHtml = elMap[`body-${polW.id}`] ? elMap[`body-${polW.id}`].innerHTML : '';
+    UI.uiState.hrSubTab = 'board';
+    const hrW = UI.openWindow(App, 'hr');
+    UI.renderSingleWindow(App, hrW, false);
+    const hrHtml = elMap[`body-${hrW.id}`] ? elMap[`body-${hrW.id}`].innerHTML : '';
+    check(
+      polHtml.includes('macroGeneralAutoAssign') && hrHtml.includes('macroGeneralAutoAssign'),
+      'Policy and HR drawers both render macroGeneralAutoAssign hybrid HR toggle'
+    );
+    UI.uiState.mapSelectedRegionId = muniOrg.spatialSummary.hqZoneId;
+    const mapHtml = ctx.GovSim.UIPanes.renderMapWindowBody(stP2, muniOrg, UI.uiState);
+    check(
+      mapHtml.includes('data-action="quick-reinforce-unit"') &&
+        mapHtml.includes('data-action="cycle-unit-priority"') &&
+        mapHtml.includes('data-action-change="set-unit-supervisor"'),
+      'Map dossier renders direct regional office reinforce, priority cycle & supervisor selector'
+    );
+    UI.uiState.selectedUnitId = prevSelU;
+    UI.uiState.mapSelectedRegionId = prevRegSel;
+    UI.uiState.hrSubTab = prevHrSub;
+
+    let p2Save = '';
+    const origSet2 = ctx.localStorage.setItem;
+    ctx.localStorage.setItem = (k, v) => { p2Save = v; };
+    App.saveToStorage(true);
+    ctx.localStorage.setItem = origSet2;
+    App.state = prevStP2;
+    check(
+      !p2Save.includes('"supervisorCommandPct"'),
+      `Phase 2 save strips derived supervisorCommandPct (${Math.round(p2Save.length / 1024)} KB)`
+    );
   }
 
   console.log(fails === 0 ? '\nALL REPOSITORY TESTS PASSED' : `\n${fails} FAILURE(S)`);

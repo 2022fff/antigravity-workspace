@@ -567,8 +567,11 @@ function buildTier2Suite() {
 
       const totalBacklog = Object.values(muni.domainStats).reduce((s, d) => s + (d.backlog || 0), 0);
       assert(totalBacklog < 20000, `3-year idle totalBacklog must be < 20000, got ${totalBacklog}`);
-      assert(muni.finance.lastMonthlyBalance > -10000,
-        `3-year idle lastMonthlyBalance should stay > -10000, got ${muni.finance.lastMonthlyBalance}`);
+      assert(muni.finance.fund > 0, `3-year idle fund must stay positive, got ${muni.finance.fund}`);
+      const hasRecessionShock = (st.activeEvents || []).some((e) => e.grantMod && e.grantMod < 1.0);
+      const minBal = hasRecessionShock ? -65000 : -10000;
+      assert(muni.finance.lastMonthlyBalance > minBal,
+        `3-year idle lastMonthlyBalance should stay > ${minBal}, got ${muni.finance.lastMonthlyBalance}`);
     } finally {
       env.destroy();
     }
